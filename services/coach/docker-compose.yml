@@ -115,6 +115,13 @@ services:
       # ~2-4s off these bounded classification calls once a calibration re-check
       # confirms it holds. ∈ low|medium|high|xhigh|max.
       COACH_LLM_EFFORT: ${COACH_LLM_EFFORT:-}
+      # API auth (2026-12-01): every route except /health and /health/deep needs
+      # `Authorization: Bearer $COACH_API_TOKEN` (agent/auth.py). Without a token
+      # the agent refuses to start unless COACH_API_ALLOW_OPEN=1 (local dev only).
+      # Generate: `openssl rand -hex 32`. The bot/eval/synthetic below send it,
+      # and the follow-along "Coach" connector needs the same value.
+      COACH_API_TOKEN: ${COACH_API_TOKEN:-}
+      COACH_API_ALLOW_OPEN: ${COACH_API_ALLOW_OPEN:-}
     # CRITICAL: do NOT set ANTHROPIC_API_KEY here — it would shadow the OAuth token.
     volumes:
       - ${VAULT_HOST_PATH}:/vault
@@ -122,8 +129,16 @@ services:
       - coach_data:/data
       - whisper_cache:/root/.cache
     command: ["uvicorn", "agent.service:app", "--host", "0.0.0.0", "--port", "8800"]
+    # Not on the LAN / tailnet: loopback for host callers (deploy-live.sh health
+    # wait, host watchdog, pipeline console) plus the default docker bridge
+    # gateway, which is what `host.docker.internal:host-gateway` resolves to in
+    # other compose projects (the follow-along backend on navigation_default).
+    # A 127.0.0.1-only publish would refuse those containers (verified
+    # 2026-12-01 with throwaway containers on docker 29.3). Override the bridge
+    # address with COACH_AGENT_BRIDGE_IP if docker0 is not 172.17.0.1 here.
     ports:
-      - "8800:8800"
+      - "127.0.0.1:8800:8800"
+      - "${COACH_AGENT_BRIDGE_IP:-172.17.0.1}:8800:8800"
     healthcheck:
       # Liveness only (is uvicorn answering?); the watchdog polls /health/deep.
       test: ["CMD", "curl", "-fsS", "http://localhost:8800/health"]
@@ -144,6 +159,7 @@ services:
       # Admin chat for the new-user approval flow (Approve/Deny inline buttons).
       TELEGRAM_COACH_ALERT_CHAT_ID: ${TELEGRAM_COACH_ALERT_CHAT_ID}
       COACH_AGENT_URL: http://coach-agent:8800
+      COACH_API_TOKEN: ${COACH_API_TOKEN:-}
       COACH_ACCESS_JSON: /app/access.json
       # Pilot onboarding state on the shared coach_state volume (the monitor
       # service reads the same volume). welcome-once tracking, the per-user daily
@@ -207,6 +223,7 @@ services:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
       OPENAI_API_KEY: ${OPENAI_API_KEY}
       COACH_AGENT_URL: http://coach-agent:8800
+      COACH_API_TOKEN: ${COACH_API_TOKEN:-}
       COACH_EVAL_OUT: /eval-runs/nightly.jsonl
     volumes:
       - coach_data:/eval-runs
@@ -228,6 +245,7 @@ services:
     environment:
       CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN}
       COACH_AGENT_URL: http://coach-agent:8800
+      COACH_API_TOKEN: ${COACH_API_TOKEN:-}
       COACH_CONVO_LOG_DIR: /state/conversations
       SYNTHETIC_CONCURRENCY: ${SYNTHETIC_CONCURRENCY:-3}
       SYNTHETIC_MODEL: ${SYNTHETIC_MODEL:-sonnet}

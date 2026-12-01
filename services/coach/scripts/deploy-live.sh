@@ -13,6 +13,8 @@
 #   2. G4 gate: the tag must be reachable from a release/* branch — this
 #      blocks deploying a tag that bypassed the release line. Override with
 #      DEPLOY_FORCE_LEGACY=1 for an emergency rollback to a pre-release tag.
+#   2b. API auth preflight (check-api-token.sh): refuse before building when the
+#      release needs COACH_API_TOKEN and .env.coach lacks it.
 #   3. docker compose build + up -d (project "coach") from
 #      COACH_LIVE_DIR/services/coach with --env-file .env.coach.
 #   4. Wait for the agent /health to return 200.
@@ -70,6 +72,9 @@ dc() {
 }
 
 [ -f "$ENV_FILE" ] || { echo "FAIL: missing $ENV_FILE (copy it from a configured checkout; it is gitignored)"; exit 1; }
+# API auth preflight: a release that needs COACH_API_TOKEN must not replace the
+# running stack with an agent that refuses to start.
+"$SCRIPT_DIR/check-api-token.sh" "$ENV_FILE" "$COMPOSE_DIR/docker-compose.yml"
 
 echo "==> build"
 dc build

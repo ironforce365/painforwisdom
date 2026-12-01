@@ -1,6 +1,7 @@
 """HTTP client → coach agent service."""
 from __future__ import annotations
 import json
+import os
 import time
 from typing import Iterator
 
@@ -37,10 +38,21 @@ def coach_error_reply(exc: Exception) -> str:
     return DOWN_REPLY
 
 
+def auth_headers(token: str | None = None) -> dict[str, str]:
+    """`Authorization: Bearer <COACH_API_TOKEN>` for calls to the agent (agent/auth.py).
+    Empty when no token is configured (the agent then only answers if it runs
+    with COACH_API_ALLOW_OPEN=1)."""
+    token = (os.environ.get("COACH_API_TOKEN", "") if token is None else token).strip()
+    return {"Authorization": f"Bearer {token}"} if token else {}
+
+
 class CoachClient:
-    def __init__(self, base_url: str, timeout: httpx.Timeout | float | None = None):
+    def __init__(self, base_url: str, timeout: httpx.Timeout | float | None = None,
+                 token: str | None = None):
         self.timeout = DEFAULT_TIMEOUT if timeout is None else timeout
-        self._client = httpx.Client(base_url=base_url, timeout=self.timeout)
+        # Token defaults to COACH_API_TOKEN; sent on every request.
+        self._client = httpx.Client(base_url=base_url, timeout=self.timeout,
+                                    headers=auth_headers(token))
 
     def turn(self, user_id: str, text: str, language_code: str | None = None,
              channel: str = "live") -> dict:

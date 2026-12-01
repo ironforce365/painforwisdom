@@ -31,6 +31,7 @@ from fastapi import BackgroundTasks, FastAPI, HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
+from agent.auth import BearerAuthMiddleware, check_startup
 from agent.failures import conn_trouble_reply, is_api_error_reply
 from agent.hooks import write_inbox_entry
 from agent.memory import delete_user_memory, read_user_memory, write_user_memory
@@ -141,12 +142,18 @@ async def _lifespan(_app: "FastAPI"):
     ~12–15s cold build no longer lands on the first user after every deploy /
     watchdog restart (R4). Run in a worker thread so startup — and the shallow
     /health the watchdog polls — stays responsive while it builds; a first turn
-    that beats the warm-up just blocks on the same lock instead of racing it."""
+    that beats the warm-up just blocks on the same lock instead of racing it.
+
+    Auth first: without COACH_API_TOKEN (and no explicit COACH_API_ALLOW_OPEN=1)
+    startup fails, so a missing token can never silently re-open the API."""
+    check_startup()
     _detach(asyncio.to_thread(warm_start), "warm_start")
     yield
 
 
 app = FastAPI(title="painforwisdom-coach", lifespan=_lifespan)
+# Bearer token on every route except the liveness probes (agent/auth.py).
+app.add_middleware(BearerAuthMiddleware)
 _sessions = SessionMap()
 log = logging.getLogger("coach.service")
 

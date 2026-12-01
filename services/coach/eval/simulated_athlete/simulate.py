@@ -5,6 +5,8 @@ import yaml
 import httpx
 import anthropic
 
+from telegram_bot.coach_client import auth_headers
+
 
 def _athlete_reply(profile: dict, history: list[dict]) -> str:
     client = anthropic.Anthropic()
@@ -26,7 +28,8 @@ def simulate(profile_path: Path, coach_url: str) -> list[dict]:
     user_id = f"sim-{profile['slug']}"
     transcript: list[dict] = [{"role": "user", "content": profile["opener"]}]
     for _ in range(profile["turn_count"]):
-        r = httpx.post(f"{coach_url}/turn", json={"user_id": user_id, "text": transcript[-1]["content"]}, timeout=120)
+        r = httpx.post(f"{coach_url}/turn", json={"user_id": user_id, "text": transcript[-1]["content"]},
+                       headers=auth_headers(), timeout=120)
         r.raise_for_status()
         coach_reply = r.json()["reply"]
         transcript.append({"role": "assistant", "content": coach_reply})
