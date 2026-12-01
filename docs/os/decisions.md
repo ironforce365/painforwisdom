@@ -1,0 +1,78 @@
+# Decisions
+
+Newest first. Only decisions with evidence; date = PR merge or spec date. PR links are to
+`https://github.com/ironforce365/painforwisdom/pull/<n>`. `kn-…` ids: `jarvis learn show <id>`.
+Add new entries at the top, same shape.
+
+## 2026-11
+
+- **2026-11-23 Unpublish a blog post from the console.** Why: a writer-refusal post (run
+  `2026-11-19_170856_ui`) went live and had no way down (finding `no-unpublish`, io-8fc1eff4).
+  Unpublish keeps Notion Status as is (Neo Q4932). Source: PR #156.
+- **2026-11-20 Publish needs an explicit acknowledge when readiness warns** (writer declined, weak
+  extraction). Why: the confirm path read no content signal. Source: PR #155, kn-3425dc1b, kn-be852727.
+- **2026-11-20 Writer has a first-class `declined` outcome** (`WRITER_DECLINED:` first line).
+  Why: a writer refusal was being parsed as a post and could be published. Source: PR #149, kn-25b3cbba, kn-c74d9a76.
+- **2026-11-20 WordPress publishing retired in prod** (`wordpress.mode` `off`). Why: the blog moved
+  to the own site. Source: PR #150, `config/publishing.json`.
+- **2026-11-20 Blog target preflights, then verifies the page is live after push, by text not status.**
+  Why: Pages answers 200 with the home page for any unknown path. Source: PR #151, kn-4eb798b5.
+- **2026-11-20 Record the billing mode per run.** Source: PR #148.
+- **2026-11-19 Blog goes live in prod, `blog.mode` `manual`** (owner publishes from the console).
+  Source: PR #147, PR #153, kn-4eb798b5.
+- **2026-11-19 Blog engage: one Cloudflare Worker + D1 for hearts and comments, Turnstile, Telegram
+  moderation, Pages build-failure alert.** Why: no server of ours faces the internet.
+  Source: spec `2026-11-19-blog-engage.md`, PR #152.
+- **2026-11-18 Move the blog off WordPress.com to a static Astro site on Cloudflare Pages, published by
+  `git push`.** Why: free plan blocks REST writes (no post since 2026-04-16); paying fixes publishing
+  only, likes and comments stay behind a WordPress account; audience to lose is small.
+  Source: spec `2026-11-18-own-blog-design.md` §1-2, decision order do-a6b948a0, PR #142.
+- **2026-11-18 Refuse to re-release a commit already tagged `pipeline-v*`.** Source: PR #140.
+- **2026-11-17 Daily brief sends one Telegram run verdict, not a ping per crashed brief.**
+  Source: PR #137, kn-fe9a3b6d.
+- **2026-11-09 Session pipeline v2 beside v1: transport swap only, orchestrator is plain code.**
+  Why: same prompts and parsers so an A/B measures transport, not orchestration luck.
+  Source: spec `2026-11-09-session-pipeline-v2.md` §1 (user via Neo Q3876), PR #127-#133.
+- **2026-11-07 The run starts the playable preview copy of a phone video itself, without waiting.**
+  Why: HEVC does not decode in Chrome. Source: spec `2026-11-07-preview-at-run-end-design.md`, PR #126.
+- **2026-11-06 Dry run: whole pipeline at real cost, keeps nothing outside `processed/<id>/`.**
+  Why: rerun one video to judge output without touching the vault. Source: spec
+  `2026-11-06-pipeline-dry-run-design.md`, PR #125.
+- **2026-11-05 Every branch of a run has a console action; Telegram is a second channel only.**
+  Source: spec `2026-11-05-console-end-to-end.md`, PR #119.
+- **2026-11-05 The pipeline gets its own release line `pipeline-vX.Y.Z`, no release branch, script
+  named `shipit.sh` so the release gate matches it.** Source: PR #117, kn-68429a8a.
+- **2026-11-04 Prod console runs as a systemd user service, installed by every ship.**
+  Source: PR #109, kn-c0e5bf54.
+- **2026-11-04 Publishing core: a target writes a package, the owner publishes it; WordPress first,
+  YouTube next.** Source: spec `2026-11-03-console-operability.md` §6, PR #113, PR #114.
+- **2026-11-03 Pipeline state (`.env`, vault) resolves via `PAINFORWISDOM_STATE_ROOT`.** Why: code runs
+  from a tag-pinned folder. Source: PR #106, kn-48b287e3.
+
+## 2026-10
+
+- **2026-10-31 Pipeline code runs from a tag-pinned live folder.** Source: PR #89, kn-48b287e3.
+- **2026-10-31 Coach releases port the Jarvis `shipit` method: `release/X.Y.Z` per version, main never
+  bumped.** Source: PR #88, kn-e1b49f3a.
+- **2026-10-31 Pipeline on Claude 5 models; coach stays on Sonnet 4.6 until grounding is re-calibrated.**
+  Source: PR #86, kn-025b2cec, bl-89f83eb6.
+- **2026-10-31 Split into Jarvis projects needs one clone per project** (a subdir cannot be a project).
+  Source: PR #90, `docs/superpowers/plans/2026-10-31-project-split.md`, kn-74d74b26.
+- **2026-10-31 Build a local pipeline console; processing unchanged except observability.**
+  Source: spec `2026-10-31-pipeline-console-ui.md`, PR #91.
+- **2026-10-31 Slim harness: pointer-only `CLAUDE.md`, stage prompts under `pipeline/agents/`, retire
+  Claude auto-memory into the Jarvis KB.** Source: spec `2026-10-30-harness-housekeeping.md`, PR #83, PR #84.
+- **2026-10-30 GitHub Actions CI runs all tests in parallel jobs.** Source: PR #79.
+
+## 2026-03 to 2026-06
+
+- **2026-06-14 Coach separates doctrine (distilled from the vault) from memory (only what the user
+  said).** Why: the coach asserted a vault fact about the user. Source: spec
+  `2026-06-14-doctrine-memory-separation-design.md`, PR #66.
+- **2026-06-05 Coach replies pass a grounding gate, with a precision eval.** Source: spec
+  `2026-06-05-grounding-gate-precision-eval-design.md`, PR #62.
+- **2026-05-24 Coach stack: Agent SDK + LlamaIndex PropertyGraph + Mem0, Notion inbox for review.**
+  Source: spec `2026-05-24-virtual-coach-design.md`, PR #44.
+- **2026-05-09 LangGraph is the only pipeline orchestration path.** Source: PR #11, PR #12.
+- **2026-03-17 Vault moved to a git submodule (separate repo).** Why: vault history apart from code.
+  Source: PR #7, `README.md` Repositories.
