@@ -430,7 +430,7 @@ def load_run(root: Path, run_id: str, node_ids: list[str], now: Optional[float] 
         nodes = _legacy_nodes(rec["rows"], node_ids)
     else:
         nodes = node_states(rec["events"], node_ids, rec["status"] in FINISHED, rec["input"].get("kind"))
-    keys = ("run_id", "status", "verdict", "profile", "language", "input", "started_at", "ended_at", "hitl_wait_s", "error", "dismissed", "dry_run", "billing_mode")
+    keys = ("run_id", "status", "verdict", "profile", "language", "input", "started_at", "ended_at", "hitl_wait_s", "error", "dismissed", "dry_run", "billing_mode", "engine")
     pending = pending_for(rd, rec["status"])
     return {**{k: rec[k] for k in keys}, "pending": pending, "failure": failure(rec, pending),
             "waiting_packages": [] if rec["dry_run"] else _waiting_packages(rd), "packages": _packages(rd),
@@ -464,7 +464,7 @@ def list_runs(root: Path, now: Optional[float] = None) -> list[dict]:
             "total_s": rec["total_s"], "cost_usd": tele["cost_usd"], "cost_estimated": tele["cost_estimated"],
             "tokens": tokens_total(tele["tokens"]), "failed_node": node,
             "attention": [] if rec["dismissed"] else wanted, "dismissed": rec["dismissed"],
-            "dismissed_attention": wanted if rec["dismissed"] else [], "dry_run": rec["dry_run"],
+            "dismissed_attention": wanted if rec["dismissed"] else [], "dry_run": rec["dry_run"], "engine": rec["engine"],
         })
     out.sort(key=lambda r: (r["started_at"] or 0.0, r["run_id"]), reverse=True)
     return out

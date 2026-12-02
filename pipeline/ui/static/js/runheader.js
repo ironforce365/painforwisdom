@@ -19,8 +19,10 @@ export function mount(root, ctx) {
   const total = field('total');
   const billing = field('billing', 'rh-billing');
   billing.title = 'billing mode';
+  const engine = field('engine', 'rh-engine');
+  engine.title = 'engine: sessions (v2, experimental)';
   const reason = field('reason', 'rh-reason');
-  const parts = [status, verdict, input, id, when, total, billing, reason];
+  const parts = [status, verdict, input, id, when, total, billing, engine, reason];
   const profile = document.querySelector('[data-testid="header-profile"]');
   root.append(empty, ...parts);
 
@@ -33,7 +35,7 @@ export function mount(root, ctx) {
   ctx.bus.on('run:selected', (runId) => {
     showParts(true);
     set(id, runId);
-    [status, verdict, input, when, total, billing, reason].forEach((p) => set(p, ''));
+    [status, verdict, input, when, total, billing, engine, reason].forEach((p) => set(p, ''));
   });
 
   ctx.bus.on('run:updated', (run) => {
@@ -47,6 +49,7 @@ export function mount(root, ctx) {
     set(total, fmtDuration(run.telemetry.total_s));
     billing.dataset.mode = String(run.billing_mode);
     set(billing, run.billing_mode ?? '');
+    set(engine, run.engine === 'sessions' ? 'v2' : ''); // v1 runs (no engine field) look as before
     const why = run.pending?.title ?? run.failure?.error ?? '';
     set(reason, why);
     reason.title = why;

@@ -24,7 +24,7 @@ STOP_KILL_WAIT_S = 2.0
 LOG_READ_CAP = 2 * 1024 * 1024
 RUNNERS = {b"pipeline.run", b"pipeline.retry", b"pipeline.ui.fake_runner", b"pipeline.v2.run"}
 STOPPED = "Stopped from the console."
-V2_RELAUNCH = "v2 (sessions) run: relaunch it with python -m pipeline.v2.run"
+V2_RELAUNCH = "v2 (sessions) run: Retry and Restart are not supported for v2 yet; start a new run and choose v2"
 
 
 class ActionError(Exception):

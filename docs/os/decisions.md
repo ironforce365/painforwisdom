@@ -6,6 +6,14 @@ Add new entries at the top, same shape.
 
 ## 2026-12
 
+- **2026-12-02 The console can launch a run on v2 (sessions), marked experimental; v1 (LangGraph) stays the
+  default.** Engine choice in the Start popup beside Dry run; `POST /api/runs` takes `engine`
+  (`langgraph` | `sessions`); v2 runs carry a `v2` badge. Why: owner's call 2026-12-02 (bl-04b935fd), on an A/B
+  of 12 pairs: PASS v1 6/12 vs v2 8/12, wall time 126.6 s vs 126.1 s, prompt tokens 148k vs 101k, two pairs
+  invalid; the engines were never formally decided between. Supersedes spec `2026-11-09-session-pipeline-v2.md`
+  §1 "launching v2 from the console" out of scope. Left out on purpose: Retry and Restart for v2 runs (still
+  blocked, the banner says v2 does not support them yet; Restart never relaunches through v2), and remembering
+  the engine between launches (the popup starts on v1 each time). Source: this PR.
 - **2026-12-02 The blog site has a real 404 page; unknown paths answer 404.** Why: the build had no
   top-level `404.html`, so Pages fell back to `index.html` and answered 200 with the home page.
   `scripts/check-links.mjs` in the site repo fails the build if `404.html` is missing. Pipeline:

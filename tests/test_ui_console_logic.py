@@ -363,7 +363,7 @@ def test_a_v2_run_blocks_retry_restart_and_rerun_with_the_relaunch_hint(root):  
     with pytest.raises(actions.ActionError) as restart:
         actions.restart(_settings(root), "fx-stopped", False)
     assert (retry.value.status, restart.value.status) == (409, 404)
-    assert "pipeline.v2.run" in retry.value.body["detail"]
+    assert "not supported for v2 yet" in retry.value.body["detail"]
 
 
 def test_is_runner_knows_the_v2_runner(monkeypatch):  # [DT-R3]
