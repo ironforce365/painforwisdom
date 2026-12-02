@@ -27,8 +27,8 @@ Snapshot 2026-11-30. When you verify one, move it into a `jarvis learn` entry an
 - **Comments, hearts, moderation, build-failure alert.** Built in the site repo under
   fo-f7e5e389; go-live order wo-d59ad8fb has not run.
 - **Every migrated WordPress post renders and links resolve on the live site.**
-  `npm run check-links` verifies a local build (kn-7a43af4e); Pages hides broken paths behind
-  200 + home page (kn-4eb798b5), so status probes cannot tell.
+  `npm run check-links` verifies a local build (kn-7a43af4e). Since site PR 11 (2026-12-02) unknown
+  paths answer 404, so a status probe of each url can now tell; no such sweep is recorded.
 
 ## Coach
 

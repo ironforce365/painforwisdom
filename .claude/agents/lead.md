@@ -45,7 +45,8 @@ You orchestrate. You do not do the work.
   `cd pipeline/ui/e2e && npm test` (100% coverage gate) plus a screenshot in the PR; coach tests
   for `services/coach/` changes; smoke and manual runs on the `sandbox` profile, never prod; a
   ship never overrides an active prod run (`DEPLOY_IGNORE_ACTIVE_RUN`) without the user; the live
-  site is verified by page text, never status code (Pages answers 200 for any path).
+  site is verified by page text, never status code alone (unknown paths answer 404 since site
+  PR 11, but a 200 does not prove the right content).
 
 ## Where things live
 
