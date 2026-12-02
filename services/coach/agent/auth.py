@@ -76,14 +76,28 @@ async def _send_json(send, status: int, body: dict, headers: list[tuple[bytes, b
     await send({"type": "http.response.body", "body": payload})
 
 
+async def _close_websocket(send) -> None:
+    # Closing before accept makes the server answer the handshake with 403.
+    await send({"type": "websocket.close", "code": 1008})
+
+
 class BearerAuthMiddleware:
-    """Reject HTTP requests without the right bearer token (401 + WWW-Authenticate)."""
+    """Reject HTTP requests without the right bearer token (401 + WWW-Authenticate).
+
+    Websocket handshakes need the same token (refused with close code 1008, i.e.
+    HTTP 403, without it); there are no websocket routes today, so this only makes
+    a future one fail closed. Only ``lifespan`` passes through unchecked; any other
+    scope type is refused with an error.
+    """
 
     def __init__(self, app) -> None:
         self.app = app
 
     async def __call__(self, scope, receive, send) -> None:
-        if scope["type"] != "http" or scope.get("path") in OPEN_PATHS:
+        kind = scope["type"]
+        if kind not in ("http", "websocket", "lifespan"):
+            raise RuntimeError(f"coach API auth: refusing unknown ASGI scope type {kind!r}")
+        if kind == "lifespan" or (kind == "http" and scope.get("path") in OPEN_PATHS):
             await self.app(scope, receive, send)
             return
         token = configured_token()
@@ -91,7 +105,10 @@ class BearerAuthMiddleware:
             if allow_open():
                 await self.app(scope, receive, send)
                 return
-            await _send_json(send, 503, {"detail": f"{TOKEN_ENV} is not configured"}, [])
+            if kind == "websocket":
+                await _close_websocket(send)
+            else:
+                await _send_json(send, 503, {"detail": f"{TOKEN_ENV} is not configured"}, [])
             return
         header = None
         for name, value in scope.get("headers") or ():
@@ -99,7 +116,10 @@ class BearerAuthMiddleware:
                 header = value.decode("latin-1")
                 break
         if not token_matches(header, token):
-            await _send_json(send, 401, {"detail": "missing or invalid bearer token"},
-                             [(b"www-authenticate", b'Bearer realm="coach"')])
+            if kind == "websocket":
+                await _close_websocket(send)
+            else:
+                await _send_json(send, 401, {"detail": "missing or invalid bearer token"},
+                                 [(b"www-authenticate", b'Bearer realm="coach"')])
             return
         await self.app(scope, receive, send)

@@ -2,8 +2,10 @@
 except the liveness probes; fail closed when it is missing."""
 from __future__ import annotations
 
+import asyncio
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -12,6 +14,7 @@ import respx
 import yaml
 from fastapi.testclient import TestClient
 from httpx import Response
+from starlette.websockets import WebSocketDisconnect
 
 import agent.service as svc
 from agent import auth
@@ -228,3 +231,143 @@ def test_preflight_passes_with_explicit_open(tmp_path):
 
 def test_preflight_ignores_releases_without_auth(tmp_path):
     assert _check(tmp_path, "", compose_text="services: {}\n").returncode == 0
+
+
+# ---- non-HTTP scopes (2026-12-02) ------------------------------------------------
+# No websocket routes exist today; a tiny inner app that would accept one proves the
+# middleware itself refuses the handshake (the router alone would also close an
+# unknown path, which would hide a missing check).
+
+async def _ws_echo_app(scope, receive, send):
+    if scope["type"] == "lifespan":
+        while True:
+            msg = await receive()
+            if msg["type"] == "lifespan.startup":
+                _ws_echo_app.started = True
+                await send({"type": "lifespan.startup.complete"})
+            elif msg["type"] == "lifespan.shutdown":
+                await send({"type": "lifespan.shutdown.complete"})
+                return
+    assert scope["type"] == "websocket"
+    await receive()  # websocket.connect
+    await send({"type": "websocket.accept"})
+    await send({"type": "websocket.send", "text": "in"})
+    await send({"type": "websocket.close", "code": 1000})
+
+
+@pytest.fixture
+def ws_client(monkeypatch):
+    monkeypatch.setenv("COACH_API_TOKEN", TOKEN)
+    monkeypatch.delenv("COACH_API_ALLOW_OPEN", raising=False)
+    _ws_echo_app.started = False
+    return TestClient(auth.BearerAuthMiddleware(_ws_echo_app))
+
+
+@pytest.mark.parametrize("headers", [{}, {"Authorization": "Bearer nope"}])
+def test_websocket_without_valid_token_is_refused(ws_client, headers):
+    with pytest.raises(WebSocketDisconnect) as exc:
+        with ws_client.websocket_connect("/ws", headers=headers):
+            pass
+    assert exc.value.code == 1008
+
+
+def test_websocket_with_token_passes(ws_client):
+    with ws_client.websocket_connect("/ws", headers={"Authorization": f"Bearer {TOKEN}"}) as ws:
+        assert ws.receive_text() == "in"
+
+
+def test_websocket_fails_closed_without_configured_token(ws_client, monkeypatch):
+    monkeypatch.delenv("COACH_API_TOKEN")
+    with pytest.raises(WebSocketDisconnect):
+        with ws_client.websocket_connect("/ws", headers={"Authorization": f"Bearer {TOKEN}"}):
+            pass
+
+
+def test_lifespan_still_passes_through(ws_client):
+    with ws_client:
+        assert _ws_echo_app.started is True
+
+
+def test_unknown_scope_type_is_refused():
+    async def never(*_a):
+        raise AssertionError("inner app must not run")
+
+    with pytest.raises(RuntimeError, match="unknown ASGI scope"):
+        asyncio.run(auth.BearerAuthMiddleware(never)({"type": "webtransport"}, None, None))
+
+
+# ---- deploy preflight: bridge address (2026-12-02) -------------------------------
+
+BRIDGE_CHECK = COACH_DIR / "scripts" / "check-bridge-ip.sh"
+BRIDGE_COMPOSE = '    ports:\n      - "${COACH_AGENT_BRIDGE_IP:-172.17.0.1}:8800:8800"\n'
+IP_LO = "1: lo    inet 127.0.0.1/8 scope host lo\\n"
+IP_OUTPUT = IP_LO + "3: docker0    inet 172.17.0.1/16 brd 172.17.255.255 scope global docker0\\n"
+
+
+def _bridge(tmp_path, env_text: str = "", compose_text: str = BRIDGE_COMPOSE,
+            ip_output: str | None = IP_OUTPUT, **env):
+    """Run check-bridge-ip.sh with `ip` stubbed (printf of ip_output), or absent if None."""
+    env_file = tmp_path / ".env.coach"
+    env_file.write_text(env_text)
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(compose_text)
+    bin_dir = tmp_path / "bin"
+    shutil.rmtree(bin_dir, ignore_errors=True)
+    bin_dir.mkdir()
+    run_env = {k: v for k, v in os.environ.items() if not k.startswith("COACH_")}
+    if ip_output is None:
+        # Only the tools the script uses, so a host `ip` cannot leak in.
+        for tool in ("grep", "sed", "head", "tail", "tr", "awk", "cut"):
+            (bin_dir / tool).symlink_to(shutil.which(tool))
+        run_env["PATH"] = str(bin_dir)
+    else:
+        stub = bin_dir / "ip"
+        stub.write_text(f'#!/bin/sh\nprintf "{ip_output}"\n')
+        stub.chmod(0o755)
+        run_env["PATH"] = f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
+    run_env.update(env)
+    return subprocess.run([shutil.which("bash"), str(BRIDGE_CHECK), str(env_file), str(compose)],
+                          capture_output=True, text=True, env=run_env)
+
+
+def test_bridge_check_passes_on_the_default_docker0_address(tmp_path):
+    r = _bridge(tmp_path)
+    assert r.returncode == 0, r.stderr
+
+
+def test_bridge_check_fails_when_default_address_is_missing(tmp_path):
+    r = _bridge(tmp_path, ip_output=IP_LO)
+    assert r.returncode == 1
+    assert "COACH_AGENT_BRIDGE_IP=172.17.0.1 is not assigned" in r.stderr
+
+
+def test_bridge_check_uses_env_file_override(tmp_path):
+    r = _bridge(tmp_path, "COACH_AGENT_BRIDGE_IP=172.18.0.1\n")
+    assert r.returncode == 1 and "COACH_AGENT_BRIDGE_IP=172.18.0.1" in r.stderr
+    ip = IP_OUTPUT + "4: br-x    inet 172.18.0.1/16 scope global br-x\\n"
+    assert _bridge(tmp_path, "COACH_AGENT_BRIDGE_IP=172.18.0.1\n", ip_output=ip).returncode == 0
+
+
+def test_bridge_check_shell_env_wins_over_env_file(tmp_path):
+    r = _bridge(tmp_path, "COACH_AGENT_BRIDGE_IP=172.17.0.1\n", COACH_AGENT_BRIDGE_IP="10.9.9.9")
+    assert r.returncode == 1 and "COACH_AGENT_BRIDGE_IP=10.9.9.9" in r.stderr
+
+
+def test_bridge_check_does_not_match_a_prefix(tmp_path):
+    assert _bridge(tmp_path, "COACH_AGENT_BRIDGE_IP=172.17.0.10\n").returncode == 1
+
+
+def test_bridge_check_fails_without_ip_tool(tmp_path):
+    r = _bridge(tmp_path, ip_output=None)
+    assert r.returncode == 1 and "'ip' not found" in r.stderr
+
+
+def test_bridge_check_ignores_releases_without_the_bridge_publish(tmp_path):
+    assert _bridge(tmp_path, compose_text="services: {}\n", ip_output="").returncode == 0
+
+
+def test_bridge_check_reads_the_real_compose_default(tmp_path):
+    r = _bridge(tmp_path, compose_text=COMPOSE.read_text())
+    assert r.returncode == 0, r.stderr
+    r = _bridge(tmp_path, compose_text=COMPOSE.read_text(), ip_output="")
+    assert r.returncode == 1 and "COACH_AGENT_BRIDGE_IP=172.17.0.1" in r.stderr

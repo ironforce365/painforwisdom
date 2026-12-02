@@ -9,12 +9,15 @@
 # Steps:
 #   0. Refuse while a pipeline run is active in PFW_PROCESSED_ROOT (default
 #      COACH_LIVE_DIR/processed). Override with DEPLOY_IGNORE_ACTIVE_RUN=1.
-#   1. Fetch + checkout the tag (detached) in COACH_LIVE_DIR.
+#   1. Fetch tags in COACH_LIVE_DIR.
+#   1b. Preflight, before the checkout moves, against the tag's compose file
+#      (git show): check-api-token.sh refuses when the release needs
+#      COACH_API_TOKEN and .env.coach lacks it; check-bridge-ip.sh refuses when
+#      COACH_AGENT_BRIDGE_IP is not a local address.
+#   1c. Checkout the tag (detached) in COACH_LIVE_DIR.
 #   2. G4 gate: the tag must be reachable from a release/* branch — this
 #      blocks deploying a tag that bypassed the release line. Override with
 #      DEPLOY_FORCE_LEGACY=1 for an emergency rollback to a pre-release tag.
-#   2b. API auth preflight (check-api-token.sh): refuse before building when the
-#      release needs COACH_API_TOKEN and .env.coach lacks it.
 #   3. docker compose build + up -d (project "coach") from
 #      COACH_LIVE_DIR/services/coach with --env-file .env.coach.
 #   4. Wait for the agent /health to return 200.
@@ -50,6 +53,24 @@ refuse_active_run
 echo "==> fetch $REMOTE tags in $LIVE_DIR"
 git -C "$LIVE_DIR" fetch --tags --prune "$REMOTE"
 
+COMPOSE_DIR="$LIVE_DIR/services/coach"
+ENV_FILE="$COMPOSE_DIR/.env.coach"
+
+[ -f "$ENV_FILE" ] || { echo "FAIL: missing $ENV_FILE (copy it from a configured checkout; it is gitignored)"; exit 1; }
+# Preflight against the TARGET tag's compose file, read with `git show`, BEFORE
+# the checkout moves: the live checkout is shared with the pipeline console, so a
+# refused deploy must leave it on the old tag next to the old containers.
+#   - API auth: a release that needs COACH_API_TOKEN must not replace the running
+#     stack with an agent that refuses to start.
+#   - Bridge address: COACH_AGENT_BRIDGE_IP must be a local address, or
+#     coach-agent cannot bind its port.
+PREFLIGHT_DIR="$(mktemp -d)"
+trap 'rm -rf "$PREFLIGHT_DIR"' EXIT
+TARGET_COMPOSE="$PREFLIGHT_DIR/docker-compose.yml"
+git -C "$LIVE_DIR" show "tags/$TAG:services/coach/docker-compose.yml" > "$TARGET_COMPOSE"
+"$SCRIPT_DIR/check-api-token.sh" "$ENV_FILE" "$TARGET_COMPOSE"
+"$SCRIPT_DIR/check-bridge-ip.sh" "$ENV_FILE" "$TARGET_COMPOSE"
+
 echo "==> checkout $TAG (detached)"
 git -C "$LIVE_DIR" checkout --detach "tags/$TAG"
 
@@ -63,18 +84,10 @@ if [ "${DEPLOY_FORCE_LEGACY:-0}" != "1" ]; then
   fi
 fi
 
-COMPOSE_DIR="$LIVE_DIR/services/coach"
-ENV_FILE="$COMPOSE_DIR/.env.coach"
-
 dc() {
   docker compose -p "$PROJECT" --project-directory "$COMPOSE_DIR" \
     --env-file "$ENV_FILE" -f "$COMPOSE_DIR/docker-compose.yml" "$@"
 }
-
-[ -f "$ENV_FILE" ] || { echo "FAIL: missing $ENV_FILE (copy it from a configured checkout; it is gitignored)"; exit 1; }
-# API auth preflight: a release that needs COACH_API_TOKEN must not replace the
-# running stack with an agent that refuses to start.
-"$SCRIPT_DIR/check-api-token.sh" "$ENV_FILE" "$COMPOSE_DIR/docker-compose.yml"
 
 echo "==> build"
 dc build
