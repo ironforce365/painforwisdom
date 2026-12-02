@@ -530,6 +530,15 @@
       "browser": true
     }
   },
+  "S10": {
+    "title": "Engine chosen at the start",
+    "user_action": "Keep v1 or pick v2 (experimental); start; see the v2 badge; read why Retry and Restart are refused",
+    "levels": {
+      "unit": true,
+      "integration": true,
+      "browser": true
+    }
+  },
   "D11": {
     "title": "Dry run page",
     "user_action": "See it is a dry run; preview without publishing; run it for real",

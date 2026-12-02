@@ -27,6 +27,7 @@ START
 ├─ S7 dashboard is home; every page leads back to it
 ├─ S8 no runs yet ─▶ dashboard says so and offers Start
 ├─ S9 dry run chosen ─▶ nothing kept, same input can repeat (2026-11-06-pipeline-dry-run-design)
+├─ S10 engine chosen: v1 default, v2 experimental ─▶ run badged v2; no Retry/Restart, reason shown (bl-04b935fd)
 ├─ S1 inbox empty ─────────────────────────▶ upload a file
 ├─ S2 inbox has inputs ────────────────────▶ choose; toggle auto-approve
 ├─ S3 input already ran ───────────────────▶ tile warns and names the runs; can still start

@@ -168,3 +168,33 @@ body[data-view="graph"] .run-cards { display: grid; grid-template-columns: repea
 .launch-dry-note { margin: 0; padding: 8px 10px; border-radius: 4px; border: 1px solid var(--pause); color: var(--pause); font-size: 13px; }
 .launch-dry-note[hidden] { display: none; }
 .launch-panel[data-dry="true"] { outline: 2px solid var(--pause); }
+/* Engine: v1 / v2 segmented choice; v2 runs carry a run-blue chip beside the dry one. */
+.launch-engine { display: inline-flex; border: 1px solid var(--line); border-radius: 4px; overflow: hidden; }
+.launch-engine-option {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  padding: 4px 8px;
+  border: 0;
+  background: var(--surface-2);
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.launch-engine-option + .launch-engine-option { border-left: 1px solid var(--line); }
+.launch-engine-option[aria-checked="true"] { background: var(--run); color: var(--bg); }
+.launch-engine-option:focus-visible { outline: 2px solid var(--run); outline-offset: -2px; }
+.launch-engine-tag { font-size: 10px; text-transform: uppercase; letter-spacing: .04em; }
+.launch-engine-note { margin: 8px 0 0; padding: 8px 10px; border-radius: 4px; border: 1px solid var(--run); color: var(--run); font-size: 13px; }
+.launch-engine-note[hidden] { display: none; }
+.engine-chip {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--run);
+  color: var(--run);
+  font-size: 11px;
+  font-weight: 700;
+}
+.engine-chip[hidden] { display: none; }

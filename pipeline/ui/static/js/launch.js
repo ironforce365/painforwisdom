@@ -82,6 +82,25 @@ export function mount(root, ctx) {
   const dryNote = el('p', { class: 'launch-dry-note', 'data-testid': 'launch-dry-note' },
     'Dry run: the whole pipeline runs and the AI calls cost the same, but nothing is kept. No knowledge base, Notion goes to the sandbox tables, nothing can be published. Run the same video as many times as you like.');
   dryNote.hidden = true;
+  // Engine: v1 (LangGraph) unless v2 is picked for this one start; never remembered.
+  const engineChoice = (value, ...label) => el('button', {
+    type: 'button', class: 'launch-engine-option', role: 'radio', 'aria-checked': 'false', 'data-engine': value,
+    'data-testid': `launch-engine-${value}`,
+  }, ...label);
+  const engines = [
+    engineChoice('langgraph', 'v1'),
+    engineChoice('sessions', 'v2 ', el('span', { class: 'launch-engine-tag' }, 'experimental')),
+  ];
+  engines[0].title = 'LangGraph pipeline';
+  engines[1].title = 'Session pipeline: each AI step is a Claude Code session';
+  const engine = el('span', { class: 'launch-engine', role: 'radiogroup', 'aria-label': 'Engine', 'data-testid': 'launch-engine' }, ...engines);
+  const engineNote = el('p', { class: 'launch-engine-note', 'data-testid': 'launch-engine-note' },
+    'v2 is experimental: the same steps run as Claude Code sessions. A v2 run has no Retry or Restart, and its cost is shown as the API-equivalent.');
+  const setEngine = (value) => {
+    engines.forEach((b) => b.setAttribute('aria-checked', String(b.dataset.engine === value)));
+    engineNote.hidden = value !== 'sessions';
+  };
+  const chosenEngine = () => engines.find((b) => b.getAttribute('aria-checked') === 'true').dataset.engine;
   const title = el('strong', { class: 'launch-title', 'data-testid': 'launch-title' }, 'Start a run');
   const setDry = (on) => {
     dry.setAttribute('aria-checked', String(on));
@@ -110,7 +129,7 @@ export function mount(root, ctx) {
   const picker = el('input', { type: 'file', multiple: '', accept: ACCEPT, hidden: '', 'data-testid': 'launch-file' });
   const tiles = el('div', { class: 'launch-tiles', 'data-testid': 'launch-tiles' });
   const panel = el('div', { class: 'launch-panel' },
-    el('div', { class: 'launch-head' }, title, auto, dry, languageField, upload, picker, lock, close), dryNote, failure, tiles);
+    el('div', { class: 'launch-head' }, title, auto, dry, engine, languageField, upload, picker, lock, close), dryNote, engineNote, failure, tiles);
   const modal = el('div', {
     class: 'launch-overlay', 'data-testid': 'launch-modal', role: 'dialog', 'aria-modal': 'true',
     'aria-label': 'choose an input', 'data-locked': 'false',
@@ -173,6 +192,7 @@ export function mount(root, ctx) {
     if (!fresh) { // each opening starts over: the last video's choices are not the next one's
       language.value = body.default_language;
       setDry(false);
+      setEngine('langgraph');
     }
     const empty = el('div', { class: 'launch-empty', 'data-testid': 'launch-empty', role: 'img', 'aria-label': 'inbox is empty' },
       svgIcon('inbox'), 'The inbox is empty. Upload a file or drop one here.', el('span', { class: 'launch-path', 'data-testid': 'launch-path' }, body.inbox));
@@ -210,6 +230,7 @@ export function mount(root, ctx) {
     try {
       const { run_id: id } = await ctx.api.launchRun({
         input: name, auto_approve: auto.getAttribute('aria-checked') === 'true', language: language.value.trim(), dry_run: dry.getAttribute('aria-checked') === 'true' || undefined,
+        engine: chosenEngine() === 'sessions' ? 'sessions' : undefined,
       });
       setBusy(id);
       hide();
@@ -255,6 +276,7 @@ export function mount(root, ctx) {
   });
   close.addEventListener('click', hide);
   dry.addEventListener('click', () => setDry(dry.getAttribute('aria-checked') !== 'true'));
+  engines.forEach((b) => b.addEventListener('click', () => setEngine(b.dataset.engine)));
   auto.addEventListener('click', () => auto.setAttribute('aria-checked', String(auto.getAttribute('aria-checked') !== 'true')));
   modal.addEventListener('click', (e) => {
     if (e.target === modal) hide();

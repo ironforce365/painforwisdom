@@ -11,6 +11,7 @@ A second content pipeline beside the LangGraph one. It has the same stages, the 
 - **v1 behaviour must not change.** Any change to a v1 file must be a no-op when v2 is not running, and the existing tests prove it.
 - Package: `pipeline/v2/`. Entry point: `python -m pipeline.v2.run`.
 - Out of scope: crash resume from the DB, the `--dir` batch mode (backlog `bl-95696b49`), and launching v2 from the console.
+  - **Superseded 2026-12-02 (owner's call, bl-04b935fd):** the console can launch v2. Engine choice in the Start popup, default v1, v2 marked experimental; Retry and Restart stay blocked for v2 runs (section 6). See `OPERATIONS.md` §9 and `docs/os/decisions.md`.
 
 Topology both engines follow (from `pipeline/graph.py:build_graph`):
 
@@ -139,7 +140,7 @@ Unit tests with `FakeSession` from section 2.4 and stub nodes: topology order, j
 
 ## 6. Console compatibility
 
-Files: `pipeline/ui/actions.py`, `pipeline/ui/runs.py`, and their Python tests only. No JavaScript change.
+Files: `pipeline/ui/actions.py`, `pipeline/ui/runs.py`, and their Python tests only. No JavaScript change. (2026-12-02: console launch of v2 added the engine choice, a `v2` badge and a reworded blocker; see section 1.)
 
 - Add `b"pipeline.v2.run"` to `RUNNERS`, so Stop recognises a v2 process.
 - `runs._record` builds a fixed dict from `run.json`. Pass `engine` through it (default `None`), so actions can see it.

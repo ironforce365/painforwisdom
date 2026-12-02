@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 
 from pipeline import dry_run as dry_run_mode
 from pipeline import publishing_config, runtime
@@ -21,6 +21,10 @@ VIDEO_EXTENSIONS = (".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi")
 CHECKOUT_ROOT = runtime.PROJECT_ROOT
 FAKE_DEFAULTS = {"scenario": "ok", "step_ms": 200, "wait_s": 120}
 LANGUAGE_CODE = re.compile(r"[a-z]{2,3}")  # the form Whisper's --language takes; it rejects a code it does not know
+
+# The names run.json uses: v2 writes engine="sessions"; v1 writes none and runs from langgraph/ (spec 2026-11-09 §5.1).
+Engine = Literal["langgraph", "sessions"]
+ENGINE_MODULES = {"langgraph": "pipeline.run", "sessions": "pipeline.v2.run"}
 
 _lock = threading.Lock()
 
@@ -97,16 +101,16 @@ def _run_language(settings: Settings, chosen: Optional[str]) -> str:
 
 
 def build_argv(settings: Settings, run_id: str, path: Path, kind: str, auto_approve: bool,
-               fake: Optional[dict], language: str, dry_run: bool = False) -> list[str]:
+               fake: Optional[dict], language: str, dry_run: bool = False, engine: Engine = "langgraph") -> list[str]:
     dry = ["--dry-run"] if dry_run else []
     if settings.runner == "fake":
         f = {**FAKE_DEFAULTS, **(fake or {})}
         argv = [sys.executable, "-m", "pipeline.ui.fake_runner", "--run-id", run_id,
                 "--processed-root", str(settings.processed_root), "--input", str(path), "--language", language,
                 "--scenario", f["scenario"], "--step-ms", str(f["step_ms"]), "--wait-s", str(f["wait_s"])]
-        return argv + dry + (["--auto-approve"] if auto_approve else [])
+        return argv + dry + (["--auto-approve"] if auto_approve else []) + (["--engine", engine] if engine != "langgraph" else [])
     flag = "--video" if kind == "video" else "--from-transcript"
-    argv = [sys.executable, "-m", "pipeline.run", "--profile", settings.profile, "--run-id", run_id,
+    argv = [sys.executable, "-m", ENGINE_MODULES[engine], "--profile", settings.profile, "--run-id", run_id,
             "--processed-root", str(settings.processed_root), "--language", language, flag, str(path)]
     return argv + dry + (["--auto-approve"] if auto_approve else [])
 
@@ -148,17 +152,19 @@ def write_provisional(rd: Path, record: dict) -> None:
 
 
 def launch(settings: Settings, name: str, auto_approve: bool, fake: Optional[dict], language: Optional[str] = None,
-           dry_run: bool = False) -> str:
+           dry_run: bool = False, engine: Engine = "langgraph") -> str:
     if fake is not None and settings.runner != "fake":
         raise LaunchError(400, "fake is only accepted by the fake runner")
     match = next((i for i in list_inputs(settings.inbox) if i["name"] == name), None)
     if match is None:
         raise LaunchError(404, "unknown input")
-    return launch_path(settings, (settings.inbox / match["name"]).resolve(), match["kind"], auto_approve, fake, language, dry_run)
+    return launch_path(settings, (settings.inbox / match["name"]).resolve(), match["kind"], auto_approve, fake, language, dry_run,
+                       engine)
 
 
 def launch_path(settings: Settings, path: Path, kind: str, auto_approve: bool, fake: Optional[dict],
-                language: Optional[str] = None, dry_run: bool = False) -> str:
+                language: Optional[str] = None, dry_run: bool = False, engine: Engine = "langgraph") -> str:
+    """Restart calls this without `engine`: it relaunches through v1, so actions blocks it for v2 runs."""
     language = _run_language(settings, language)
     if dry_run and settings.runner != "fake":
         try:
@@ -172,10 +178,12 @@ def launch_path(settings: Settings, path: Path, kind: str, auto_approve: bool, f
         run_id = new_run_id(settings.processed_root)
         rd = settings.processed_root / run_id / "langgraph"
         rd.mkdir(parents=True)
-        pid = spawn(build_argv(settings, run_id, path, kind, auto_approve, fake, language, dry_run), rd / "stdout.log")
+        pid = spawn(build_argv(settings, run_id, path, kind, auto_approve, fake, language, dry_run, engine),
+                    rd / "stdout.log")
         write_provisional(rd, {
             "run_id": run_id, "status": "running", "verdict": None, "pid": pid, "profile": settings.profile,
             "language": language, "input": {"kind": kind, "path": str(path)}, "started_at": time.time(), "ended_at": None,
             "hitl_wait_s": 0.0, "error": None, **({"dry_run": True} if dry_run else {}),
+            **({"engine": engine} if engine != "langgraph" else {}),
         })
     return run_id
