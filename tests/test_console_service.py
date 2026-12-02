@@ -18,11 +18,12 @@ DEPLOY = REPO / "services/coach/scripts/deploy-live.sh"
 PIPELINE_DEPLOY = REPO / "pipeline/scripts/deploy-live.sh"
 CONSOLE_UNIT = "painforwisdom-console.service"
 STUBS = {
-    "git": 'case "$*" in *"branch -r"*) echo "  origin/release/1.2.3";; *rev-parse*) echo abc123;; *merge-base*) exit "${ANCESTOR_RC:-0}";; esac\n',
+    "git": 'case "$*" in *" show "*) cat "${SHOW_FILE:-/dev/null}";; *"branch -r"*) [ -n "${NO_RELEASE:-}" ] || echo "  origin/release/1.2.3";; *rev-parse*) echo abc123;; *merge-base*) exit "${ANCESTOR_RC:-0}";; esac\n',
     "docker": "",
     "curl": 'case "$*" in *api/graph*) exit "${GRAPH_RC:-0}";; esac\n',
     "systemctl": "",
     "sleep": "",
+    "ip": 'printf "1: lo    inet 127.0.0.1/8 scope host lo\\n${IP_EXTRA:-}"\n',
 }
 
 
@@ -236,4 +237,68 @@ def test_pipeline_deploy_refuses_other_tag_shapes(tree: Tree, tag: str) -> None:
     r = tree.pipeline_deploy(tag)
     assert r.returncode == 1
     assert "bad tag" in r.stdout
+    assert tree.calls() == []
+
+
+# ---- coach deploy preflight runs before the shared checkout moves (2026-12-02) ----
+
+AUTH_COMPOSE = ('    environment:\n      COACH_API_TOKEN: ${COACH_API_TOKEN:-}\n'
+                '    ports:\n      - "${COACH_AGENT_BRIDGE_IP:-172.17.0.1}:8800:8800"\n')
+DOCKER0 = "3: docker0    inet 172.17.0.1/16 scope global docker0\\n"
+
+
+def _target_compose(tree: Tree) -> str:
+    path = tree.tmp / "target-compose.yml"
+    path.write_text(AUTH_COMPOSE)
+    return str(path)
+
+
+@pytest.mark.parametrize("env_text, ip_extra, message", [
+    ("", DOCKER0, "COACH_API_TOKEN is not set"),
+    ("COACH_API_TOKEN=fake-test-token\n", "", "COACH_AGENT_BRIDGE_IP=172.17.0.1 is not assigned"),
+])
+def test_deploy_preflight_failure_leaves_checkout_and_stack_alone(
+        tree: Tree, env_text: str, ip_extra: str, message: str) -> None:
+    (tree.live / "services/coach/.env.coach").write_text(env_text)
+    r = tree.deploy(SHOW_FILE=_target_compose(tree), IP_EXTRA=ip_extra)
+    assert r.returncode == 1
+    assert message in r.stderr
+    calls = tree.calls()
+    assert f"git -C {tree.live} show tags/v1.2.3:services/coach/docker-compose.yml" in calls
+    assert not any("checkout" in c or c.startswith("docker") or "systemctl" in c for c in calls)
+
+
+def test_deploy_preflight_reads_target_tag_then_checks_out(tree: Tree) -> None:
+    (tree.live / "services/coach/.env.coach").write_text("COACH_API_TOKEN=fake-test-token\n")
+    r = tree.deploy(SHOW_FILE=_target_compose(tree), IP_EXTRA=DOCKER0)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "fake-test-token" not in r.stdout + r.stderr
+    calls = tree.calls()
+    show = calls.index(f"git -C {tree.live} show tags/v1.2.3:services/coach/docker-compose.yml")
+    checkout = calls.index(f"git -C {tree.live} checkout --detach tags/v1.2.3")
+    assert show < checkout < next(i for i, c in enumerate(calls) if c.startswith("docker compose"))
+
+
+def test_deploy_missing_env_file_fails_before_checkout(tree: Tree) -> None:
+    (tree.live / "services/coach/.env.coach").unlink()
+    r = tree.deploy()
+    assert r.returncode == 1 and "missing" in r.stdout
+    assert not any("checkout" in c for c in tree.calls())
+
+
+def test_deploy_g4_refusal_happens_before_checkout(tree: Tree) -> None:
+    (tree.live / "services/coach/.env.coach").write_text("COACH_API_TOKEN=fake-test-token\n")
+    r = tree.deploy(SHOW_FILE=_target_compose(tree), IP_EXTRA=DOCKER0, NO_RELEASE="1")
+    assert r.returncode == 1
+    assert "G4 FAIL" in r.stdout
+    calls = tree.calls()
+    assert any("branch -r --contains abc123" in c for c in calls)
+    assert not any("checkout" in c or " show " in c or c.startswith("docker") or "systemctl" in c
+                   for c in calls)
+
+
+def test_deploy_active_run_guard_still_runs_before_g4(tree: Tree) -> None:
+    tree.run_json("run-1", "running", os.getpid())
+    r = tree.deploy(NO_RELEASE="1")
+    assert r.returncode == 1 and "pipeline run run-1 active" in r.stdout
     assert tree.calls() == []

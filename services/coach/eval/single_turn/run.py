@@ -7,6 +7,8 @@ from pathlib import Path
 import yaml
 import httpx
 
+from telegram_bot.coach_client import auth_headers
+
 from eval.judge import score_turn
 
 EVAL_SET = Path(__file__).parent / "eval_set.yaml"
@@ -19,7 +21,8 @@ def main() -> int:
     items = yaml.safe_load(EVAL_SET.read_text())["turns"]
     with out.open("w") as f:
         for item in items:
-            r = httpx.post(f"{coach_url}/turn", json={"user_id": "eval", "text": item["user"]}, timeout=120)
+            r = httpx.post(f"{coach_url}/turn", json={"user_id": "eval", "text": item["user"]},
+                           headers=auth_headers(), timeout=120)
             r.raise_for_status()
             reply = r.json()["reply"]
             scores = score_turn(user_text=item["user"], coach_reply=reply, retrieved=[])
