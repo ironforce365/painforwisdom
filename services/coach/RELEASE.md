@@ -49,15 +49,19 @@ From that release on, the agent refuses to start without `COACH_API_TOKEN`, and
 publishes port 8800 only on `127.0.0.1` and the docker bridge address
 (`COACH_AGENT_BRIDGE_IP`, default `172.17.0.1`). `deploy-live.sh` checks both
 before it moves the live checkout or builds anything (`scripts/check-api-token.sh`,
-`scripts/check-bridge-ip.sh`, run against the tag's compose file), so a deploy
-missing either fails early and leaves the checkout and the running stack as they
-were. Before shipping it:
+`scripts/check-bridge-ip.sh`), so a deploy missing either fails early and leaves
+the checkout and the running stack as they were. The check scripts come from the
+checkout you run the deploy from; only the compose file is read from the target
+tag (`git show`). So the first deploy of this release brings the checks with it,
+and a rollback to an older tag passes both checks, because its compose file does
+not mention the variables. Before shipping it:
 
 1. `openssl rand -hex 32` and add `COACH_API_TOKEN=<value>` to
    `$COACH_LIVE_DIR/services/coach/.env.coach` (gitignored; never commit it).
-2. Bridge address: `ip -4 addr show docker0` must list `172.17.0.1`. If docker0
-   has another address here, add `COACH_AGENT_BRIDGE_IP=<that address>` to
-   `.env.coach`; nothing detects it for you.
+2. Bridge address: `ip -4 addr show docker0` should list `172.17.0.1`. If docker0
+   has another address here, add `COACH_AGENT_BRIDGE_IP=<that address>` (plain
+   `KEY=value`) to `.env.coach`. If you miss it, the deploy refuses before
+   changing anything, naming `COACH_AGENT_BRIDGE_IP`; set it and deploy the tag again.
 3. Follow-along (the API's other consumer): Console -> Connectors -> Coach ->
    Token = the same value, save. The API still running now ignores the header, so
    setting it first means no gap. If the connector cannot hold a token yet, set it

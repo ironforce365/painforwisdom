@@ -8,8 +8,9 @@
 # coach-agent cannot bind, and a deploy would replace the running stack and then
 # fail its health check. Catch it BEFORE anything is built or restarted.
 #
-# Resolves the address the way compose does: shell env, then the env file, then the
-# default written in the compose file. Passes when the compose file does not know
+# Resolves the address the way compose does: shell env (if set at all), else the
+# env file, then the default written in the compose file when the value is empty.
+# Fails closed on an env-file line for the variable it cannot interpret. Passes when the compose file does not know
 # about COACH_AGENT_BRIDGE_IP (older release). Never guesses another address: fix
 # it by setting COACH_AGENT_BRIDGE_IP in the env file.
 set -euo pipefail
@@ -19,20 +20,47 @@ COMPOSE_FILE="${2:?usage: check-bridge-ip.sh <env-file> <compose-file>}"
 
 grep -q 'COACH_AGENT_BRIDGE_IP' "$COMPOSE_FILE" 2>/dev/null || exit 0
 
-# Value of KEY in the env file (last assignment wins, quotes stripped), or "".
-# Same parsing as check-api-token.sh.
-env_value() {
-  local line
-  line="$(grep -E "^[[:space:]]*(export[[:space:]]+)?$1=" "$ENV_FILE" 2>/dev/null | tail -n 1 || true)"
-  line="${line#*=}"
-  line="${line%%#*}"
-  line="$(printf '%s' "$line" | tr -d "\"'[:space:]")"
-  printf '%s' "$line"
+KEY=COACH_AGENT_BRIDGE_IP
+
+unparsable() {
+  echo "FAIL: cannot interpret the $KEY line in $ENV_FILE:" >&2
+  echo "      $1" >&2
+  echo "      Write it as $KEY=<IPv4 address> (or remove it to use the default)." >&2
+  echo "      See services/coach/RELEASE.md. Nothing was built or restarted." >&2
+  exit 1
+}
+
+# The env-file value of KEY, matching what `docker compose --env-file` does
+# (probed on compose v5.1.0 with `docker compose config`): the last line for KEY
+# wins; `export`, leading blanks and blanks or ':' around '=' are accepted; quotes
+# are stripped; ` #comment` after a bare value and `#comment` after a quoted one
+# are dropped; an empty value means "use the compose default". Anything else for
+# KEY (variable references, `#` without a blank, trailing words, a bare key) is
+# refused rather than guessed at.
+env_file_value() {
+  local line q ip='[0-9]{1,3}(\.[0-9]{1,3}){3}'
+  line="$(grep -E "^[[:space:]]*(export[[:space:]]+)?${KEY}([^A-Za-z0-9_]|\$)" "$ENV_FILE" 2>/dev/null | tail -n 1 || true)"
+  [ -n "$line" ] || return 0
+  local head="^[[:space:]]*(export[[:space:]]+)?${KEY}[[:space:]]*[=:][[:space:]]*"
+  q="'"
+  if [[ "$line" =~ ${head}($ip)?([[:space:]]+#.*)?[[:space:]]*$ ]] && { [ -n "${BASH_REMATCH[2]}" ] || [ -z "${BASH_REMATCH[4]}" ]; }; then
+    printf '%s' "${BASH_REMATCH[2]}"
+  elif [[ "$line" =~ ${head}\"($ip)?\"[[:space:]]*(#.*)?$ ]] || [[ "$line" =~ ${head}${q}($ip)?${q}[[:space:]]*(#.*)?$ ]]; then
+    printf '%s' "${BASH_REMATCH[2]}"
+  else
+    unparsable "$line"
+  fi
 }
 
 # shellcheck disable=SC2016  # the literal ${...} from the compose file
 default="$(sed -n 's/.*\${COACH_AGENT_BRIDGE_IP:-\([^}]*\)}.*/\1/p' "$COMPOSE_FILE" | head -n 1)"
-addr="${COACH_AGENT_BRIDGE_IP:-$(env_value COACH_AGENT_BRIDGE_IP)}"
+# Precedence as compose applies it to ${VAR:-default}: a variable set in the shell
+# wins over the env file even when it is empty (and empty means the default).
+if [ -n "${COACH_AGENT_BRIDGE_IP+set}" ]; then
+  addr="$COACH_AGENT_BRIDGE_IP"
+else
+  addr="$(env_file_value)"
+fi
 addr="${addr:-$default}"
 
 if [ -z "$addr" ]; then

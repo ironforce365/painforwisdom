@@ -18,7 +18,7 @@ DEPLOY = REPO / "services/coach/scripts/deploy-live.sh"
 PIPELINE_DEPLOY = REPO / "pipeline/scripts/deploy-live.sh"
 CONSOLE_UNIT = "painforwisdom-console.service"
 STUBS = {
-    "git": 'case "$*" in *" show "*) cat "${SHOW_FILE:-/dev/null}";; *"branch -r"*) echo "  origin/release/1.2.3";; *rev-parse*) echo abc123;; *merge-base*) exit "${ANCESTOR_RC:-0}";; esac\n',
+    "git": 'case "$*" in *" show "*) cat "${SHOW_FILE:-/dev/null}";; *"branch -r"*) [ -n "${NO_RELEASE:-}" ] || echo "  origin/release/1.2.3";; *rev-parse*) echo abc123;; *merge-base*) exit "${ANCESTOR_RC:-0}";; esac\n',
     "docker": "",
     "curl": 'case "$*" in *api/graph*) exit "${GRAPH_RC:-0}";; esac\n',
     "systemctl": "",
@@ -284,3 +284,21 @@ def test_deploy_missing_env_file_fails_before_checkout(tree: Tree) -> None:
     r = tree.deploy()
     assert r.returncode == 1 and "missing" in r.stdout
     assert not any("checkout" in c for c in tree.calls())
+
+
+def test_deploy_g4_refusal_happens_before_checkout(tree: Tree) -> None:
+    (tree.live / "services/coach/.env.coach").write_text("COACH_API_TOKEN=fake-test-token\n")
+    r = tree.deploy(SHOW_FILE=_target_compose(tree), IP_EXTRA=DOCKER0, NO_RELEASE="1")
+    assert r.returncode == 1
+    assert "G4 FAIL" in r.stdout
+    calls = tree.calls()
+    assert any("branch -r --contains abc123" in c for c in calls)
+    assert not any("checkout" in c or " show " in c or c.startswith("docker") or "systemctl" in c
+                   for c in calls)
+
+
+def test_deploy_active_run_guard_still_runs_before_g4(tree: Tree) -> None:
+    tree.run_json("run-1", "running", os.getpid())
+    r = tree.deploy(NO_RELEASE="1")
+    assert r.returncode == 1 and "pipeline run run-1 active" in r.stdout
+    assert tree.calls() == []

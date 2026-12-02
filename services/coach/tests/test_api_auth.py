@@ -353,6 +353,59 @@ def test_bridge_check_shell_env_wins_over_env_file(tmp_path):
     assert r.returncode == 1 and "COACH_AGENT_BRIDGE_IP=10.9.9.9" in r.stderr
 
 
+# Env-file lines and the address `docker compose --env-file ... config` (v5.1.0)
+# resolved for ${COACH_AGENT_BRIDGE_IP:-172.17.0.1}; None = compose used the default.
+COMPOSE_READS = [
+    ("COACH_AGENT_BRIDGE_IP = 10.255.255.1", "10.255.255.1"),
+    ("COACH_AGENT_BRIDGE_IP =10.255.255.2", "10.255.255.2"),
+    ("COACH_AGENT_BRIDGE_IP= 10.255.255.3", "10.255.255.3"),
+    ("COACH_AGENT_BRIDGE_IP\t=10.6.6.6", "10.6.6.6"),
+    ("COACH_AGENT_BRIDGE_IP: 10.7.7.7", "10.7.7.7"),
+    ("  export COACH_AGENT_BRIDGE_IP=10.3.3.3", "10.3.3.3"),
+    ('COACH_AGENT_BRIDGE_IP="10.2.2.2" # c', "10.2.2.2"),
+    ('COACH_AGENT_BRIDGE_IP="10.15.0.1"#c', "10.15.0.1"),
+    ("COACH_AGENT_BRIDGE_IP='10.10.0.1'", "10.10.0.1"),
+    ("COACH_AGENT_BRIDGE_IP=10.4.4.4 # c", "10.4.4.4"),
+    ("COACH_AGENT_BRIDGE_IP=10.8.8.8\nCOACH_AGENT_BRIDGE_IP=10.9.9.9", "10.9.9.9"),
+    ("COACH_AGENT_BRIDGE_IP=10.9.9.9\nCOACH_AGENT_BRIDGE_IP=172.17.0.1", None),
+    ("COACH_AGENT_BRIDGE_IP=", None),
+    ("COACH_AGENT_BRIDGE_IP_OLD=10.16.0.1", None),
+]
+
+
+@pytest.mark.parametrize("line, compose_addr", COMPOSE_READS)
+def test_bridge_check_reads_the_env_file_like_compose(tmp_path, line, compose_addr):
+    r = _bridge(tmp_path, line + "\n")
+    if compose_addr is None:
+        assert r.returncode == 0, r.stderr
+    else:
+        assert r.returncode == 1 and f"COACH_AGENT_BRIDGE_IP={compose_addr} is not assigned" in r.stderr
+
+
+# Lines compose rejects ("invalid IP address") or that need interpolation or the
+# shell: the check refuses them instead of guessing.
+@pytest.mark.parametrize("line", [
+    "COACH_AGENT_BRIDGE_IP=172.17.0.1#c",
+    "COACH_AGENT_BRIDGE_IP= # c",
+    "COACH_AGENT_BRIDGE_IP=#c",
+    "COACH_AGENT_BRIDGE_IP=172.17.0.1 junk",
+    "COACH_AGENT_BRIDGE_IP=${X:-172.17.0.1}",
+    "COACH_AGENT_BRIDGE_IP",
+])
+def test_bridge_check_fails_closed_on_lines_it_cannot_interpret(tmp_path, line):
+    r = _bridge(tmp_path, line + "\n")
+    assert r.returncode == 1 and "cannot interpret the COACH_AGENT_BRIDGE_IP line" in r.stderr
+
+
+def test_bridge_check_empty_shell_value_means_default_not_env_file(tmp_path):
+    # compose: a variable set but empty in the shell beats the env file, and the
+    # empty value makes ${VAR:-default} take the default.
+    r = _bridge(tmp_path, "COACH_AGENT_BRIDGE_IP=10.255.255.1\n", COACH_AGENT_BRIDGE_IP="")
+    assert r.returncode == 0, r.stderr
+    r = _bridge(tmp_path, "COACH_AGENT_BRIDGE_IP=172.17.0.1\n", ip_output=IP_LO, COACH_AGENT_BRIDGE_IP="")
+    assert r.returncode == 1 and "COACH_AGENT_BRIDGE_IP=172.17.0.1 is not assigned" in r.stderr
+
+
 def test_bridge_check_does_not_match_a_prefix(tmp_path):
     assert _bridge(tmp_path, "COACH_AGENT_BRIDGE_IP=172.17.0.10\n").returncode == 1
 
