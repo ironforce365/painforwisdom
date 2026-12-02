@@ -25,11 +25,11 @@ exists for A/B against v1 and is not the prod path (spec `2026-11-09-session-pip
 - Blog readers at `https://painforwisdom-site.pages.dev` (`config/publishing.json` `blog.url_template`).
 - Coach pilot users, admitted by allowlist over Telegram (PR #72, `services/coach/README.md` Setup).
 
-## Stage: product (lead's assumption, user to confirm)
+## Stage: product (confirmed by the user 2026-12-01)
 
 Product, not prototype: the pipeline runs in prod from a tag-pinned folder and publishes publicly
 (kn-4eb798b5); the coach has pilot users (PR #72). Not critical: one owner, no SLA; a failure costs a
-missed post, not users' data. Recorded as an assumption on wo-b41c2f32.
+missed post, not users' data. First assumed on wo-b41c2f32.
 
 ## How it is built
 

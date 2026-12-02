@@ -19,8 +19,10 @@ def test_stage_prompt_loads_without_frontmatter(filename):
     assert not body.lstrip().startswith("---")
 
 
-def test_claude_agents_dir_is_gone():
-    assert not (PROJECT_ROOT / ".claude" / "agents").exists()
+def test_stage_prompts_not_in_claude_agents():
+    # .claude/agents/ holds the lead-pilot Claude Code agents now; stage prompts must stay out.
+    agents = PROJECT_ROOT / ".claude" / "agents"
+    assert not any((agents / f).exists() for f in STAGE_PROMPTS)
 
 
 @pytest.mark.parametrize("filename", STAGE_PROMPTS)
