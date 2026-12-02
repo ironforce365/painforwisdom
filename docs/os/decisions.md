@@ -4,6 +4,14 @@ Newest first. Only decisions with evidence; date = PR merge or spec date. PR lin
 `https://github.com/ironforce365/painforwisdom/pull/<n>`. `kn-…` ids: `jarvis learn show <id>`.
 Add new entries at the top, same shape.
 
+## 2026-12
+
+- **2026-12-02 The blog site has a real 404 page; unknown paths answer 404.** Why: the build had no
+  top-level `404.html`, so Pages fell back to `index.html` and answered 200 with the home page.
+  `scripts/check-links.mjs` in the site repo fails the build if `404.html` is missing. Pipeline:
+  `_wait_gone` in `pipeline/publish/blog.py` already accepts 404/410; `_wait_live` can no longer be
+  ended early by the home-page fallback. Still verify a post by page text. Source: site PR 11, bl-8b9778e9.
+
 ## 2026-11
 
 - **2026-11-23 Unpublish a blog post from the console.** Why: a writer-refusal post (run
@@ -16,7 +24,7 @@ Add new entries at the top, same shape.
 - **2026-11-20 WordPress publishing retired in prod** (`wordpress.mode` `off`). Why: the blog moved
   to the own site. Source: PR #150, `config/publishing.json`.
 - **2026-11-20 Blog target preflights, then verifies the page is live after push, by text not status.**
-  Why: Pages answers 200 with the home page for any unknown path. Source: PR #151, kn-4eb798b5.
+  Why: Pages answers 200 with the home page for any unknown path (superseded by 2026-12-02). Source: PR #151, kn-4eb798b5.
 - **2026-11-20 Record the billing mode per run.** Source: PR #148.
 - **2026-11-19 Blog goes live in prod, `blog.mode` `manual`** (owner publishes from the console).
   Source: PR #147, PR #153, kn-4eb798b5.

@@ -14,7 +14,8 @@ you know. Read `docs/os/playbooks/blog-site.md` first and the spec sections it n
 - Do exactly the brief. If it is wrong or impossible, stop and say why instead of improvising.
 - Prove it: build and run the site's tests (the playbook names the local build quirks), and paste
   the real output. A merge to the site's `main` deploys through Cloudflare Pages; verify the live
-  page by its text, never by status code (Pages answers 200 for any path), with a User-Agent.
+  page by its text, never by status code alone (unknown paths answer 404 since site PR 11, but a
+  200 does not prove the right content), with a User-Agent.
 - Never push to `main`, never force-push. No secrets or tokens in code, commits or PR text.
 - Anything touching DNS/domains, Cloudflare account settings or reader data: stop and report; the
   user decides those.

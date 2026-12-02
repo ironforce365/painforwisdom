@@ -112,7 +112,11 @@ def _page_title(url: str) -> tuple[int, str]:
 
 
 def _wait_gone(url: str, sha: str) -> None:
-    """Gone is a 404, or the home page's title: the site answers an unknown path 200 with its home page (kn-f1c82e8a)."""
+    """Gone is a 404/410, or the home page's title.
+
+    Unknown paths answer 404 since the site's 404 page (site PR 11, 2026-12-02); before it Pages
+    answered them 200 with the home page (kn-f1c82e8a), and that fallback is still accepted.
+    """
     parts = urlsplit(url)
     home = urlunsplit((parts.scheme, parts.netloc, "/", "", ""))
     deadline = time.monotonic() + LIVE_TIMEOUT_S
