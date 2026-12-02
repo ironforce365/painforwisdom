@@ -46,22 +46,36 @@ unset). Dirty `OPERATION.md`, `ASSUMPTIONS.md`, `.claude/settings.json` and
 ### One-time: API auth token (first release with `agent/auth.py`)
 
 From that release on, the agent refuses to start without `COACH_API_TOKEN`, and
-`deploy-live.sh` checks it before building (`scripts/check-api-token.sh`), so a
-deploy without it fails early and leaves the running stack as it was. Before
-shipping it:
+publishes port 8800 only on `127.0.0.1` and the docker bridge address
+(`COACH_AGENT_BRIDGE_IP`, default `172.17.0.1`). `deploy-live.sh` checks both
+before it moves the live checkout or builds anything (`scripts/check-api-token.sh`,
+`scripts/check-bridge-ip.sh`, run against the tag's compose file), so a deploy
+missing either fails early and leaves the checkout and the running stack as they
+were. Before shipping it:
 
 1. `openssl rand -hex 32` and add `COACH_API_TOKEN=<value>` to
    `$COACH_LIVE_DIR/services/coach/.env.coach` (gitignored; never commit it).
-2. Ship as usual (`ship-it.sh` / `/coach-ship-it`). The deploy recreates
-   `coach-agent` (new port binding, token) and the bot (which sends it).
-3. Check: `curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:8800/reset`
+2. Bridge address: `ip -4 addr show docker0` must list `172.17.0.1`. If docker0
+   has another address here, add `COACH_AGENT_BRIDGE_IP=<that address>` to
+   `.env.coach`; nothing detects it for you.
+3. Follow-along (the API's other consumer): Console -> Connectors -> Coach ->
+   Token = the same value, save. The API still running now ignores the header, so
+   setting it first means no gap. If the connector cannot hold a token yet, set it
+   right after step 4 instead; until then its requests get `401` ("the coach
+   refused the token").
+4. Ship as usual (`ship-it.sh` / `/coach-ship-it`). The deploy recreates
+   `coach-agent` (new port binding, token) and the bot (which sends it). It also
+   moves the live checkout, which the pipeline console shares.
+5. Check: `curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:8800/reset`
    answers `401`; `curl -fsS http://127.0.0.1:8800/health` still answers ok; a
-   Telegram message still gets a reply.
-4. Follow-along: Console -> Connectors -> Coach -> Token = the same value, save,
-   and run its health check / ask one question. Until then its questions fail
-   with "the coach refused the token".
-5. From another machine on the LAN/tailnet, `curl http://<host>:8800/health`
+   Telegram message still gets a reply; the follow-along connector's health check
+   / one question works.
+6. From another machine on the LAN/tailnet, `curl http://<host>:8800/health`
    should now fail to connect (the port is bound to 127.0.0.1 and docker0 only).
+
+The bridge address is still reachable by a LAN host that has a route to it (for
+example one that routes 172.17.0.0/16 via this machine), so the token is the
+protection and the narrow bind is defence in depth.
 
 Rotating the token: change it in `.env.coach`, then
 `docker compose -p coach --env-file .env.coach up -d coach-agent telegram-bot`
