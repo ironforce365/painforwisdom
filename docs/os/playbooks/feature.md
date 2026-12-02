@@ -11,7 +11,7 @@ jarvis_match: [add, new, build, support, spec, console, dashboard, publish targe
 # Feature
 
 1. Your spec section: `jarvis spec toc` / `jarvis spec section` on `docs/superpowers/specs/<spec>.md`; never read a spec whole.
-2. Past calls that bind you: [Decisions](/decisions.md); open neighbours: [Backlog](/backlog.md).
+2. Past calls that bind you: [Decisions](/decisions.md); open neighbours: `pilot list painforwisdom`.
 3. Console work: `OPERATIONS.md` §9 and `pipeline/ui/e2e/decision_tree.json`; every run branch needs a console action (spec `2026-11-05-console-end-to-end.md`).
 4. Stage prompts live in `pipeline/agents/`; `load_agent_prompt` strips from `## OUTPUT` on (kn-ca306ce5).
 5. Tests per `CLAUDE.md` "Tests"; a new test file lands in CI core unless marked integration. UI change: screenshot in the PR (kn-eeda2d24).

@@ -8,12 +8,16 @@ this index, then one playbook, then only what it names. Pages point at deeper
 sources (specs, `OPERATIONS.md`, `jarvis learn` entries) rather than copying them.
 Links are bundle-relative (`/` = `docs/os/`). Snapshot taken 2026-11-30.
 
+## Work queue: not in git
+
+- Open work: `pilot list painforwisdom`.
+- What waits on the user: `pilot yourmove`.
+- Lead session and its agents: `claude --agent lead` from the repo root; definitions in `.claude/agents/`.
+
 ## Project state
 
 - [Brief](/brief.md): what the product is, who uses it, stage, build/run/test/deploy, where prod lives.
 - [Decisions](/decisions.md): dated decision log, newest first, each with its source.
-- [Backlog](/backlog.md): open work in priority order.
-- [Your move](/your-move.md): what only the user can do or decide now.
 - [Not verified](/not-verified.md): claims nobody has checked in production.
 
 ## Order playbooks: what each kind of order loads
