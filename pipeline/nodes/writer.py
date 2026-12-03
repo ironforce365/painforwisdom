@@ -25,7 +25,7 @@ from pipeline.runtime import (
     run_telemetry_path,
 )
 from pipeline.state import State
-from pipeline.wordpress_client import first_50_words
+from pipeline.publish.post_text import SHAPE_LINE, post_excerpt, split_post
 
 
 DECLINE_MARKER = "WRITER_DECLINED:"
@@ -64,8 +64,9 @@ Reply with the full blog post in this exact structure, NOTHING ELSE:
 
 <blog post body — paragraphs, **bold** for impact, no bullet points or headers>
 
-**Excerpt:** <40-50 word summary in the same voice as the body. Complete thought,
-ends on a hook, not mid-sentence. Used as the WordPress excerpt + home-page preview.>
+**Excerpt:** <summary in the same voice as the body: roughly one sentence for a post
+under ~150 body words, otherwise 30-50 words. Complete thought, not mid-sentence.
+States nothing the body does not. Used as the excerpt + home-page preview.>
 
 ---
 
@@ -99,8 +100,10 @@ Hard rules:
   say, decline rather than pad. Never pad.
 - Date stamp uses the input's video_date converted from YYYY-MM-DD to MM/DD/YY.
   Never use today's date.
-- The second italic line MUST be literally `*[YOUTUBE_SHORT_URL]*` so the
-  pipeline can substitute the real YouTube short URL post-hoc.
+- The second italic line MUST be literally `*[YOUTUBE_SHORT_URL]*`: it is a fixed
+  marker of the post template. Nothing replaces it inside the post: the blog body
+  drops it (the site shows the video from the post's own YouTube link), and Notion
+  stores the post as written. Never put a URL there.
 - 2-6 **bold** phrases (fewer in a short post) — they should hit like punches.
 - The last sentence of the BODY (not the Excerpt) must feel like closing a fist.
   No "thanks for reading."
@@ -158,47 +161,30 @@ def _parse_decline(text: str) -> tuple[str, str] | None:
     return m.group(1).strip() or "no reason given", text[m.end():].strip()
 
 
-# "**Shape:** x", "**shape:** x", "**Shape**: x", "Shape: x": any case, bold or not.
-_SHAPE_LINE_PATTERN = r"^[ \t]*\**[ \t]*shape[ \t]*\**[ \t]*:[ \t]*(.*)$"
-_SHAPE_LINE = re.compile(_SHAPE_LINE_PATTERN, re.MULTILINE | re.IGNORECASE)
-_NON_BODY_LINE = re.compile(
-    r"^\s*(\*\*Title:\*\*.*|\*\d{1,2}/\d{1,2}/\d{2,4}\.?\*|\*\[YOUTUBE_SHORT_URL\]\*|-{3,})\s*$"
-)
-
-
 def _parse_shape(text: str) -> str | None:
-    """The shape named on the ``**Shape:**`` line, normalised; None if missing or unknown."""
-    m = _SHAPE_LINE.search(text)
-    if not m:
-        return None
-    words = re.sub(r"[^a-z]+", " ", m.group(1).lower()).split()
+    """The shape on the header's Shape line (after the title, before the stamp), normalised; None if
+    missing or unknown. Lenient on case, bold placement and punctuation (post_text.SHAPE_LINE)."""
+    line = split_post(text).shape_line
+    m = SHAPE_LINE.match(line) if line else None
+    words = re.sub(r"[^a-z]+", " ", m.group(1).lower()).split() if m else []
     return words[0] if words and words[0] in POST_SHAPES else None
 
 
 def _strip_shape_line(text: str) -> str:
-    """Drop every ``**Shape:**`` line (and a blank line after it) so blog_post.md keeps its old format."""
-    return re.sub(_SHAPE_LINE_PATTERN + r"\n?(?:[ \t]*\n)?", "", text, flags=re.MULTILINE | re.IGNORECASE)
-
-
-def _is_non_body(line: str) -> bool:
-    return bool(_NON_BODY_LINE.match(line) or _SHAPE_LINE.match(line))
-
-
-def publishable_body(text: str) -> str:
-    """The post as readers see it: no title, shape, rules, date stamp, URL line or Excerpt; footnotes kept.
-
-    The blog site shows the date, the video and the excerpt from front matter (pipeline/publish/blog.py).
-    """
-    text = re.sub(r"\*\*Excerpt:\*\*.*?(?=\n[ \t]*\n|\n-{3,}|\Z)", "", text, flags=re.DOTALL)
-    lines = [ln for ln in text.splitlines() if not _is_non_body(ln)]
-    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip() + "\n"
+    """Drop the header's Shape line (and one blank line after it) so blog_post.md keeps its old format.
+    Body lines that happen to start with "Shape:" stay."""
+    post = split_post(text)
+    if not post.shape_line:
+        return text
+    lines = text.splitlines(keepends=True)
+    i = next(i for i in range(post.header_lines) if lines[i].strip() == post.shape_line)
+    end = i + 1 + (1 if i + 1 < len(lines) and not lines[i + 1].strip() else 0)
+    return "".join(lines[:i] + lines[end:])
 
 
 def _body_word_count(text: str) -> int:
-    """Words of the post body proper: no title, shape, date stamp, URL line, Excerpt or footnotes."""
-    before_excerpt = re.split(r"\*\*Excerpt:\*\*", text, maxsplit=1)[0]
-    lines = [ln for ln in before_excerpt.splitlines() if not _is_non_body(ln)]
-    return len(re.findall(r"\b\w+\b", "\n".join(lines)))
+    """Words of the post body proper: no header, Excerpt block or footnotes (pipeline.publish.post_text)."""
+    return len(re.findall(r"\b\w+\b", split_post(text).body))
 
 
 def _check_post(text: str) -> tuple[str, int]:
@@ -224,20 +210,6 @@ def _check_post(text: str) -> tuple[str, int]:
             f"writer: {shape} post body has {words} words, outside the {shape} limits [{lo}, {hi}]."
         )
     return shape, words
-
-
-def _parse_excerpt(text: str) -> str:
-    """Pull the ``**Excerpt:** ...`` line out of the writer response."""
-    m = re.search(r"\*\*Excerpt:\*\*\s*(.+?)(?:\n\n|\n---|\Z)", text, re.DOTALL)
-    if not m:
-        return ""
-    excerpt = m.group(1).strip()
-    # Collapse internal whitespace; bold/italic markers stripped for the
-    # plain-text excerpt that WordPress + Notion will display.
-    excerpt = re.sub(r"\s+", " ", excerpt)
-    excerpt = re.sub(r"\*\*([^*]+)\*\*", r"\1", excerpt)
-    excerpt = re.sub(r"(?<!\*)\*([^*]+)\*(?!\*)", r"\1", excerpt)
-    return excerpt
 
 
 def _build_cross_post_context(themes: list[str], *, max_themes: int = 5) -> str:
@@ -362,11 +334,10 @@ def node_writer(state: State) -> Dict[str, Any]:
         raise WriterOutputError(f"{exc} Raw output: {rejected}") from None
 
     title, body = _parse_title_and_body(_strip_shape_line(text))
-    excerpt = _parse_excerpt(body)
-    if not excerpt:
-        # Soft: the post's opening words, from the body proper (not the rule, stamp or URL line).
+    # Same reading as both blog package builders: the Excerpt block, else the body's opening words.
+    excerpt = post_excerpt(body)
+    if not split_post(body).excerpt:
         print("[writer] WARN no **Excerpt:** line in the post; using its opening words")
-        excerpt = first_50_words(publishable_body(body))
     if date_mmddyy not in body:
         # Soft check — warn rather than fail; writer is creative, may rephrase.
         print(f"[writer] WARN date stamp {date_mmddyy} not found verbatim in body")

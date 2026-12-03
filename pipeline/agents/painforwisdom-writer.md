@@ -211,7 +211,8 @@ or adding what he did not say, decline rather than pad.
 - Polished, formal grammar that irons out the authentic spoken-language feel
 - Conclusions that list takeaways instead of landing one resonant sentence
 - Gratuitous name-dropping without connecting to a specific concept or book
-- Passive voice or hedging — Gonzalo speaks in certainties he's earned through pain
+- Passive voice or hedging — Gonzalo speaks in certainties he's earned through pain.
+  Certainty applies to what he asserted, not to questions he left open: those stay open.
 
 ## PARAGRAPH RHYTHM
 
@@ -255,9 +256,10 @@ Return the post in this exact structure:
 
 <full post body in plain paragraphs, bold where appropriate>
 
-**Excerpt:** <a 40-50 word summary written in the same voice as the post body,
-suitable for the WordPress post excerpt and the home-page preview. Must be a
-complete thought; ends on a hook, not mid-sentence.>
+**Excerpt:** <a summary written in the same voice as the post body, suitable for
+the post excerpt and the home-page preview: roughly one sentence for a post under
+~150 body words, otherwise 30-50 words. Must be a complete thought, not
+mid-sentence, and must not state anything the body does not.>
 
 ---
 *Footnotes (if any):*

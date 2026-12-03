@@ -20,8 +20,8 @@ from pipeline.nodes.writer import (
     _parse_shape,
     _strip_shape_line,
     node_writer,
-    publishable_body,
 )
+from pipeline.publish.post_text import post_body
 
 
 def _post(shape: str | None, body_words: int, *, excerpt_words: int = 45) -> str:
@@ -68,8 +68,8 @@ def test_parse_shape_each(shape):
 
 
 def test_parse_shape_case_and_decoration():
-    assert _parse_shape("**Shape:** Technical note\n") == "technical"
-    assert _parse_shape("**Shape:** `Reflection`\n") == "reflection"
+    assert _parse_shape("**Title:** t\n**Shape:** Technical note\n") == "technical"
+    assert _parse_shape("**Title:** t\n**Shape:** `Reflection`\n") == "reflection"
 
 
 def test_parse_shape_missing_or_unknown():
@@ -246,11 +246,18 @@ def test_parse_shape_tolerates_case_punctuation_whitespace(line):
     assert _parse_shape(f"**Title:** t\n{line}\n") == "lesson"
 
 
-def test_strip_shape_line_removes_every_occurrence_even_without_trailing_newline():
-    text = "**Title:** t\n\n**Shape:** lesson\n\nbody\n\n**shape**: lesson"
-    out = _strip_shape_line(text)
-    assert "hape" not in out
-    assert "body" in out and "**Title:** t" in out
+def test_strip_shape_line_removes_the_header_line_only():
+    text = "**Title:** t\n\n**Shape:** lesson\n\n*11/18/26*\n\nShape: matters more than size.\n\nshape: (3, 4)"
+    assert _strip_shape_line(text) == "**Title:** t\n\n*11/18/26*\n\nShape: matters more than size.\n\nshape: (3, 4)"
+
+
+def test_strip_shape_line_on_a_last_line_without_newline():
+    assert _strip_shape_line("**Title:** t\n**shape**: lesson") == "**Title:** t\n"
+
+
+def test_body_line_starting_with_shape_is_not_the_shape():
+    text = "**Title:** t\n\n*11/18/26*\n\nShape: lesson is what I learned.\n"
+    assert _parse_shape(text) is None
 
 
 # --- earlier posts and link markers (review B) ------------------------------------------------------------------
@@ -293,12 +300,8 @@ POST_WITH_FOOTNOTE = (
 )
 
 
-def test_publishable_body_keeps_only_the_post():
-    body = publishable_body(POST_WITH_FOOTNOTE)
-    assert body.startswith("First paragraph [1].")
-    assert "**Bold** second." in body and "*Footnotes:*\n1. A note." in body
-    for leftover in ("---", "**Title:**", "11/18/26", "YOUTUBE_SHORT_URL", "Excerpt", "a hook", "that wraps"):
-        assert leftover not in body
+def test_post_body_keeps_the_post_and_one_rule_before_footnotes():
+    assert post_body(POST_WITH_FOOTNOTE) == "First paragraph [1].\n\n**Bold** second.\n\n---\n\n*Footnotes:*\n1. A note.\n"
 
 
 def test_blog_package_body_has_no_writer_scaffolding(tmp_path, monkeypatch):
@@ -313,4 +316,5 @@ def test_blog_package_body_has_no_writer_scaffolding(tmp_path, monkeypatch):
                           "featured_image_path": ""})
     body = package.read(rd, "blog")["fields"]["body"]
     assert body.startswith("First paragraph [1].")
-    assert "Excerpt" not in body and "YOUTUBE_SHORT_URL" not in body and "---" not in body
+    assert "Excerpt" not in body and "YOUTUBE_SHORT_URL" not in body and not body.startswith("---")
+    assert package.read(rd, "blog")["fields"]["excerpt"] == "a hook that wraps."
