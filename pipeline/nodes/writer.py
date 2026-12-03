@@ -35,7 +35,7 @@ MIN_BODY_WORDS = 100  # global floor: a short honest note must pass
 # Body words (between the URL line and the Excerpt), per shape. Guards against a
 # broken output, not style targets: the prompt carries the target lengths.
 SHAPE_LIMITS = {
-    "story": (150, 1000),
+    "story": (MIN_BODY_WORDS, 1000),
     "reflection": (MIN_BODY_WORDS, 450),
     "lesson": (MIN_BODY_WORDS, 600),
     "technical": (MIN_BODY_WORDS, 800),
@@ -79,12 +79,13 @@ Hard rules:
 - NEVER INVENT. Do not write any event, place, time, person, quote, number or
   physical sensation that is not in the RAW TRANSCRIPT or the provided context.
   The transcript is the only source of what happened; the extraction report is an
-  interpretation, not a source of facts. If there is no scene in the transcript,
+  interpretation, not a source of facts. An example or hypothetical he gives
+  stays hypothetical, also in the Excerpt. If there is no scene in the transcript,
   do not write one: choose the reflection, lesson or technical shape.
 - The `**Shape:**` line is required and names the shape you chose (see POST SHAPES).
   The pipeline removes it before publishing.
 - Length follows the material, not a quota. Body words by shape: story 400-600
-  when the transcript holds a full scene, 150-350 when the scene is brief;
+  when the transcript holds a full scene, 120-350 when the scene is brief;
   reflection 120-300; lesson 150-400; technical 150-500. A ~100-word
   transcript gives a post of roughly 120-300 words. Never pad.
 - Date stamp uses the input's video_date converted from YYYY-MM-DD to MM/DD/YY.

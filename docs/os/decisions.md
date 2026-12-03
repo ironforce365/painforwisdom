@@ -10,7 +10,7 @@ Add new entries at the top, same shape.
   technical note; length follows the material.** A ~100-word transcript gives a ~120-300-word post; the
   story keeps 400-600 words when the transcript holds a full scene. The writer names the shape on a
   `**Shape:**` line that `node_writer` removes before `blog_post.md` (result key `blog_post_shape`);
-  code limits per shape (`SHAPE_LIMITS`, floor 100 body words) replace 400-1000 words / 6-9 paragraphs /
+  code limits per shape (`SHAPE_LIMITS`: floor 100 body words for every shape, upper bound per shape) replace 400-1000 words / 6-9 paragraphs /
   200-word floor. The extractor reports "no story" as a `Shape Hint`, not as Weak. Why: owner's ask
   2026-12-03 (queue item 113): since 2026-11-06 the writer produced 0 posts out of 8 runs (7 refusals,
   1 crash on "word count 112") on 100-215-word transcripts, because the only shape was a scene-based

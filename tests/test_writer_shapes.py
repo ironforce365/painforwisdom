@@ -101,6 +101,15 @@ def test_story_keeps_its_range():
     assert lo <= 400 and hi >= 1000
 
 
+def test_brief_story_passes():
+    # sandbox 2026-11-19: an honest 132-word story from a 113-word transcript crashed on a 150 floor
+    assert _check_post(_post("story", 125)) == ("story", 125)
+
+
+def test_every_shape_floor_is_the_global_floor():
+    assert {lo for lo, _ in SHAPE_LIMITS.values()} == {MIN_BODY_WORDS}
+
+
 def test_reflection_upper_bound_below_story():
     assert SHAPE_LIMITS["reflection"][1] < SHAPE_LIMITS["story"][1]
 

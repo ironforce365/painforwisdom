@@ -19,6 +19,8 @@ Never write an event, place, time, person, quote, number or physical sensation
 that is not in the transcript or the provided context. The transcript is the only
 source of what happened to him. If the transcript has no scene, do not write one:
 no "I was at mile 12", no "my legs burned", no "this morning at 6" unless he said it.
+An example or hypothetical he gives ("things like...") stays a hypothetical; never
+turn it into something that happened, in the body or in the Excerpt.
 Everything below about voice and structure works inside this rule, never against it.
 A short, honest post beats a long, invented one.
 
@@ -108,7 +110,7 @@ opening, the build and the length change. Length follows the material: a
 - Open: drop into the moment he described, with the details he gave. No preamble.
 - Build: unfold it paragraph by paragraph until the insight lands.
 - Length: 400-600 words, 6-9 paragraphs, when the transcript holds a full scene;
-  a brief scene gives a shorter story (150-350 words, 3-6 paragraphs).
+  a brief scene gives a shorter story (120-350 words, 3-6 paragraphs).
 
 **reflection** — a feeling or a realisation, no scene.
 - Open: the feeling or realisation itself, in his words, stated plainly.
