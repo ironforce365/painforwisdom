@@ -1,7 +1,7 @@
 # Not verified in production
 
 Claims the docs or code make, with no record (PR body, `jarvis learn` entry) of a check against prod.
-Snapshot 2026-11-30. When you verify one, move it into a `jarvis learn` entry and delete the line.
+Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry and delete the line.
 
 ## Pipeline
 
@@ -12,7 +12,7 @@ Snapshot 2026-11-30. When you verify one, move it into a `jarvis learn` entry an
   (kn-48b287e3); `OPERATIONS.md` §8 describes a daily 06:00 schedule.
   Check: `systemctl --user list-timers`.
 - **Unpublish works from the prod console.** PR #156 proved it on its branch against the live site;
-  the change is in no `pipeline-v*` tag yet, so prod console lacks it.
+  it is in `pipeline-v0.1.15` (2026-12-02), but no prod unpublish is recorded.
 - **YouTube refresh token survives past 7 days.** `README.md` says set the consent screen to
   "In production"; a prod publish already hit `invalid_grant` once (kn-cae8863a). No later record.
 - **Scheduled YouTube publish (`publishAt`)** in `OPERATIONS.md` §9: no prod publish with
@@ -21,6 +21,13 @@ Snapshot 2026-11-30. When you verify one, move it into a `jarvis learn` entry an
   never reconciled against real billing.
 - **Session pipeline v2** has run only in sandbox, dry run and A/B (kn-819cf3ec, kn-4bd8169d);
   A/B results sit in a `/tmp` file that is not durable (kn-a44a908e).
+- **A full v2 (sessions) run launched from the console** (live since coach v0.1.18, PR #161) has never
+  run to the end. Unknown whether the console service environment has the login v2 sessions need.
+  `--dry-run` on v2 still makes real model calls.
+- **A real kb_curator approval answered from the console on a live run.** The feature and its browser
+  tests exist since PR #119; no live run answered from the console is recorded.
+- **The ship's Telegram notify from a worktree.** Known to fail for lack of `.env` (kn-6d80c7ef); no
+  later ship records it working.
 
 ## Blog
 
@@ -34,8 +41,17 @@ Snapshot 2026-11-30. When you verify one, move it into a `jarvis learn` entry an
 
 - **Turn latency under 30 s** (PR #87 title). Last recorded measurement: 81 s cold / ~69 s warm,
   2026-07-04, before that PR (kn-91eb26ee).
-- **Which model prod runs.** Prod set no model, so the CLI default ran (kn-91eb26ee); the pin sits in
-  open PR #78 (bl-89f83eb6).
+- **Which model the live agent container runs.** The code pins `claude-sonnet-5`, effort `medium`, since
+  PR #87 (`COACH_AGENT_MODEL`/`COACH_AGENT_EFFORT`, overridable from the env file); not read from the
+  container. So the agent has run on a Claude 5 model without the grounding re-calibration that the queue
+  item "Coach to Claude 5: grounding re-calibration first" calls for; the grounding judges still use
+  `claude-sonnet-4-6`.
+- **A real Telegram message answered after v0.1.18.** Nobody has sent the coach one and seen a reply. The
+  bot container was found missing on 2026-12-02, for an unknown time, with no alert; the v0.1.18 deploy
+  recreated it and it is polling.
+- **The other project's console connector with the token.** It calls the agent API, which needs
+  `COACH_API_TOKEN` since v0.1.18 (PR #158); not exercised with the token.
+- **The live coach env file is mode 664.** It holds the API token; tighten it and record the check.
 
 ## Docs known stale (code is the truth)
 

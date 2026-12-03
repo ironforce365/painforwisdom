@@ -36,7 +36,8 @@ missed post, not users' data. First assumed on wo-b41c2f32.
 - Python 3.11, conda env `painforwisdom-poc` (`pip install -r pipeline/requirements.txt`); Whisper in a
   second env `painforwisdom` (`README.md` Setup).
 - Models: `pipeline/runtime.py` `DEFAULT_MODEL=claude-sonnet-5-5`, `DEEP_MODEL=claude-opus-5-5`;
-  coach stays on Sonnet 4.6 on purpose (kn-025b2cec, bl-89f83eb6).
+  coach agent pinned to `claude-sonnet-5`, effort `medium` since PR #87 (`services/coach/agent/service.py`);
+  coach grounding judges and doctrine distillation stay on `claude-sonnet-4-6`.
 - Billing: subscription OAuth first, API key fallback; billing mode recorded per run (`README.md`, PR #148).
 - Stage prompts: `pipeline/agents/`, read by `pipeline/runtime.py:load_agent_prompt` (`CLAUDE.md`).
 - Publishing core: `pipeline/publish/`, targets configured in `config/publishing.json`
@@ -72,8 +73,8 @@ Site repo has its own tests (vitest with `@cloudflare/vitest-plugin`, kn-39dfb41
 
 ## Where production lives
 
-- Code: `~/workspace/painforwisdom-live`, tag-pinned; latest tags `pipeline-v0.1.14` (2026-11-20),
-  coach `v0.1.17` (2026-11-04) (`git tag`).
+- Code: `~/workspace/painforwisdom-live`, tag-pinned; latest tags `pipeline-v0.1.15` (2026-12-02),
+  coach `v0.1.18` (2026-12-02, also put PR #161 live) (`git tag`).
 - State (`.env`, books, briefs, reports): dev folder via `PAINFORWISDOM_STATE_ROOT` (kn-48b287e3).
 - Prod runs: `processed/` of the live checkout (`OPERATIONS.md` §9).
 - Services (systemd `--user`): `painforwisdom-console.service`, daily-brief and augment-research
