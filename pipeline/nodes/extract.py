@@ -38,7 +38,7 @@ Reply with ONLY the structured report below — no preamble, no closing remarks.
 **Content Quality:** [Strong / Weak / Flagged]
 
 **If weak or flagged, reason:**
-(explain specifically why)
+(explain specifically why; "no story" is not a reason, it is what the Shape Hint records)
 
 ---
 
@@ -46,7 +46,12 @@ Reply with ONLY the structured report below — no preamble, no closing remarks.
 (one sentence — the distilled lesson)
 
 **Story Anchor:**
-(specific moment from the transcript that grounds this — concrete sensory detail)
+(the specific moment from the transcript that grounds this, quoted or closely paraphrased;
+if there is none, write "None: no scene in the transcript" and do not create one)
+
+**Shape Hint:**
+(one word: story / reflection / lesson / technical — a fact about the material,
+not a quality verdict)
 
 **Framework Connection:**
 (which named framework this entry connects to — or "(none)")
@@ -117,9 +122,14 @@ def node_extract(state: State) -> Dict[str, Any]:
     quality_raw = parse_extraction_field(text, "Content Quality") or ""
     quality_lines = [ln for ln in quality_raw.splitlines() if ln.strip()]
     quality = quality_lines[0].strip() if quality_lines else "?"
+    first_word = quality.split()[0].strip("*.,:;()[]").capitalize() if quality.split() else ""
+    if first_word in {"Strong", "Weak", "Flagged"}:  # "Strong (micro-content ...)" -> "Strong"
+        quality = first_word
     core_insight = parse_extraction_field(text, "Core Insight") or "(unparsed)"
     story_anchor = parse_extraction_field(text, "Story Anchor") or ""
     blog_seed = parse_extraction_field(text, "Blog Post Seed") or ""
+    hint_words = re.sub(r"[*_`()]", " ", parse_extraction_field(text, "Shape Hint") or "").lower().split()
+    shape_hint = hint_words[0] if hint_words else ""
     themes = _parse_list_field(text, "Themes")
     frameworks = _parse_list_field(text, "Frameworks")
 
@@ -136,6 +146,7 @@ def node_extract(state: State) -> Dict[str, Any]:
         cost_usd=round(result["cost_usd"], 6),
         billing_mode=result["billing_mode"],
         quality=quality,
+        shape_hint=shape_hint,
     )
     print(f"[extract] done {duration:.1f}s quality={quality} themes={themes}")
     return {
@@ -145,6 +156,7 @@ def node_extract(state: State) -> Dict[str, Any]:
         "core_insight": core_insight,
         "story_anchor": story_anchor,
         "blog_post_seed": blog_seed,
+        "shape_hint": shape_hint,
         "themes": themes,
         "frameworks": frameworks,
     }

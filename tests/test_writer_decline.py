@@ -55,7 +55,7 @@ def test_declined_refusal_flows_to_warn_and_telegram(tmp_path):
 
 
 def test_post_without_marker_is_a_post(tmp_path):
-    post = "**Title:** a title\n\n*11/18/26*\n" + "word " * 300
+    post = "**Title:** a title\n\n**Shape:** reflection\n\n*11/18/26*\n" + "word " * 300
     _, out = _write(tmp_path, post)
     assert out["blog_post_title"] == "a title"
     assert "writer_declined" not in out

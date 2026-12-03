@@ -6,6 +6,18 @@ Add new entries at the top, same shape.
 
 ## 2026-12
 
+- **2026-12-03 The blog writer chooses a post shape from the material: story, reflection, lesson or
+  technical note; length follows the material.** A ~100-word transcript gives a ~120-300-word post; the
+  story keeps 400-600 words when the transcript holds a full scene. The writer names the shape on a
+  `**Shape:**` line that `node_writer` removes before `blog_post.md` (result key `blog_post_shape`);
+  code limits per shape (`SHAPE_LIMITS`, floor 100 body words) replace 400-1000 words / 6-9 paragraphs /
+  200-word floor. The extractor reports "no story" as a `Shape Hint`, not as Weak. Why: owner's ask
+  2026-12-03 (queue item 113): since 2026-11-06 the writer produced 0 posts out of 8 runs (7 refusals,
+  1 crash on "word count 112") on 100-215-word transcripts, because the only shape was a scene-based
+  story. What stays: never invent an event, place, time, person, quote, number or sensation (now one
+  hard rule in prompt and spec), and declining unusable input (no claim/feeling/observation, under
+  ~40 words, not him in first person, noise). "No story" and "rated Weak" are not grounds to decline.
+  Source: this PR.
 - **2026-12-02 The console can launch a run on v2 (sessions), marked experimental; v1 (LangGraph) stays the
   default.** Engine choice in the Start popup beside Dry run; `POST /api/runs` takes `engine`
   (`langgraph` | `sessions`); v2 runs carry a `v2` badge. Why: owner's call 2026-12-02 (bl-04b935fd), on an A/B
