@@ -6,7 +6,7 @@ okf_version: "0.2"
 Project memory for leads and workers. Read top-down and stop once you know enough:
 this index, then one playbook, then only what it names. Pages point at deeper
 sources (specs, `OPERATIONS.md`, `jarvis learn` entries) rather than copying them.
-Links are bundle-relative (`/` = `docs/os/`). Snapshot taken 2026-11-30.
+Links are bundle-relative (`/` = `docs/os/`). Snapshot taken 2026-12-03.
 
 ## Work queue: not in git
 

@@ -10,14 +10,31 @@ Add new entries at the top, same shape.
   technical note; length follows the material.** A ~100-word transcript gives a ~120-300-word post; the
   story keeps 400-600 words when the transcript holds a full scene. The writer names the shape on a
   `**Shape:**` line that `node_writer` removes before `blog_post.md` (result key `blog_post_shape`);
-  code limits per shape (`SHAPE_LIMITS`: floor 100 body words for every shape, upper bound per shape) replace 400-1000 words / 6-9 paragraphs /
-  200-word floor. The extractor reports "no story" as a `Shape Hint`, not as Weak. Why: owner's ask
+  code limits per shape (`SHAPE_LIMITS`: 100 body words floor for every shape, an upper bound per shape)
+  replace 400-1000 words / 6-9 paragraphs / 200-word floor. The extractor reports "no story" as a `Shape Hint`, not as Weak. Why: owner's ask
   2026-12-03 (queue item 113): since 2026-11-06 the writer produced 0 posts out of 8 runs (7 refusals,
   1 crash on "word count 112") on 100-215-word transcripts, because the only shape was a scene-based
   story. What stays: never invent an event, place, time, person, quote, number or sensation (now one
   hard rule in prompt and spec), and declining unusable input (no claim/feeling/observation, under
   ~40 words, not him in first person, noise). "No story" and "rated Weak" are not grounds to decline.
   Source: this PR.
+- **2026-12-02 PR #78 closed as superseded by #87.** Why: #87 holds the same commit rebased; every change,
+  including the coach model/effort pin, is on main. Source: PR #78 closing comment.
+- **2026-12-02 Owner's standing calls.** The lead may merge PRs that passed tests, CI and a reviewer pass.
+  The blog will live at `blog.painforwisdom.com`, the apex stays the owner's master page (not switched yet:
+  the site serves from the pages.dev host until the custom domain is attached). Comment-delete requests on
+  the blog privacy page go to `privacy@painforwisdom.com`; the Telegram moderation copy of a comment is not
+  deleted on request, and the privacy page says so. Source: owner, in the lead session 2026-12-02.
+- **2026-12-02 The coach ship of v0.1.18 also put PR #161 (console engine choice) live with no
+  `pipeline-v*` tag.** Why: both release lines move one live checkout, and a coach deploy restarts the
+  console. The pipeline line's last tag is still `pipeline-v0.1.15`. Source: release v0.1.18, `git tag`,
+  `OPERATIONS.md` §9.
+- **2026-12-02 The coach agent API requires a Bearer token since coach v0.1.18.** `COACH_API_TOKEN` in the
+  coach env file; the agent refuses to start without it; port 8800 is published only on 127.0.0.1 and the
+  docker bridge address (`COACH_AGENT_BRIDGE_IP`, default 172.17.0.1); `/health` stays open. Why: the port
+  was reachable from the LAN and tailnet without auth. The bind is defence in depth, the token is the
+  protection. Deploy preflights (G4, token, bridge address) run before the live checkout moves.
+  Source: PR #158, release v0.1.18.
 - **2026-12-02 The console can launch a run on v2 (sessions), marked experimental; v1 (LangGraph) stays the
   default.** Engine choice in the Start popup beside Dry run; `POST /api/runs` takes `engine`
   (`langgraph` | `sessions`); v2 runs carry a `v2` badge. Why: owner's call 2026-12-02 (bl-04b935fd), on an A/B
@@ -83,7 +100,11 @@ Add new entries at the top, same shape.
 - **2026-10-31 Coach releases port the Jarvis `shipit` method: `release/X.Y.Z` per version, main never
   bumped.** Source: PR #88, kn-e1b49f3a.
 - **2026-10-31 Pipeline on Claude 5 models; coach stays on Sonnet 4.6 until grounding is re-calibrated.**
-  Source: PR #86, kn-025b2cec, bl-89f83eb6.
+  Source: PR #86, kn-025b2cec, bl-89f83eb6. Superseded the same day for the coach agent (corrected
+  2026-12-03): PR #87 pins it to `claude-sonnet-5`, effort `medium` (`services/coach/agent/service.py`
+  `_agent_model`/`_agent_effort`, `COACH_AGENT_MODEL`/`COACH_AGENT_EFFORT` in
+  `services/coach/docker-compose.yml`). Grounding judges (`services/coach/eval/grounding/`) and doctrine
+  distillation (`services/coach/doctrine/distill.py`) stay on `claude-sonnet-4-6`.
 - **2026-10-31 Split into Jarvis projects needs one clone per project** (a subdir cannot be a project).
   Source: PR #90, `docs/superpowers/plans/2026-10-31-project-split.md`, kn-74d74b26.
 - **2026-10-31 Build a local pipeline console; processing unchanged except observability.**
