@@ -13,6 +13,7 @@ from pipeline.nodes.wordpress_draft import node_wordpress_draft
 from pipeline.publish import blog, package
 
 pytestmark = pytest.mark.integration
+_REAL_PROBE = blog._probe  # the autouse `probe` fixture replaces it
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -268,6 +269,30 @@ def test_page_title_reads_and_unescapes_the_title(monkeypatch):
     monkeypatch.setattr(blog.urllib.request, "urlopen", lambda req, timeout: seen.append(req) or Resp())
     assert blog._page_title("https://x.test/") == (200, "i wasn't racing · Pain for Wisdom")
     assert seen[0].get_header("User-agent") == "painforwisdom-pipeline"  # Cloudflare 403s urllib's default
+
+
+@pytest.mark.parametrize("final_url, expected", [
+    ("https://blog.painforwisdom.com/2026/04/16/a-post/", 200),  # served by the host itself
+    ("https://blog.painforwisdom.com/2026/04/16/a-post", 200),  # a same-host slash redirect is fine
+    ("https://painforwisdom.wordpress.com/2026/04/16/a-post/", 0),  # the pre-cutover 302 to WordPress.com
+])
+def test_probe_counts_only_answers_from_the_blog_host(monkeypatch, final_url, expected):
+    class Resp:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def geturl(self):
+            return final_url
+
+    seen: list = []
+    monkeypatch.setattr(blog.urllib.request, "urlopen", lambda req, timeout: seen.append(req) or Resp())
+    assert _REAL_PROBE("https://blog.painforwisdom.com/2026/04/16/a-post/") == expected
+    assert seen[0].get_header("User-agent") == "painforwisdom-pipeline"
 
 
 def _state(tmp_path: Path) -> dict:

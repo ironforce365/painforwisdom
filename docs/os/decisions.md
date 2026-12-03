@@ -13,6 +13,10 @@ Add new entries at the top, same shape.
   the site serves from the pages.dev host until the custom domain is attached). Comment-delete requests on
   the blog privacy page go to `privacy@painforwisdom.com`; the Telegram moderation copy of a comment is not
   deleted on request, and the privacy page says so. Source: owner, in the lead session 2026-12-02.
+- **<merge date> The blog `url_template` names `https://blog.painforwisdom.com`** (prod; sandbox keeps
+  `blog.mode` off). Old `painforwisdom-site.pages.dev` URLs keep working (same build) and stay in Notion
+  `Blog URL` as written; pages.dev stays the preview/technical host. The live probe counts a redirect to
+  another host as not live. Follows the standing call above. Source: queue item 101, this PR.
 - **2026-12-02 The coach ship of v0.1.18 also put PR #161 (console engine choice) live with no
   `pipeline-v*` tag.** Why: both release lines move one live checkout, and a coach deploy restarts the
   console. The pipeline line's last tag is still `pipeline-v0.1.15`. Source: release v0.1.18, `git tag`,

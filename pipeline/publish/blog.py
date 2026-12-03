@@ -80,9 +80,16 @@ def _request(url: str) -> urllib.request.Request:
 
 
 def _probe(url: str) -> int:
-    """HTTP status of a GET, 0 when the host does not answer."""
+    """HTTP status of a GET, 0 when the host does not answer or redirects to another host.
+
+    urllib follows redirects. A host that redirects off itself is not the site: until the custom
+    domain is attached, blog.painforwisdom.com 302s to the old WordPress.com blog, which answers 200
+    on the same /yyyy/mm/dd/slug/ paths for migrated posts.
+    """
     try:
         with urllib.request.urlopen(_request(url), timeout=15) as resp:  # noqa: S310 - url is our own url_template
+            if urlsplit(resp.geturl()).netloc != urlsplit(url).netloc:
+                return 0
             return resp.status
     except urllib.error.HTTPError as exc:
         return exc.code
