@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from pipeline.contracts import assert_inputs
+from pipeline.nodes.writer import publishable_body
 from pipeline.publish import package as publish_package
 from pipeline.publish import blog, run_target, specs
 from pipeline.publishing_config import current_profile, load
@@ -121,7 +122,8 @@ def node_wordpress_draft(state: State) -> Dict[str, Any]:
         print("[wordpress-draft] skipped (no blog post)")
         return {"wordpress_skipped": True, "wordpress_skip_reason": "no blog post"}
 
-    _blog_package(state, run_dir, title, _strip_title_line(body_md_full))
+    # The site renders date, video and excerpt from front matter: the blog body is the post alone.
+    _blog_package(state, run_dir, title, publishable_body(body_md_full))
 
     # wordpress_draft fires once per inbound edge, and a retry replays it: never publish twice.
     existing = publish_package.read(run_dir, "wordpress")
