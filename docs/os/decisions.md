@@ -10,14 +10,18 @@ Add new entries at the top, same shape.
   technical note; length follows the material.** A ~100-word transcript gives a ~120-300-word post; the
   story keeps 400-600 words when the transcript holds a full scene. The writer names the shape on a
   `**Shape:**` line that `node_writer` removes before `blog_post.md` (result key `blog_post_shape`);
-  code limits per shape (`SHAPE_LIMITS`: 100 body words floor for every shape, an upper bound per shape)
-  replace 400-1000 words / 6-9 paragraphs / 200-word floor. The extractor reports "no story" as a `Shape Hint`, not as Weak. Why: owner's ask
-  2026-12-03 (queue item 113): since 2026-11-06 the writer produced 0 posts out of 8 runs (7 refusals,
-  1 crash on "word count 112") on 100-215-word transcripts, because the only shape was a scene-based
-  story. What stays: never invent an event, place, time, person, quote, number or sensation (now one
-  hard rule in prompt and spec), and declining unusable input (no claim/feeling/observation, under
-  ~40 words, not him in first person, noise). "No story" and "rated Weak" are not grounds to decline.
-  Source: this PR.
+  code limits per shape (`SHAPE_LIMITS`: one 60-body-word floor, also stated in the prompt, and an upper
+  bound per shape) replace 400-1000 words / 6-9 paragraphs / 200-word floor. The extractor reports "no
+  story" as a `Shape Hint`, not as Weak. Why: owner's ask 2026-12-03 (queue item 113): since 2026-11-06
+  the writer produced 0 posts out of 8 runs (7 refusals, 1 crash on "word count 112") on 100-215-word
+  transcripts, because the only shape was a scene-based story. What stays, now one explicit hard rule:
+  nothing he did not say (no event, place, time, person, quote, number, sensation, nor claim, opinion,
+  motive, admission, conclusion or answer; open questions stay open); and declining unusable input (no
+  claim/feeling/observation, under ~40 words or too thin for 60 honest words, not him in first person,
+  noise). "No story" and "rated Weak" are not grounds to decline. Also: the writer may not mention or
+  link earlier posts, because nothing resolves `[[link:]]`; a marker fails the writer output and blocks
+  publishing (`pipeline/publish/package.py:marker_errors`). The blog package body is the post alone.
+  Source: PR #164 and its review.
 - **2026-12-02 PR #78 closed as superseded by #87.** Why: #87 holds the same commit rebased; every change,
   including the coach model/effort pin, is on main. Source: PR #78 closing comment.
 - **2026-12-02 Owner's standing calls.** The lead may merge PRs that passed tests, CI and a reviewer pass.
