@@ -130,6 +130,15 @@ def _field_errors(name: str, spec: dict, value: Any, required: bool = True) -> l
     return []
 
 
+LINK_MARKER = "[[link:"
+
+
+def marker_errors(fields: dict) -> list[str]:
+    """Fields holding the writer's `[[link:<slug>]]` marker: nothing resolves it, so it would publish as raw text."""
+    return [f"{name}: contains an unresolved {LINK_MARKER}...]] marker; rewrite that sentence before publishing"
+            for name, value in fields.items() if isinstance(value, str) and LINK_MARKER in value]
+
+
 def validate_fields(package: dict, fields: dict, required: bool = True) -> list[str]:
     """One `<field>: <problem>` string per bad field; empty means valid. A `tags` max counts total characters.
 
@@ -142,4 +151,6 @@ def validate_fields(package: dict, fields: dict, required: bool = True) -> list[
             errors += _field_errors(name, spec, fields[name], required)
         elif required and spec.get("required"):
             errors.append(f"{name}: required")
+    if required:
+        errors += marker_errors(fields)
     return errors

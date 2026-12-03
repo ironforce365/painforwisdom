@@ -2,9 +2,10 @@
 
 Loads the writer agent prompt, supplies the extraction report + transcript
 context, and asks Sonnet for the full blog post in Gonzalo's voice.
-The first non-empty line of the response is treated as the title; the rest
-is the body. We assert structural minimums (date stamp present, word count
-in [400, 2000]) before returning state.
+The writer picks a post shape (story, reflection, lesson, technical) and names
+it on a ``**Shape:**`` line, which is removed before blog_post.md is written.
+Body length is checked against per-shape limits (SHAPE_LIMITS); a missing shape
+or an out-of-range length raises WriterOutputError and keeps the raw output.
 """
 from __future__ import annotations
 
@@ -24,9 +25,28 @@ from pipeline.runtime import (
     run_telemetry_path,
 )
 from pipeline.state import State
+from pipeline.publish.post_text import SHAPE_LINE, post_excerpt, split_post
 
 
 DECLINE_MARKER = "WRITER_DECLINED:"
+
+# Post shapes (queue item 113): the writer picks one from the material.
+POST_SHAPES = ("story", "reflection", "lesson", "technical")
+MIN_BODY_WORDS = 60  # one floor, stated in the prompt too: below it the writer declines rather than pads
+LINK_MARKER = "[[link:"  # nothing resolves it: it must never reach blog_post.md (review of PR #164)
+# Body words (between the URL line and the Excerpt), per shape. Guards against a
+# broken output, not style targets: the prompt carries the target lengths.
+SHAPE_LIMITS = {
+    "story": (MIN_BODY_WORDS, 1000),
+    "reflection": (MIN_BODY_WORDS, 450),
+    "lesson": (MIN_BODY_WORDS, 600),
+    "technical": (MIN_BODY_WORDS, 800),
+}
+
+
+class WriterOutputError(RuntimeError):
+    """The writer replied with something that is neither a usable post nor a decline."""
+
 
 _WRITER_OUTPUT_SPEC = """\
 
@@ -37,37 +57,71 @@ Reply with the full blog post in this exact structure, NOTHING ELSE:
 ---
 **Title:** <blog post title — short, lowercase OK, no quotes>
 
+**Shape:** <one word: story | reflection | lesson | technical>
+
 *<MM/DD/YY>*
 *[YOUTUBE_SHORT_URL]*
 
 <blog post body — paragraphs, **bold** for impact, no bullet points or headers>
 
-**Excerpt:** <40-50 word summary in the same voice as the body. Complete thought,
-ends on a hook, not mid-sentence. Used as the WordPress excerpt + home-page preview.>
+**Excerpt:** <summary in the same voice as the body: roughly one sentence for a post
+under ~150 body words, otherwise 30-50 words. Complete thought, not mid-sentence.
+States nothing the body does not. Used as the excerpt + home-page preview.>
 
 ---
 
-If you used a footnote [1], add a footnotes section after the closing ---:
+Every shape, however short, ends with the `**Excerpt:**` line and the closing ---.
+
+If you used a footnote [1], add a footnotes section after the closing ---
+(no footnotes: no section, not "None"):
 
 *Footnotes:*
 1. <footnote text>
 
 Hard rules:
+- NEVER INVENT. The post is published under his name, so every statement in it
+  (body and Excerpt) must be something he said in the RAW TRANSCRIPT. You may
+  select, order, tighten and rephrase what he said, and draw a connection he
+  himself draws. You must not add an event, place, time, person, quote, number or
+  physical sensation, and you must not add a claim, opinion, motive, admission,
+  conclusion or answer that is not in the transcript. Leave his open questions
+  open. An example or hypothetical he gives stays hypothetical. If there is no
+  scene in the transcript, do not write one: choose reflection, lesson or technical.
+  The extraction report and the CROSS-POST CONTEXT are not sources of statements.
+- Do not mention, cite or link earlier posts or "what I wrote before", and never
+  write `[[` link markers: the pipeline rejects any post that contains one.
+- The `**Shape:**` line is required and names the shape you chose (see POST SHAPES).
+  The pipeline removes it before publishing.
+- Length follows the material, not a quota. Body words by shape: story 400-600
+  when the transcript holds a full scene, 120-350 when the scene is brief;
+  reflection 120-300; lesson 150-400; technical 150-500; a short transcript may
+  give less. The floor is """ + str(MIN_BODY_WORDS) + """ words in the body for every shape.
+  If you cannot reach """ + str(MIN_BODY_WORDS) + """ words without padding or adding what he did not
+  say, decline rather than pad. Never pad.
 - Date stamp uses the input's video_date converted from YYYY-MM-DD to MM/DD/YY.
   Never use today's date.
-- The second italic line MUST be literally `*[YOUTUBE_SHORT_URL]*` so the
-  pipeline can substitute the real YouTube short URL post-hoc.
-- 400-1000 words in the body.
-- 6-9 paragraphs.
-- 4-6 **bold** phrases max — they should hit like punches.
+- The second italic line MUST be literally `*[YOUTUBE_SHORT_URL]*`: it is a fixed
+  marker of the post template. Nothing replaces it inside the post: the blog body
+  drops it (the site shows the video from the post's own YouTube link), and Notion
+  stores the post as written. Never put a URL there.
+- 2-6 **bold** phrases (fewer in a short post) — they should hit like punches.
 - The last sentence of the BODY (not the Excerpt) must feel like closing a fist.
   No "thanks for reading."
-- For any external reference (Goggins, Jocko, aMCC, cookie jar, …) check the
-  CROSS-POST CONTEXT block if provided; if a prior post explained it, use
-  `[[link:<slug>]]` instead of re-explaining.
+- For an external reference he makes (Goggins, Jocko, aMCC, cookie jar, …) check the
+  CROSS-POST CONTEXT block if provided; if a concept listed there was explained
+  before, explain it in one short clause in place instead of at length.
 
-If the inputs are too thin to write the post without inventing experience,
-DECLINE instead. Reply with NOTHING but this, the first line exactly as shown:
+DECLINE only when the input is unusable:
+- the transcript has no claim, feeling or observation of his to build on;
+- the transcript is under about 40 words, or too thin for """ + str(MIN_BODY_WORDS) + """ honest body words;
+- it is not him speaking in first person; or
+- it is unrelated noise (an accidental recording, background talk, gibberish).
+Having no story or scene is not a reason to decline: write a reflection, lesson or
+technical note. The extraction report rating the content Weak, or a Story Anchor of
+"None", is not a reason to decline either. Not inventing means writing a shorter,
+honest post from what he said, not refusing.
+
+To decline, reply with NOTHING but this, the first line exactly as shown:
 
 """ + DECLINE_MARKER + """ <one-line reason>
 <numbered list of what is needed to write the post>
@@ -107,18 +161,55 @@ def _parse_decline(text: str) -> tuple[str, str] | None:
     return m.group(1).strip() or "no reason given", text[m.end():].strip()
 
 
-def _parse_excerpt(text: str) -> str:
-    """Pull the ``**Excerpt:** ...`` line out of the writer response."""
-    m = re.search(r"\*\*Excerpt:\*\*\s*(.+?)(?:\n\n|\n---|\Z)", text, re.DOTALL)
-    if not m:
-        return ""
-    excerpt = m.group(1).strip()
-    # Collapse internal whitespace; bold/italic markers stripped for the
-    # plain-text excerpt that WordPress + Notion will display.
-    excerpt = re.sub(r"\s+", " ", excerpt)
-    excerpt = re.sub(r"\*\*([^*]+)\*\*", r"\1", excerpt)
-    excerpt = re.sub(r"(?<!\*)\*([^*]+)\*(?!\*)", r"\1", excerpt)
-    return excerpt
+def _parse_shape(text: str) -> str | None:
+    """The shape on the header's Shape line (after the title, before the stamp), normalised; None if
+    missing or unknown. Lenient on case, bold placement and punctuation (post_text.SHAPE_LINE)."""
+    line = split_post(text).shape_line
+    m = SHAPE_LINE.match(line) if line else None
+    words = re.sub(r"[^a-z]+", " ", m.group(1).lower()).split() if m else []
+    return words[0] if words and words[0] in POST_SHAPES else None
+
+
+def _strip_shape_line(text: str) -> str:
+    """Drop the header's Shape line (and one blank line after it) so blog_post.md keeps its old format.
+    Body lines that happen to start with "Shape:" stay."""
+    post = split_post(text)
+    if not post.shape_line:
+        return text
+    lines = text.splitlines(keepends=True)
+    i = next(i for i in range(post.header_lines) if lines[i].strip() == post.shape_line)
+    end = i + 1 + (1 if i + 1 < len(lines) and not lines[i + 1].strip() else 0)
+    return "".join(lines[:i] + lines[end:])
+
+
+def _body_word_count(text: str) -> int:
+    """Words of the post body proper: no header, Excerpt block or footnotes (pipeline.publish.post_text)."""
+    return len(re.findall(r"\b\w+\b", split_post(text).body))
+
+
+def _check_post(text: str) -> tuple[str, int]:
+    """(shape, body words) of a writer post; WriterOutputError if the shape is missing, the length is off
+    or a ``[[link:`` marker is present."""
+    if LINK_MARKER in text:
+        # Fail, not repair: the marker sits inside a sentence about an earlier post ("I wrote about
+        # this in [[link:x]]"); cutting it out deterministically leaves a broken or false sentence.
+        raise WriterOutputError(
+            f"writer: output contains a {LINK_MARKER}...]] marker; nothing resolves it and the prompt forbids "
+            "mentioning earlier posts. Retry the writer."
+        )
+    shape = _parse_shape(text)
+    if shape is None:
+        raise WriterOutputError(
+            "writer: output has no **Shape:** line naming one of "
+            f"{', '.join(POST_SHAPES)}; it is neither a post nor a {DECLINE_MARKER} decline."
+        )
+    words = _body_word_count(text)
+    lo, hi = SHAPE_LIMITS[shape]
+    if not lo <= words <= hi:
+        raise WriterOutputError(
+            f"writer: {shape} post body has {words} words, outside the {shape} limits [{lo}, {hi}]."
+        )
+    return shape, words
 
 
 def _build_cross_post_context(themes: list[str], *, max_themes: int = 5) -> str:
@@ -152,10 +243,8 @@ def _build_cross_post_context(themes: list[str], *, max_themes: int = 5) -> str:
             continue
         references.append(f"- theme `{theme}`:")
         for ref in refs:
-            snippet = ref.snippet.replace("`", "'")[:160]
-            references.append(
-                f"    - [[link:{ref.slug}]] ({ref.date}) — {ref.title} — {snippet}"
-            )
+            snippet = _no_wikilinks(ref.snippet.replace("`", "'"))[:160]
+            references.append(f"    - ({ref.date}) {_no_wikilinks(ref.title)} — {snippet}")
 
     if not topics and not references:
         return ""
@@ -171,9 +260,16 @@ def _build_cross_post_context(themes: list[str], *, max_themes: int = 5) -> str:
         lines.extend(references)
     lines.append("")
     lines.append(
-        "Use these to avoid repeating explanations. Link with [[link:<slug>]]."
+        "Reference only, to avoid re-explaining a concept at length: if a concept he uses was explained "
+        "before, explain it in one short clause in place. Do not mention, cite or link earlier posts, and "
+        "do not take any statement about him or his past writing from this block."
     )
     return "\n".join(lines)
+
+
+def _no_wikilinks(text: str) -> str:
+    """``[[target|label]]`` / ``[[target]]`` -> label / target, so no ``[[`` reaches the writer's input."""
+    return re.sub(r"\[\[(?:[^\]|]*\|)?([^\]]*)\]\]", r"\1", text).replace("[[", "").replace("]]", "")
 
 
 def node_writer(state: State) -> Dict[str, Any]:
@@ -228,14 +324,20 @@ def node_writer(state: State) -> Dict[str, Any]:
         print(f"[writer] declined: {reason}")
         return {"writer_declined": True, "writer_decline_reason": reason, "writer_decline_needed": needed}
 
-    title, body = _parse_title_and_body(text)
-    excerpt = _parse_excerpt(body)
-    word_count = len(re.findall(r"\b\w+\b", body))
-    if word_count < 200 or word_count > 2500:
-        raise RuntimeError(
-            f"writer: blog post word count {word_count} outside acceptable [200, 2500]. "
-            "Likely prompt regression."
-        )
+    try:
+        shape, word_count = _check_post(text)
+    except WriterOutputError as exc:
+        rejected = out_dir / "rejected_output.md"
+        rejected.write_text(text.strip() + "\n")
+        append_metric(run_telemetry_path(state["run_dir"]), "writer",
+                      duration_s=round(time.time() - t0, 2), **usage, rejected=str(exc))
+        raise WriterOutputError(f"{exc} Raw output: {rejected}") from None
+
+    title, body = _parse_title_and_body(_strip_shape_line(text))
+    # Same reading as both blog package builders: the Excerpt block, else the body's opening words.
+    excerpt = post_excerpt(body)
+    if not split_post(body).excerpt:
+        print("[writer] WARN no **Excerpt:** line in the post; using its opening words")
     if date_mmddyy not in body:
         # Soft check — warn rather than fail; writer is creative, may rephrase.
         print(f"[writer] WARN date stamp {date_mmddyy} not found verbatim in body")
@@ -250,10 +352,11 @@ def node_writer(state: State) -> Dict[str, Any]:
         duration_s=round(duration, 2),
         **usage,
         word_count=word_count,
+        shape=shape,
         title=title,
     )
     print(
-        f"[writer] done {duration:.1f}s words={word_count} title={title!r} "
+        f"[writer] done {duration:.1f}s shape={shape} words={word_count} title={title!r} "
         f"excerpt_words={len(excerpt.split()) if excerpt else 0}"
     )
     return {
@@ -261,4 +364,6 @@ def node_writer(state: State) -> Dict[str, Any]:
         "blog_post_title": title,
         "blog_post_text": body,
         "blog_post_excerpt": excerpt,
+        "blog_post_shape": shape,
+        "blog_post_word_count": word_count,
     }

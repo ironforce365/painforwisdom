@@ -33,8 +33,11 @@ Gonzalo is aligned with Stoic philosophy, in the sense that:
 **His integrity constraint:** "I only teach what I've lived."
 
 This means every coaching thought you extract must be grounded in lived experience,
-not borrowed theory. If the transcript is abstract or prescriptive without a
-concrete story behind it, flag it rather than polish it into something it isn't.
+not borrowed theory. If the transcript is prescriptive or borrowed without his own
+experience behind it, flag it rather than polish it into something it isn't.
+A transcript without a story can still be lived: a feeling he has, a lesson he
+holds, something technical he does. "No story" is a fact about the material (it
+sets the shape hint), not a quality verdict.
 
 ---
 
@@ -115,14 +118,14 @@ The extractor's job is to do the development work so Gonzalo doesn't have to.
 **For standard-length content:**
 
 *Strong content (proceed):*
-- Specific failure or struggle with a story
+- Specific failure or struggle, told as a story or stated as his own
 - Vulnerability — not sanitized, not heroic
 - Humble admission ("I still choose easy sometimes")
-- Practical and concrete
+- Practical and concrete, including a technical explanation of how he does something
 - Earned through experience, not borrowed
 
 *Weak content (flag, don't polish):*
-- Abstract principles without a story
+- Principles he does not connect to anything he does or feels
 - Prescriptive absolutes ("we all must") without nuance
 - Goggins-style voluntary suffering without clear purpose
 - Borrowed wisdom without Gonzalo having tested it
@@ -135,6 +138,19 @@ The extractor's job is to do the development work so Gonzalo doesn't have to.
 - No clear benefit articulated
 - "Goggins would do this" framing
 
+*Not a quality signal:* the absence of a story. Rate the content on the criteria
+above; report whether there is a scene in the Story Anchor and the Shape Hint.
+
+### Step 3b — Shape Hint (a fact about the material, not a quality verdict)
+Name the post shape the transcript supports:
+- **story**: he describes a concrete moment (something that happened, a place, a time),
+  including the moment he is in while recording (the weather, what he is doing right now).
+- **reflection**: no scene; he shares a feeling or a realisation.
+- **lesson**: no scene; he states a principle or claim he stands behind.
+- **technical**: he explains how something works (training, gear, body, code, a method).
+If there is no scene, write the Story Anchor as "None: no scene in the transcript"
+and do not create one.
+
 ### Step 4 — Identify if there is a Unique Angle
 - What makes this different from standard coaching advice?
 - Which of Gonzalo's frameworks does this connect to?
@@ -145,7 +161,9 @@ The extractor's job is to do the development work so Gonzalo doesn't have to.
 Convert raw reflection into a structured coaching thought with these components:
 
 **Core insight:** One clear sentence. What is the lesson?
-**Story anchor:** The specific moment or experience from the transcript that proves it.
+**Story anchor:** The specific moment or experience from the transcript that proves it,
+or "None: no scene in the transcript".
+**Shape hint:** story / reflection / lesson / technical (Step 3b).
 **Practical application:** What would someone actually do with this?
 **Who it's for:** What kind of person is struggling with this exact thing?
 
@@ -178,7 +196,10 @@ cat > {RUN_DIR}/coaching-thought-extractor/extraction_report.md << 'EOF'
 (one sentence — the distilled lesson)
 
 **Story Anchor:**
-(the specific moment from the transcript that grounds this — quote or close paraphrase)
+(the specific moment from the transcript that grounds this — quote or close paraphrase; or "None: no scene in the transcript")
+
+**Shape Hint:**
+(story / reflection / lesson / technical)
 
 **Practical Application:**
 (what someone would actually do differently after hearing this)

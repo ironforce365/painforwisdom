@@ -26,6 +26,7 @@ class State(TypedDict, total=False):
     extraction_report: str
     extraction_report_path: str
     content_quality: str  # Strong / Weak / Flagged
+    shape_hint: str  # story / reflection / lesson / technical: what the material supports, not a verdict
     core_insight: str
     blog_post_seed: str
     story_anchor: str
@@ -45,6 +46,8 @@ class State(TypedDict, total=False):
     blog_post_title: str
     blog_post_text: str
     blog_post_excerpt: str  # 50-word summary parsed from writer output
+    blog_post_shape: str  # story | reflection | lesson | technical (writer's choice)
+    blog_post_word_count: int  # body words, without title, stamp, Excerpt
     writer_declined: bool  # writer refused; no blog_post_* keys are set
     writer_decline_reason: str
     writer_decline_needed: str  # writer's list of what is needed to write the post

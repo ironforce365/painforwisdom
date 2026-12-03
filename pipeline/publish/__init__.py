@@ -51,6 +51,9 @@ def run_target(run_dir: Path, target: str) -> dict[str, Any]:
         try:
             if target not in TARGETS:
                 raise ValueError(f"no adapter for target {target!r}")
+            markers = _package.marker_errors(package.get("fields") or {})
+            if markers:
+                raise ValueError("; ".join(markers))
             result = TARGETS[target](run_dir, package)
         except Exception as exc:  # noqa: BLE001 - any failure must land in the package, never leave it publishing
             return _package.write(run_dir, {**package, "status": "failed", "error": f"{type(exc).__name__}: {exc}"})
