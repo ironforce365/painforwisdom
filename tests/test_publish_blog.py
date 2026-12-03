@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import subprocess
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -274,6 +276,10 @@ def test_page_title_reads_and_unescapes_the_title(monkeypatch):
 @pytest.mark.parametrize("final_url, expected", [
     ("https://blog.painforwisdom.com/2026/04/16/a-post/", 200),  # served by the host itself
     ("https://blog.painforwisdom.com/2026/04/16/a-post", 200),  # a same-host slash redirect is fine
+    ("http://blog.painforwisdom.com/2026/04/16/a-post/", 200),  # scheme is ignored
+    ("https://Blog.PainForWisdom.com/2026/04/16/a-post/", 200),  # host case is ignored
+    ("https://blog.painforwisdom.com:443/2026/04/16/a-post/", 200),  # an explicit port is ignored
+    ("https://www.blog.painforwisdom.com/2026/04/16/a-post/", 0),  # a subdomain is another host
     ("https://painforwisdom.wordpress.com/2026/04/16/a-post/", 0),  # the pre-cutover 302 to WordPress.com
 ])
 def test_probe_counts_only_answers_from_the_blog_host(monkeypatch, final_url, expected):
@@ -293,6 +299,49 @@ def test_probe_counts_only_answers_from_the_blog_host(monkeypatch, final_url, ex
     monkeypatch.setattr(blog.urllib.request, "urlopen", lambda req, timeout: seen.append(req) or Resp())
     assert _REAL_PROBE("https://blog.painforwisdom.com/2026/04/16/a-post/") == expected
     assert seen[0].get_header("User-agent") == "painforwisdom-pipeline"
+
+
+@pytest.fixture
+def site():
+    """A real local HTTP server; `localhost` plays the blog host, `127.0.0.1` another host."""
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802 - http.server API
+            port = self.server.server_address[1]
+            redirects = {"/slash": "/post/", "/elsewhere": f"http://127.0.0.1:{port}/post/",
+                         "/upper": f"http://LocalHost:{port}/post/", "/loop": "/loop"}
+            if self.path == "/post/":
+                self.send_response(200)
+            elif self.path in redirects:
+                self.send_response(302)
+                self.send_header("Location", redirects[self.path])
+            elif self.path == "/no-location":
+                self.send_response(302)
+            else:
+                self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://localhost:{server.server_address[1]}"
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.mark.parametrize("path, live", [
+    ("/post/", True),
+    ("/slash", True),  # same-host relative redirect
+    ("/upper", True),  # same host, upper-case letters, explicit port
+    ("/elsewhere", False),  # another host that answers 200
+    ("/loop", False),  # redirect loop: urllib gives up with a 3xx, polling goes on
+    ("/no-location", False),  # 3xx without Location
+])
+def test_probe_follows_real_redirects_and_never_raises(site, path, live):
+    status = _REAL_PROBE(site + path)
+    assert (status == 200) is live
 
 
 def _state(tmp_path: Path) -> dict:

@@ -88,7 +88,7 @@ def _probe(url: str) -> int:
     """
     try:
         with urllib.request.urlopen(_request(url), timeout=15) as resp:  # noqa: S310 - url is our own url_template
-            if urlsplit(resp.geturl()).netloc != urlsplit(url).netloc:
+            if urlsplit(resp.geturl()).hostname != urlsplit(url).hostname:  # lower-cased, no port; scheme ignored
                 return 0
             return resp.status
     except urllib.error.HTTPError as exc:

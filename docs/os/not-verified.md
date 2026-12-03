@@ -37,7 +37,8 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
   `npm run check-links` verifies a local build (kn-7a43af4e). Since site PR 11 (2026-12-02) unknown
   paths answer 404, so a status probe of each url can now tell; no such sweep is recorded.
 - **A publish from the console to the new host, verified by page text.** The blog `url_template` names
-  `blog.painforwisdom.com` since the cutover PR; no publish to it is recorded.
+  `blog.painforwisdom.com` since the cutover PR; no publish to it is recorded. Unpublish has no
+  cross-host rule, so while the new hostname redirects elsewhere an unpublish can report early or time out.
 
 ## Coach
 
