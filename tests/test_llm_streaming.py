@@ -151,3 +151,24 @@ def test_own_stream_errors_with_429_in_the_message_are_not_rate_limits(monkeypat
     with pytest.raises(type(error)):
         llm.call_llm("m", "sys", "user")
     assert len(calls) == 1  # no inner backoff retry
+
+
+def test_client_is_closed_when_the_wait_is_interrupted(monkeypatch):
+    closed = []
+
+    class Client:
+        def __init__(self, **_):
+            pass
+
+        def close(self):
+            closed.append(True)
+
+    def interrupted_join(self, timeout=None):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(llm.httpx, "Client", Client)
+    monkeypatch.setattr(llm.threading.Thread, "join", interrupted_join)
+    _fake(monkeypatch, stream())
+    with pytest.raises(KeyboardInterrupt):
+        llm._stream_completion({"model": "m", "messages": []}, {"chunks": 0, "chars": 0})
+    assert closed == [True]

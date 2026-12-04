@@ -238,8 +238,13 @@ def _stream_completion(kwargs: Dict[str, Any], progress: Dict[str, int]) -> Any:
     deadline = _deadline_s()
     worker = threading.Thread(target=consume, name="llm-stream", daemon=True)
     worker.start()
-    worker.join(deadline)
-    http.close()  # past the deadline this also ends the worker's blocked read
+    try:
+        worker.join(deadline)
+    finally:
+        # Always, also on KeyboardInterrupt. Past the deadline this ends the worker's
+        # read when bytes (pings) still arrive; on a silent connection the daemon
+        # thread lives until the 120 s read timeout.
+        http.close()
     if worker.is_alive():
         raise LLMDeadlineError(f"LLM stream still running after the {deadline:.0f} s deadline "
                                f"({progress['chunks']} chunks received)")
