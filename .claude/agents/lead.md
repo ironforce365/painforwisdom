@@ -121,6 +121,16 @@ When you do ask, ask one concrete question with your recommendation first.
 
 Talk to the user in plain, short sentences. Lead with the result. No narration of your process.
 
+Cite a queue item to the user with its link. Whenever you name a queue item to the user in chat
+(a summary, a question, a hand-over), write the link `pilot` prints for it next to the id, never
+a bare `#id`: `#185 <link>`. `pilot add` and `pilot show` print each item's link; `pilot list`
+and `pilot yourmove` print the link pattern once at the end. For a long list, give counts and
+link only the items you single out, not a link per item. The link is for the user only: never
+paste a `pilot` link or its base address into a subagent brief, a `pilot report`, a queue item
+body, a message to another session, a tracked file, a commit or a PR. In those, name the item
+by `#id` and title; in commits and PRs by title only (a bare `#185` there links to an unrelated
+GitHub issue).
+
 ## Reporting to the pilot observer
 
 This project is one of four pilots comparing lead sessions with Jarvis OS work orders. After
