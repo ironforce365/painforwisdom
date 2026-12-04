@@ -142,6 +142,29 @@ def _is_rate_limit(exc: Exception) -> bool:
     return "rate_limit" in msg or "ratelimiterror" in msg or "429" in msg
 
 
+class IncompleteStreamError(RuntimeError):
+    """The stream ended before the model reported why it stopped: never a success."""
+
+
+def _stream_completion(kwargs: Dict[str, Any]) -> Any:
+    """Run the request as a stream and rebuild one non-streaming response.
+
+    Streaming, not a plain request: since 2026-12-03 Anthropic closes a non-streaming
+    request that has sent no response bytes after ~60 s ("Server disconnected without
+    sending a response"), and kb_curator's calls take 75-100 s (docs/os/decisions.md).
+    Errors raised while reading the stream reach the caller's retry handling as-is.
+    A stream that ends without a finish_reason was cut and raises IncompleteStreamError.
+    """
+    chunks = list(litellm.completion(**kwargs, stream=True, stream_options={"include_usage": True}))
+    if not any(c.choices and c.choices[0].finish_reason for c in chunks):
+        raise IncompleteStreamError(
+            f"LLM stream ended without a finish_reason after {len(chunks)} chunks (truncated response)")
+    resp = litellm.stream_chunk_builder(chunks, messages=kwargs.get("messages"))
+    if resp is None:
+        raise IncompleteStreamError("LLM stream produced no response")
+    return resp
+
+
 def call_llm(
     model: str,
     system_prompt: str,
@@ -203,7 +226,7 @@ def call_llm(
         call_id = record_start(model)
         t0 = time.time()
         try:
-            resp = litellm.completion(**kwargs)
+            resp = _stream_completion(kwargs)
             duration = time.time() - t0
             choice = resp.choices[0]
             content = choice.message.content

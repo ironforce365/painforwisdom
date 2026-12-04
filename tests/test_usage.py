@@ -6,10 +6,10 @@ import os
 import tempfile
 import threading
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, Dict, List
 
 import pytest
+from litellm.types.utils import Delta, ModelResponseStream, StreamingChoices, Usage
 
 # pipeline.graph reads CHECKPOINT_DB_PATH at import time.
 os.environ.setdefault("CHECKPOINT_DB_PATH", str(Path(tempfile.mkdtemp()) / "checkpoints.db"))
@@ -24,11 +24,14 @@ def _lines(run_dir: Path) -> List[Dict[str, Any]]:
     return [json.loads(line) for line in (run_dir / "usage.jsonl").read_text().splitlines()]
 
 
-def _response() -> SimpleNamespace:
-    return SimpleNamespace(
-        choices=[SimpleNamespace(message=SimpleNamespace(content="hi"), finish_reason="stop")],
-        usage={"prompt_tokens": 5, "completion_tokens": 2, "cache_read_input_tokens": 1},
-    )
+def _response() -> List[ModelResponseStream]:
+    """The chunk stream call_llm reads (it always streams)."""
+    return [
+        ModelResponseStream(choices=[StreamingChoices(index=0, delta=Delta(content="hi", role="assistant"))]),
+        ModelResponseStream(choices=[StreamingChoices(index=0, delta=Delta(), finish_reason="stop")]),
+        ModelResponseStream(choices=[StreamingChoices(index=0, delta=Delta())],
+                            usage=Usage(prompt_tokens=5, completion_tokens=2, cache_read_input_tokens=1)),
+    ]
 
 
 @pytest.fixture(autouse=True)
