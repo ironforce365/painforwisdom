@@ -142,3 +142,12 @@ def test_plain_transport_error_midway_raises(monkeypatch):
     _fake(monkeypatch, cut())
     with pytest.raises(httpx.RemoteProtocolError):
         llm.call_llm("m", "sys", "user")
+
+
+@pytest.mark.parametrize("error", [llm.IncompleteStreamError("LLM stream ended after 1429 chunks (reply cut)"),
+                                   llm.LLMDeadlineError("LLM stream still running (1429 chunks received)")])
+def test_own_stream_errors_with_429_in_the_message_are_not_rate_limits(monkeypatch, error):
+    calls = _fake(monkeypatch, error, stream())
+    with pytest.raises(type(error)):
+        llm.call_llm("m", "sys", "user")
+    assert len(calls) == 1  # no inner backoff retry

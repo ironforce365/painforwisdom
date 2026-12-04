@@ -355,7 +355,10 @@ def call_llm(
                 # Token may have rotated — re-read on next loop iteration.
                 attempt += 1
                 continue
-            if _is_rate_limit(exc) and attempt < max_retries:
+            # Our own stream errors are never rate limits, though their message may hold
+            # "429" (e.g. "after 1429 chunks"); the node RetryPolicy handles them.
+            if (not isinstance(exc, (IncompleteStreamError, LLMDeadlineError))
+                    and _is_rate_limit(exc) and attempt < max_retries):
                 wait = base_backoff_s * (2 ** attempt)
                 time.sleep(wait)
                 attempt += 1
