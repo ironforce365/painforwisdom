@@ -25,6 +25,7 @@ from typing import Any, Dict, Optional
 from pipeline.contracts import assert_inputs
 from pipeline.publish import package as publish_package
 from pipeline.publish import blog, run_target, specs
+from pipeline.publish.post_text import post_body, post_excerpt
 from pipeline.publishing_config import current_profile, load
 from pipeline.runtime import append_metric, run_telemetry_path
 from pipeline.state import State
@@ -72,15 +73,18 @@ def _tags(state: State, default_tags: list[str]) -> list[str]:
     return [t for t in tags if not (t.lower() in seen or seen.add(t.lower()))]
 
 
-def _blog_package(state: State, run_dir: Path, title: str, body_md: str) -> None:
-    """The blog target's package, beside WordPress's: same post, own mode (OPERATIONS.md §9)."""
+def _blog_package(state: State, run_dir: Path, title: str, post_md: str) -> None:
+    """The blog target's package, beside WordPress's: same post, own mode (OPERATIONS.md §9).
+
+    Body and excerpt come from pipeline.publish.post_text, as in the console's on-demand package.
+    """
     mode = load(current_profile())["blog"]["mode"]
     existing = publish_package.read(run_dir, "blog")
     if mode == "off" or (existing and existing["status"] in {"published", "publishing"}):
         return
     fip = state.get("featured_image_path", "")
-    fresh = blog.new_package(publish_package.replay_mode(existing, mode), title=title, body=body_md,
-                             excerpt=state.get("blog_post_excerpt", "") or first_50_words(body_md),
+    fresh = blog.new_package(publish_package.replay_mode(existing, mode), title=title, body=post_body(post_md),
+                             excerpt=post_excerpt(post_md),
                              tags=_tags(state, []), youtube_url=state.get("youtube_url", ""),
                              date=state.get("video_date", "")[:10], notion_blog_page_id=state.get("notion_blog_page_id", ""),
                              image=Path(fip) if fip and Path(fip).is_file() else None)
@@ -121,7 +125,7 @@ def node_wordpress_draft(state: State) -> Dict[str, Any]:
         print("[wordpress-draft] skipped (no blog post)")
         return {"wordpress_skipped": True, "wordpress_skip_reason": "no blog post"}
 
-    _blog_package(state, run_dir, title, _strip_title_line(body_md_full))
+    _blog_package(state, run_dir, title, body_md_full)
 
     # wordpress_draft fires once per inbound edge, and a retry replays it: never publish twice.
     existing = publish_package.read(run_dir, "wordpress")

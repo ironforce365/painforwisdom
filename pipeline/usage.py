@@ -57,5 +57,5 @@ def record_end(call_id: str, usage: Dict[str, int], cost_usd: float, call_s: flo
     _write("end", call_id, _close(call_id), **usage, cost_usd=cost_usd, call_s=call_s)
 
 
-def record_error(call_id: str, exc: BaseException) -> None:
-    _write("error", call_id, _close(call_id), error=f"{type(exc).__name__}: {exc}"[:500])
+def record_error(call_id: str, exc: BaseException, **extra: Any) -> None:
+    _write("error", call_id, _close(call_id), error=f"{type(exc).__name__}: {exc}"[:500], **extra)

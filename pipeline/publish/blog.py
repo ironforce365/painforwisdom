@@ -151,9 +151,13 @@ def _wait_gone(url: str, sha: str) -> None:
 
 
 def _site_config(fields: dict) -> dict:
-    from pipeline.publishing_config import current_profile, load  # noqa: PLC0415
+    from pipeline.publishing_config import PUBLISH_MODES, current_profile, load  # noqa: PLC0415
 
-    config = load(current_profile())["blog"]
+    profile = current_profile()
+    config = load(profile)["blog"]
+    if config.get("mode") not in PUBLISH_MODES:  # a profile may override only the mode and inherit prod's site
+        raise ValueError(f"blog publishing is off for profile {profile} (blog.mode is {config.get('mode')!r}, "
+                         "not manual or auto): nothing is pushed")
     if not config.get("repo_url") or not config.get("url_template"):
         raise ValueError("blog.repo_url or blog.url_template is empty in config/publishing.json: the site is not set up")
     if not SLUG.match(fields["slug"]):

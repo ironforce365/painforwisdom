@@ -21,13 +21,19 @@ from __future__ import annotations
 
 import contextvars
 import json
+import math
 import os
+import sys
+import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional
 
+import httpx
 import litellm
+from litellm.llms.custom_httpx.http_handler import HTTPHandler
+from litellm.types.utils import ServerToolUse
 
 from pipeline.token_rotation import read_oauth_token
 from pipeline.usage import record_end, record_error, record_start
@@ -142,6 +148,129 @@ def _is_rate_limit(exc: Exception) -> bool:
     return "rate_limit" in msg or "ratelimiterror" in msg or "429" in msg
 
 
+# Longest legitimate call seen: kb_curator, ~101 s (2026-11-22). The deadline is a
+# hang guard, not a budget: generous, overridable per environment.
+DEFAULT_DEADLINE_S = 600.0
+# Per network read. Anthropic sends a ping every few seconds while it works, so a
+# read only waits this long when the connection is really dead.
+READ_TIMEOUT_S = 120.0
+CONNECT_TIMEOUT_S = 30.0
+
+
+def _deadline_s() -> float:
+    raw = os.environ.get("PIPELINE_LLM_DEADLINE_S", "").strip()
+    if not raw:
+        return DEFAULT_DEADLINE_S
+    try:
+        value = float(raw)
+    except ValueError:
+        value = math.nan
+    if not (0 < value < math.inf):  # also rejects nan
+        print(f"[llm] WARNING: PIPELINE_LLM_DEADLINE_S={raw!r} is not a positive finite number; "
+              f"using {DEFAULT_DEADLINE_S:.0f} s", file=sys.stderr)
+        return DEFAULT_DEADLINE_S
+    return value
+
+
+class IncompleteStreamError(ConnectionError):
+    """The stream ended without the provider's stop reason (no message_delta): the reply
+    was cut. Never a success. A ConnectionError, so the node RetryPolicy retries it."""
+
+
+class LLMDeadlineError(TimeoutError):
+    """The stream ran past the wall-clock deadline (pings kept every read alive).
+    A TimeoutError (= socket.timeout), so the node RetryPolicy retries it."""
+
+
+def _provider_finished(stream: Any) -> bool:
+    """True only when the provider itself sent a stop reason.
+
+    litellm's CustomStreamWrapper invents finish_reason="stop" on the last chunk when
+    the body ends early (litellm 1.83 finish_reason_handler), so the chunks cannot tell
+    a finished reply from a cut one. Its received_finish_reason/intermittent_finish_reason
+    are set only from the provider's message_delta. If a litellm upgrade drops those
+    attributes this fails closed (every call raises) and tests/test_llm_stream_real.py
+    shows it.
+    """
+    return bool(getattr(stream, "received_finish_reason", None)
+                or getattr(stream, "intermittent_finish_reason", None))
+
+
+def _unwrap(exc: BaseException) -> BaseException:
+    # litellm wraps errors raised after the first chunk in MidStreamFallbackError, a class
+    # graph._is_transient does not know; the original is what it classifies. In litellm 1.83
+    # every mid-stream SSE `error` event (rate_limit_error and invalid_request too) arrives
+    # as InternalServerError (500), so the node RetryPolicy retries it, not the inner backoff.
+    original = getattr(exc, "original_exception", None)
+    if type(exc).__name__ == "MidStreamFallbackError" and isinstance(original, Exception):
+        return original
+    return exc
+
+
+def _stream_completion(kwargs: Dict[str, Any], progress: Dict[str, int]) -> Any:
+    """Run the request as a stream and rebuild one non-streaming response.
+
+    Streaming, not a plain request: since 2026-12-03 Anthropic closes a non-streaming
+    request that has sent no response bytes after ~60 s ("Server disconnected without
+    sending a response"), and kb_curator's calls take 75-100 s (docs/os/decisions.md).
+
+    The stream is read on a worker thread so a wall-clock deadline holds even when
+    pings keep every read alive; past it, the HTTP client is closed and
+    LLMDeadlineError raised. `progress` counts chunks and text chars received, for the
+    usage log when the stream fails midway.
+    """
+    http = httpx.Client(timeout=httpx.Timeout(READ_TIMEOUT_S, connect=CONNECT_TIMEOUT_S))
+    box: Dict[str, Any] = {}
+
+    def consume() -> None:
+        try:
+            stream = litellm.completion(**kwargs, stream=True, stream_options={"include_usage": True},
+                                        timeout=READ_TIMEOUT_S, client=HTTPHandler(client=http))
+            chunks = []
+            for c in stream:
+                chunks.append(c)
+                progress["chunks"] += 1
+                if c.choices and c.choices[0].delta and c.choices[0].delta.content:
+                    progress["chars"] += len(c.choices[0].delta.content)
+            box["stream"], box["chunks"] = stream, chunks
+        except BaseException as exc:  # handed to the calling thread
+            box["error"] = exc
+
+    deadline = _deadline_s()
+    worker = threading.Thread(target=consume, name="llm-stream", daemon=True)
+    worker.start()
+    try:
+        worker.join(deadline)
+    finally:
+        # Always, also on KeyboardInterrupt. Past the deadline this ends the worker's
+        # read when bytes (pings) still arrive; on a silent connection the daemon
+        # thread lives until the 120 s read timeout.
+        http.close()
+    if worker.is_alive():
+        raise LLMDeadlineError(f"LLM stream still running after the {deadline:.0f} s deadline "
+                               f"({progress['chunks']} chunks received)")
+    if "error" in box:
+        raise _unwrap(box["error"])
+    chunks = box["chunks"]
+    if not chunks or not _provider_finished(box["stream"]):
+        raise IncompleteStreamError(
+            f"LLM stream ended without the provider's stop reason after {len(chunks)} chunks (reply cut)")
+    resp = litellm.stream_chunk_builder(chunks, messages=kwargs.get("messages"))
+    if resp is None:
+        raise IncompleteStreamError("LLM stream produced no response")
+    _fix_server_tool_use(resp)
+    return resp
+
+
+def _fix_server_tool_use(resp: Any) -> None:
+    # stream_chunk_builder leaves usage.server_tool_use a plain dict; completion_cost
+    # then fails on `.web_search_requests` and web_search cost would read 0.
+    usage = getattr(resp, "usage", None)
+    stu = getattr(usage, "server_tool_use", None)
+    if isinstance(stu, dict):
+        usage.server_tool_use = ServerToolUse(**stu)
+
+
 def call_llm(
     model: str,
     system_prompt: str,
@@ -202,8 +331,9 @@ def call_llm(
 
         call_id = record_start(model)
         t0 = time.time()
+        progress = {"chunks": 0, "chars": 0}
         try:
-            resp = litellm.completion(**kwargs)
+            resp = _stream_completion(kwargs, progress)
             duration = time.time() - t0
             choice = resp.choices[0]
             content = choice.message.content
@@ -217,7 +347,9 @@ def call_llm(
             if billing_mode != "subscription":
                 try:
                     cost_usd = float(litellm.completion_cost(completion_response=resp))
-                except Exception:
+                except Exception as cost_exc:  # the call succeeded; only its price is unknown
+                    print(f"[llm] WARNING: cost not computed for {model}: {type(cost_exc).__name__}: {cost_exc}",
+                          file=sys.stderr)
                     cost_usd = 0.0
             record_end(call_id, usage, cost_usd, duration)
             return {
@@ -231,13 +363,17 @@ def call_llm(
                 "attempts": attempt + 1,
             }
         except Exception as exc:
-            record_error(call_id, exc)
+            # A stream that failed midway still cost tokens; the log says how far it got.
+            record_error(call_id, exc, stream_chunks=progress["chunks"], stream_chars=progress["chars"])
             last_exc = exc
             if _is_auth_error(exc) and attempt < max_retries:
                 # Token may have rotated — re-read on next loop iteration.
                 attempt += 1
                 continue
-            if _is_rate_limit(exc) and attempt < max_retries:
+            # Our own stream errors are never rate limits, though their message may hold
+            # "429" (e.g. "after 1429 chunks"); the node RetryPolicy handles them.
+            if (not isinstance(exc, (IncompleteStreamError, LLMDeadlineError))
+                    and _is_rate_limit(exc) and attempt < max_retries):
                 wait = base_backoff_s * (2 ** attempt)
                 time.sleep(wait)
                 attempt += 1

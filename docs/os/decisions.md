@@ -6,6 +6,55 @@ Add new entries at the top, same shape.
 
 ## 2026-12
 
+- **2026-12-03 Blog publish and unpublish proceed only when the profile's `blog.mode` is `manual` or `auto` (`publishing_config.PUBLISH_MODES`, checked in `pipeline/publish/blog.py:_site_config`); `off`, a typo or a missing mode refuses before the deploy-key check, clone, push or any HTTP request.** Why: the sandbox profile overrides only `blog.mode` and inherits prod's `repo_url` and `url_template`, and `off` was honoured only where a package is built. So `python -m pipeline.publish --profile sandbox --target blog` on an existing package would have pushed to the prod site repo and probed the prod host whenever the sandbox env held `BLOG_DEPLOY_KEY`; without it `_deploy_key()` refused before cloning. Smoke and manual runs on sandbox must never reach prod. Source: PR #166.
+- **2026-12-03 Every v1 pipeline LLM call streams (`pipeline/llm.py:call_llm`).** Why: since about
+  16:45 local on 2026-12-03, Anthropic closes a non-streaming Messages request that has sent no response
+  bytes after ~60 s ("Server disconnected without sending a response"); earlier the same calls ran up to
+  101 s. kb_curator (one Opus call, 75-100 s) failed 12 of 12 attempts on run `2026-12-03_164608_ui`. A
+  trivial ~75 s non-streaming request failed at 61 s, also with TCP keepalive every 15 s; the same
+  request streamed succeeded; no status-page incident. `call_llm` sends `stream=True` with usage and
+  rebuilds one response (`litellm.stream_chunk_builder`), so callers, cost (also web_search) and
+  `usage.jsonl` see the same fields as before. Guards, each tested through the real litellm against a
+  local fake server (`tests/test_llm_stream_real.py`):
+  - A reply counts as finished only when the provider itself sent its stop reason (litellm's wrapper
+    `received_finish_reason`): litellm 1.83 invents `finish_reason="stop"` when the body ends early, so
+    the chunks alone cannot tell. Otherwise `IncompleteStreamError` (a `ConnectionError`, so the node
+    RetryPolicy retries it); partial text is never returned. If a litellm upgrade drops that attribute,
+    every call fails closed and the test shows it.
+  - Errors after the first chunk are unwrapped from litellm's `MidStreamFallbackError` (a class
+    `graph._is_transient` does not know). litellm 1.83 turns every mid-stream SSE `error` event into
+    `InternalServerError` (500), whatever its type: a mid-stream `rate_limit_error` gets the node
+    RetryPolicy's retries, not `call_llm`'s backoff, and a mid-stream `invalid_request_error` is
+    retried as transient too. `IncompleteStreamError`/`LLMDeadlineError` never count as rate limits.
+  - Wall-clock deadline per call, default 600 s (`PIPELINE_LLM_DEADLINE_S`, must be a positive finite
+    number, else the default with a stderr warning; longest call seen ~101 s), because pings keep every
+    read alive; per-read timeout 120 s. Past it: `LLMDeadlineError` (a `TimeoutError`, retried by the
+    node RetryPolicy) and the HTTP client is closed (always, `try/finally`). Closing ends the reading
+    thread only while bytes keep arriving; on a silent connection that daemon thread lives until the
+    120 s read timeout.
+  - A failed stream's `usage.jsonl` error event carries `stream_chunks` and `stream_chars` (how far it
+    got); its tokens are not counted (litellm reports usage only at the end).
+  - A cost that cannot be computed (API-key billing) is logged to stderr, not swallowed.
+
+  Same PR: extract's budget 2000 -> 4000 tokens, because 5 of 14 prod reports used all 2000 and lost
+  their trailing Themes/Frameworks fields; a cut report is logged (warn only). The v2 engine goes
+  through the Claude Agent SDK, which streams already. Source: PR #165.
+- **2026-12-03 The blog writer chooses a post shape from the material: story, reflection, lesson or
+  technical note; length follows the material.** A ~100-word transcript gives a ~120-300-word post; the
+  story keeps 400-600 words when the transcript holds a full scene. The writer names the shape on a
+  `**Shape:**` line that `node_writer` removes before `blog_post.md` (result key `blog_post_shape`);
+  code limits per shape (`SHAPE_LIMITS`: one 60-body-word floor, also stated in the prompt, and an upper
+  bound per shape) replace 400-1000 words / 6-9 paragraphs / 200-word floor. The extractor reports "no
+  story" as a `Shape Hint`, not as Weak. Why: owner's ask 2026-12-03 (queue item 113): since 2026-11-06
+  the writer produced 0 posts out of 8 runs (7 refusals, 1 crash on "word count 112") on 100-215-word
+  transcripts, because the only shape was a scene-based story. What stays, now one explicit hard rule:
+  nothing he did not say (no event, place, time, person, quote, number, sensation, nor claim, opinion,
+  motive, admission, conclusion or answer; open questions stay open); and declining unusable input (no
+  claim/feeling/observation, under ~40 words or too thin for 60 honest words, not him in first person,
+  noise). "No story" and "rated Weak" are not grounds to decline. Also: the writer may not mention or
+  link earlier posts, because nothing resolves `[[link:]]`; a marker fails the writer output and blocks
+  publishing (`pipeline/publish/package.py:marker_errors`). The blog package body is the post alone.
+  Source: PR #164 and its review.
 - **2026-12-02 PR #78 closed as superseded by #87.** Why: #87 holds the same commit rebased; every change,
   including the coach model/effort pin, is on main. Source: PR #78 closing comment.
 - **2026-12-02 Owner's standing calls.** The lead may merge PRs that passed tests, CI and a reviewer pass.
