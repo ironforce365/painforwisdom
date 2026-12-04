@@ -119,5 +119,10 @@ def test_deadline_default_and_override(monkeypatch):
     assert llm._deadline_s() == llm.DEFAULT_DEADLINE_S >= 5 * 101  # 5x the longest call seen
     monkeypatch.setenv("PIPELINE_LLM_DEADLINE_S", "42")
     assert llm._deadline_s() == 42.0
-    monkeypatch.setenv("PIPELINE_LLM_DEADLINE_S", "junk")
+
+
+@pytest.mark.parametrize("raw", ["0", "-5", "inf", "nan", "junk"])
+def test_bad_deadline_falls_back_with_a_warning(monkeypatch, capsys, raw):
+    monkeypatch.setenv("PIPELINE_LLM_DEADLINE_S", raw)
     assert llm._deadline_s() == llm.DEFAULT_DEADLINE_S
+    assert "PIPELINE_LLM_DEADLINE_S" in capsys.readouterr().err

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import contextvars
 import json
+import math
 import os
 import sys
 import threading
@@ -157,10 +158,18 @@ CONNECT_TIMEOUT_S = 30.0
 
 
 def _deadline_s() -> float:
-    try:
-        return float(os.environ.get("PIPELINE_LLM_DEADLINE_S", "") or DEFAULT_DEADLINE_S)
-    except ValueError:
+    raw = os.environ.get("PIPELINE_LLM_DEADLINE_S", "").strip()
+    if not raw:
         return DEFAULT_DEADLINE_S
+    try:
+        value = float(raw)
+    except ValueError:
+        value = math.nan
+    if not (0 < value < math.inf):  # also rejects nan
+        print(f"[llm] WARNING: PIPELINE_LLM_DEADLINE_S={raw!r} is not a positive finite number; "
+              f"using {DEFAULT_DEADLINE_S:.0f} s", file=sys.stderr)
+        return DEFAULT_DEADLINE_S
+    return value
 
 
 class IncompleteStreamError(ConnectionError):
