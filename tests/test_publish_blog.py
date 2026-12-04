@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import subprocess
 import threading
+import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -62,7 +63,7 @@ _LIVE = (200, "Heat: the Teacher! · Pain for Wisdom")  # the post page as the s
 def pages(monkeypatch) -> dict:
     """(status, title) the site answers per url; a url's answers pop in order, the last one repeats."""
     answers = {_HOME: [(200, "Pain for Wisdom")], _URL: [_LIVE]}
-    monkeypatch.setattr(blog, "_page_title", lambda url: answers[url].pop(0) if len(answers[url]) > 1 else answers[url][0])
+    monkeypatch.setattr(blog, "_page_title", lambda url, *_: answers[url].pop(0) if len(answers[url]) > 1 else answers[url][0])
     monkeypatch.setattr(blog, "LIVE_INTERVAL_S", 0)
     return answers
 
@@ -382,6 +383,9 @@ _POST = "/2026/10/30/heat-the-teacher/"
     ({"title": "The Gap Between Can’t & Won’t", "slug": "the-gap"}, "/2026/10/30/the-gap/",
      "The Gap Between Can’t &amp; Won’t · Pain for Wisdom", True),
     ({"title": "Heat  the\tTeacher"}, _POST, "Heat the Teacher · Pain for Wisdom", True),  # whitespace collapses
+    ({}, _POST, "Heat: the Teacher!", True),  # the bare title
+    ({}, _POST, "Heat: the Teacher! · Another site", False),  # the full rendered title, not a prefix of it
+    ({}, _POST, "Heat: the Teacher! · Pain for Wisdom · Page 2", False),
 ])
 def test_publish_is_live_only_when_the_blog_host_serves_the_post_title(
         tmp_path, config, notion, real_http, blog_site, fields, path, rendered, live):
@@ -419,6 +423,87 @@ def test_wait_gone_only_believes_the_url_own_host(real_http, blog_site, post, go
     else:
         with pytest.raises(RuntimeError, match="still serves the post after 0s"):
             blog._wait_gone(blog_site.url + _POST, "abc123")
+
+
+@pytest.mark.parametrize("title", ["Pain for Wisdom", "pain  for WISDOM"])
+def test_publish_refuses_a_post_titled_like_the_site_before_pushing(tmp_path, config, remote, notion, title):
+    """Its page would carry the home page's <title>: neither live nor gone could be told from the page."""
+    config()
+    done = publish_core.run_target(_run(tmp_path, title=title, slug="pain-for-wisdom"), "blog")
+    assert done["status"] == "failed" and "title:" in done["error"] and "Pain for Wisdom" in done["error"]
+    assert _git(remote, "rev-list", "--count", "main") == "1" and notion == []
+
+
+def _recorded_on(rd: Path, url: str) -> None:
+    """The package as a publish before the switch left it: published, its url on the old host."""
+    pkg = package.read(rd, "blog")
+    package.write(rd, {**pkg, "status": "published", "result": {"id": "old-sha", "url": url}})
+
+
+@pytest.mark.parametrize("post, gone", [
+    ((404, None, None), True),  # removed on the new host
+    ((200, "Pain for Wisdom", None), True),  # the home page fallback on the new host
+    ((200, "Heat: the Teacher! · Pain for Wisdom", None), False),  # still served on the new host
+])
+def test_unpublish_of_a_pages_dev_url_follows_its_redirect_to_the_template_host(
+        tmp_path, config, cleared, real_http, blog_site, post, gone):
+    """After cutover pages.dev 301s to the custom domain: `url` plays pages.dev, `other` the domain.
+
+    One server answers both hosts, so the new host's paths carry a /moved prefix.
+    """
+    config(url_template=blog_site.other + "/{yyyy}/{mm}/{dd}/{slug}/")
+    rd = _run(tmp_path)
+    _recorded_on(rd, blog_site.url + _POST)
+    blog_site.routes.update({_POST: (301, None, blog_site.other + "/moved" + _POST),
+                             "/": (301, None, blog_site.other + "/moved/"),
+                             "/moved" + _POST: post, "/moved/": (200, "Pain for Wisdom", None)})
+    done = publish_core.unpublish_target(rd, "blog")
+    if gone:
+        assert done["status"] == "unpublished", done["error"]
+        assert len(cleared) == 1
+    else:
+        assert done["status"] == "published" and "still serves the post after 0s" in done["error"]
+        assert cleared == []
+
+
+@pytest.mark.parametrize("final_url, status", [
+    ("https://painforwisdom-site.pages.dev/2026/10/30/a-post/", 200),  # the probed url's own host
+    ("https://blog.painforwisdom.com/2026/10/30/a-post/", 200),  # the site's canonical host (url_template)
+    ("https://painforwisdom.wordpress.com/2026/10/30/a-post/", 0),  # any third host is no answer
+])
+def test_page_title_accepts_the_probed_host_and_the_site_host_only(monkeypatch, final_url, status):
+    _fake_urlopen(monkeypatch, final_url, b"<title>A post</title>")
+    got = _real_page_title("https://painforwisdom-site.pages.dev/2026/10/30/a-post/", "blog.painforwisdom.com")
+    assert got == ((200, "A post") if status else (0, ""))
+
+
+def test_page_title_counts_a_third_host_404_as_no_answer(monkeypatch):
+    def urlopen(req, timeout):
+        raise urllib.error.HTTPError("https://painforwisdom.wordpress.com/x/", 404, "Not Found", {}, None)
+
+    monkeypatch.setattr(blog.urllib.request, "urlopen", urlopen)
+    assert _real_page_title("https://painforwisdom-site.pages.dev/x/", "blog.painforwisdom.com") == (0, "")
+    monkeypatch.setattr(blog.urllib.request, "urlopen", lambda req, timeout: (_ for _ in ()).throw(
+        urllib.error.HTTPError("https://blog.painforwisdom.com/x/", 404, "Not Found", {}, None)))
+    assert _real_page_title("https://painforwisdom-site.pages.dev/x/", "blog.painforwisdom.com") == (404, "")
+
+
+def test_unpublish_keeps_polling_through_5xx_until_the_page_is_gone(tmp_path, config, notion, cleared, pages):
+    config()
+    rd = _published(tmp_path, pages)
+    pages[_URL] = [(503, ""), (502, ""), (404, "")]
+    assert publish_core.unpublish_target(rd, "blog")["status"] == "unpublished"
+    assert pages[_URL] == [(404, "")] and len(cleared) == 1
+
+
+def test_unpublish_ending_on_5xx_stays_published_with_the_error(tmp_path, config, notion, cleared, pages, monkeypatch):
+    config()
+    rd = _published(tmp_path, pages)
+    pages[_URL] = [(503, "")]
+    monkeypatch.setattr(blog, "LIVE_TIMEOUT_S", 0)
+    done = publish_core.unpublish_target(rd, "blog")
+    assert done["status"] == "published" and done["result"]["url"] == _URL and cleared == []
+    assert done["error"].endswith("still serves the post after 0s (last status 503, title '')")
 
 
 def _state(tmp_path: Path) -> dict:
