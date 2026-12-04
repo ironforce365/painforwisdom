@@ -53,10 +53,13 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
   check is the cutover pre-ship step in `OPERATIONS.md` §9. Record that check and delete this line.
 - **A publish from the console to the new host, verified by page text.** The blog `url_template` names
   `blog.painforwisdom.com` since PR #163; no publish to it is recorded. Publish counts a post live only on a
-  200 from the url's own host showing the post's `<title>`; unpublish only believes the url's own host.
+  200 showing the post's whole `<title>`, from the url's own host or the `url_template` host; unpublish
+  believes only those two hosts.
 - **Old `painforwisdom-site.pages.dev` post URLs keep working after the switch.** Notion `Blog URL` and run
-  packages keep them; no check after the custom domain was attached is recorded (Cloudflare can be set to
-  redirect pages.dev to the custom domain). Check: `curl -s <old url> | grep -o '<title>[^<]*</title>'`.
+  packages keep them; unverified until the cutover, no check after it is recorded. The plan is to redirect
+  pages.dev to the custom domain, same path; unpublish of such a post then follows the redirect and reads
+  the custom domain (the `url_template` host), tested only against a local server. Check:
+  `curl -sL <old url> | grep -o '<title>[^<]*</title>'`.
 
 ## Coach
 
