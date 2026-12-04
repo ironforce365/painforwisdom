@@ -346,7 +346,7 @@ writer ─┬─▶ notion_blog ────────────────
 
 | `mode` | The node writes | DAG |
 |---|---|---|
-| `off` (sandbox default) | bundle only; `pipeline.publish` refuses to publish or unpublish the blog, though the sandbox inherits prod's `repo_url` and `url_template` | skipped |
+| `off` (sandbox default) | bundle only; `pipeline.publish` refuses to publish and refuses to unpublish the blog, though the sandbox inherits prod's `repo_url` and `url_template`: both need `blog.mode` `manual` or `auto` (any other value refuses too) | skipped |
 | `manual` (prod default) | bundle and `package.json`, status `pending` | skipped |
 | `auto` | bundle and `package.json`, then publishes in-process | done |
 
