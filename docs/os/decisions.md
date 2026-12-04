@@ -6,6 +6,7 @@ Add new entries at the top, same shape.
 
 ## 2026-12
 
+- **2026-12-03 Blog publish and unpublish proceed only when the profile's `blog.mode` is `manual` or `auto` (`publishing_config.PUBLISH_MODES`, checked in `pipeline/publish/blog.py:_site_config`); `off`, a typo or a missing mode refuses before the deploy-key check, clone, push or any HTTP request.** Why: the sandbox profile overrides only `blog.mode` and inherits prod's `repo_url` and `url_template`, and `off` was honoured only where a package is built. So `python -m pipeline.publish --profile sandbox --target blog` on an existing package would have pushed to the prod site repo and probed the prod host whenever the sandbox env held `BLOG_DEPLOY_KEY`; without it `_deploy_key()` refused before cloning. Smoke and manual runs on sandbox must never reach prod. Source: PR #166.
 - **2026-12-03 Every v1 pipeline LLM call streams (`pipeline/llm.py:call_llm`).** Why: since about
   16:45 local on 2026-12-03, Anthropic closes a non-streaming Messages request that has sent no response
   bytes after ~60 s ("Server disconnected without sending a response"); earlier the same calls ran up to

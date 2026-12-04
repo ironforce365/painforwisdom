@@ -9,6 +9,8 @@ from typing import Any
 CONFIG_PATH = Path(os.environ.get("PIPELINE_PUBLISHING_CONFIG")  # tests only
                    or Path(__file__).resolve().parent.parent / "config" / "publishing.json")
 
+PUBLISH_MODES = ("manual", "auto")  # the modes under which a target may publish; `off` and anything else may not
+
 
 def _deep_merge(base: dict[str, Any], over: dict[str, Any]) -> dict[str, Any]:
     out = dict(base)
