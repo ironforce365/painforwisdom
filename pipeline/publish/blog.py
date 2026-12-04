@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -79,50 +80,60 @@ def _request(url: str) -> urllib.request.Request:
     return urllib.request.Request(url, headers={"User-Agent": "painforwisdom-pipeline"})
 
 
-def _probe(url: str) -> int:
-    """HTTP status of a GET, 0 when the host does not answer or redirects to another host.
-
-    urllib follows redirects. A host that redirects off itself is not the site: until the custom
-    domain is attached, blog.painforwisdom.com 302s to the old WordPress.com blog, which answers 200
-    on the same /yyyy/mm/dd/slug/ paths for migrated posts.
-    """
-    try:
-        with urllib.request.urlopen(_request(url), timeout=15) as resp:  # noqa: S310 - url is our own url_template
-            if urlsplit(resp.geturl()).hostname != urlsplit(url).hostname:  # lower-cased, no port; scheme ignored
-                return 0
-            return resp.status
-    except urllib.error.HTTPError as exc:
-        return exc.code
-    except (urllib.error.URLError, OSError):
-        return 0
-
-
-def _wait_live(url: str, sha: str) -> None:
-    deadline = time.monotonic() + LIVE_TIMEOUT_S
-    while (status := _probe(url)) != 200:
-        if time.monotonic() >= deadline:
-            raise RuntimeError(f"pushed {sha} but {url} not live after {LIVE_TIMEOUT_S}s (last status {status})")
-        time.sleep(LIVE_INTERVAL_S)
+def _same_host(asked: str, answered: str) -> bool:
+    return urlsplit(answered).hostname == urlsplit(asked).hostname  # lower-cased, no port; scheme ignored
 
 
 def _page_title(url: str) -> tuple[int, str]:
-    """(HTTP status, unescaped <title>) of a GET; (0, "") when the host does not answer."""
+    """(HTTP status, unescaped <title>) of a GET as answered by url's own host.
+
+    (0, "") when the host does not answer, or when urllib followed a redirect to another host: a host
+    that redirects off itself is not the site. Until the custom domain is attached,
+    blog.painforwisdom.com 302s to the old WordPress.com blog, which answers 200 (and 404) on the same
+    /yyyy/mm/dd/slug/ paths.
+    """
     try:
         with urllib.request.urlopen(_request(url), timeout=15) as resp:  # noqa: S310 - url is our own url_template
+            if not _same_host(url, resp.geturl()):
+                return 0, ""
             status, page = resp.status, resp.read(500_000).decode("utf-8", "replace")
     except urllib.error.HTTPError as exc:
-        return exc.code, ""
+        return (exc.code if _same_host(url, exc.geturl() or url) else 0), ""
     except (urllib.error.URLError, OSError):
         return 0, ""
     m = re.search(r"<title[^>]*>(.*?)</title>", page, re.IGNORECASE | re.DOTALL)
-    return status, html.unescape(m.group(1)).strip() if m else ""
+    return status, " ".join(html.unescape(m.group(1)).split()) if m else ""
+
+
+def _shows_post(page_title: str, post_title: str) -> bool:
+    """The site renders a post's <title> as `<post title> · <site name>` (or the bare post title)."""
+    page, want = (unicodedata.normalize("NFC", " ".join(t.split())) for t in (page_title, post_title))
+    return bool(want) and (page == want or page.startswith(want + " · "))
+
+
+def _wait_live(url: str, sha: str, title: str) -> None:
+    """Live is a 200 from url's own host whose <title> is this post's title.
+
+    Status alone is not proof: another page can answer 200 on the path, and while a build is pending
+    after an edited title the previous build still answers 200 with the old title.
+    """
+    deadline = time.monotonic() + LIVE_TIMEOUT_S
+    while True:
+        status, shown = _page_title(url)
+        if status == 200 and _shows_post(shown, title):
+            return
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"pushed {sha} but {url} not live after {LIVE_TIMEOUT_S}s "
+                               f"(last status {status}, title {shown!r})")
+        time.sleep(LIVE_INTERVAL_S)
 
 
 def _wait_gone(url: str, sha: str) -> None:
-    """Gone is a 404/410, or the home page's title.
+    """Gone is a 404/410, or the home page's title, both answered by url's own host.
 
     Unknown paths answer 404 since the site's 404 page (site PR 11, 2026-12-02); before it Pages
-    answered them 200 with the home page (kn-f1c82e8a), and that fallback is still accepted.
+    answered them 200 with the home page (kn-f1c82e8a), and that fallback is still accepted. The host
+    is the recorded url's, not url_template's: a post recorded on pages.dev is polled on pages.dev.
     """
     parts = urlsplit(url)
     home = urlunsplit((parts.scheme, parts.netloc, "/", "", ""))
@@ -176,7 +187,7 @@ def publish(run_dir: Path, package: dict) -> dict:
         sha = _git(repo, "rev-parse", "HEAD")
     yyyy, mm, dd = date.groups()
     url = config["url_template"].format(yyyy=yyyy, mm=mm, dd=dd, slug=slug)
-    _wait_live(url, sha)
+    _wait_live(url, sha, fields["title"])
     _write_back(run_dir, package, url)
     return {"id": sha, "url": url}
 

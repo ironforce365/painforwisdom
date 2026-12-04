@@ -6,6 +6,7 @@ import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -15,7 +16,7 @@ from pipeline.nodes.wordpress_draft import node_wordpress_draft
 from pipeline.publish import blog, package
 
 pytestmark = pytest.mark.integration
-_REAL_PROBE = blog._probe  # the autouse `probe` fixture replaces it
+_real_page_title = blog._page_title  # the autouse `pages` fixture replaces it
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -53,13 +54,17 @@ def config(tmp_path, monkeypatch, remote):
     return setup
 
 
+_HOME, _URL = "https://blog.test/", "https://blog.test/2026/10/30/heat-the-teacher/"
+_LIVE = (200, "Heat: the Teacher! · Pain for Wisdom")  # the post page as the site renders its <title>
+
+
 @pytest.fixture(autouse=True)
-def probe(monkeypatch) -> list:
-    """HTTP statuses the site answers, in order; the last one repeats."""
-    statuses = [200]
-    monkeypatch.setattr(blog, "_probe", lambda url: statuses.pop(0) if len(statuses) > 1 else statuses[0])
+def pages(monkeypatch) -> dict:
+    """(status, title) the site answers per url; a url's answers pop in order, the last one repeats."""
+    answers = {_HOME: [(200, "Pain for Wisdom")], _URL: [_LIVE]}
+    monkeypatch.setattr(blog, "_page_title", lambda url: answers[url].pop(0) if len(answers[url]) > 1 else answers[url][0])
     monkeypatch.setattr(blog, "LIVE_INTERVAL_S", 0)
-    return statuses
+    return answers
 
 
 @pytest.fixture
@@ -118,22 +123,22 @@ def test_refused_before_anything_is_pushed(tmp_path, config, remote, notion, ove
     assert _git(remote, "rev-list", "--count", "main") == "1" and notion == []
 
 
-def test_publish_waits_until_page_answers_200(tmp_path, config, notion, probe):
+def test_publish_waits_until_the_page_shows_the_post(tmp_path, config, notion, pages):
     config()
-    probe[:] = [0, 404, 200]
+    pages[_URL] = [(0, ""), (404, ""), (200, "Pain for Wisdom"), _LIVE]
     assert publish_core.run_target(_run(tmp_path), "blog")["status"] == "published"
-    assert probe == [200] and len(notion) == 1
+    assert pages[_URL] == [_LIVE] and len(notion) == 1
 
 
-def test_page_never_live_fails_after_push_without_notion(tmp_path, config, remote, notion, probe, monkeypatch):
+def test_page_never_live_fails_after_push_without_notion(tmp_path, config, remote, notion, pages, monkeypatch):
     config()
-    probe[:] = [404]
+    pages[_URL] = [(404, "")]
     monkeypatch.setattr(blog, "LIVE_TIMEOUT_S", 0)
     done = publish_core.run_target(_run(tmp_path), "blog")
     sha = _git(remote, "rev-parse", "main")
     assert done["status"] == "failed" and notion == []
     assert done["error"] == (f"RuntimeError: pushed {sha} but https://blog.test/2026/10/30/heat-the-teacher/"
-                             " not live after 0s (last status 404)")
+                             " not live after 0s (last status 404, title '')")
 
 
 @pytest.mark.parametrize("key", ["", "missing"])
@@ -157,24 +162,17 @@ def test_failed_write_back_does_not_fail_a_pushed_post(tmp_path, config, monkeyp
 
 
 @pytest.fixture
-def pages(monkeypatch) -> dict:
-    """(status, title) the site answers per url; the post page's answers pop in order, the last one repeats."""
-    answers = {"https://blog.test/": [(200, "Pain for Wisdom")],
-               "https://blog.test/2026/10/30/heat-the-teacher/": [(200, "Pain for Wisdom")]}
-    monkeypatch.setattr(blog, "_page_title", lambda url: answers[url].pop(0) if len(answers[url]) > 1 else answers[url][0])
-    return answers
-
-
-@pytest.fixture
 def cleared(monkeypatch) -> list:
     calls: list = []
     monkeypatch.setattr("pipeline.notion_client.clear_blog_page_url", lambda *a, **kw: calls.append((a, kw)))
     return calls
 
 
-def _published(tmp_path: Path) -> Path:
+def _published(tmp_path: Path, pages: dict) -> Path:
+    """A published post; from then on its page answers the home page (Pages' old fallback for a gone path)."""
     rd = _run(tmp_path)
     assert publish_core.run_target(rd, "blog")["status"] == "published"
+    pages[_URL] = [(200, "Pain for Wisdom")]
     return rd
 
 
@@ -184,7 +182,7 @@ def _files(remote: Path) -> str:
 
 def test_unpublish_removes_post_and_image_clears_notion_and_can_publish_again(tmp_path, config, remote, notion, cleared, pages):
     config()
-    rd = _published(tmp_path)
+    rd = _published(tmp_path, pages)
     url = "https://blog.test/2026/10/30/heat-the-teacher/"
     pages[url] = [(200, "Heat: the Teacher! · Pain for Wisdom"), (200, "Pain for Wisdom")]  # Pages still building, then gone
     done = publish_core.unpublish_target(rd, "blog")
@@ -194,13 +192,29 @@ def test_unpublish_removes_post_and_image_clears_notion_and_can_publish_again(tm
     assert _git(remote, "log", "-1", "--format=%s", "main") == "unpublish: Heat: the Teacher!"
     assert cleared == [(("page-1",), {"url_property": "Blog URL"})]
     assert not package.lock_path(rd, "blog").exists()
+    pages[url] = [_LIVE]
     assert publish_core.run_target(rd, "blog")["status"] == "published"  # unpublished is republishable
     assert "src/content/posts/heat-the-teacher.md" in _files(remote)
 
 
+def test_unpublish_of_a_post_recorded_on_the_old_host_polls_that_host(tmp_path, config, notion, cleared, pages):
+    """url_template moved to the custom domain; a post published before keeps its pages.dev url."""
+    config()
+    rd = _published(tmp_path, pages)
+    old = "https://painforwisdom-site.pages.dev/2026/10/30/heat-the-teacher/"
+    pkg = package.read(rd, "blog")
+    package.write(rd, {**pkg, "result": {**pkg["result"], "url": old}})
+    del pages[_URL], pages[_HOME]  # a fetch of the template's host would raise KeyError and fail the unpublish
+    pages[old] = [_LIVE, (200, "Pain for Wisdom")]
+    pages["https://painforwisdom-site.pages.dev/"] = [(200, "Pain for Wisdom")]
+    done = publish_core.unpublish_target(rd, "blog")
+    assert done["status"] == "unpublished", done["error"]
+    assert done["unpublished"]["url"] == old and len(cleared) == 1
+
+
 def test_unpublish_retry_after_a_pushed_removal_adds_no_commit(tmp_path, config, remote, notion, cleared, pages):
     config()
-    rd = _published(tmp_path)
+    rd = _published(tmp_path, pages)
     package.write(rd, {**package.read(rd, "blog"), "status": "unpublishing"})  # as the console leaves it
     blog.unpublish(rd, package.read(rd, "blog"))
     count = _git(remote, "rev-list", "--count", "main")
@@ -210,14 +224,14 @@ def test_unpublish_retry_after_a_pushed_removal_adds_no_commit(tmp_path, config,
 
 def test_unpublish_404_counts_as_gone(tmp_path, config, notion, cleared, pages):
     config()
-    rd = _published(tmp_path)
+    rd = _published(tmp_path, pages)
     pages["https://blog.test/2026/10/30/heat-the-teacher/"] = [(404, "")]
     assert publish_core.unpublish_target(rd, "blog")["status"] == "unpublished"
 
 
 def test_unpublish_still_live_keeps_it_published_with_the_error(tmp_path, config, remote, notion, cleared, pages, monkeypatch):
     config()
-    rd = _published(tmp_path)
+    rd = _published(tmp_path, pages)
     pages["https://blog.test/2026/10/30/heat-the-teacher/"] = [(200, "Heat: the Teacher! · Pain for Wisdom")]
     monkeypatch.setattr(blog, "LIVE_TIMEOUT_S", 0)
     done = publish_core.unpublish_target(rd, "blog")
@@ -229,7 +243,7 @@ def test_unpublish_still_live_keeps_it_published_with_the_error(tmp_path, config
 
 def test_unpublish_failed_notion_clear_does_not_fail_it(tmp_path, config, notion, pages, monkeypatch):
     config()
-    rd = _published(tmp_path)
+    rd = _published(tmp_path, pages)
 
     def boom(*a, **kw):
         raise RuntimeError("notion down")
@@ -254,35 +268,7 @@ def test_unpublish_has_no_other_target(tmp_path):
         publish_core.unpublish_target(tmp_path, "wordpress")
 
 
-def test_page_title_reads_and_unescapes_the_title(monkeypatch):
-    class Resp:
-        status = 200
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-        def read(self, n):
-            return b"<html><head><TITLE>i wasn&#39;t racing \xc2\xb7 Pain for Wisdom</TITLE></head></html>"
-
-    seen: list = []
-    monkeypatch.setattr(blog.urllib.request, "urlopen", lambda req, timeout: seen.append(req) or Resp())
-    assert blog._page_title("https://x.test/") == (200, "i wasn't racing · Pain for Wisdom")
-    assert seen[0].get_header("User-agent") == "painforwisdom-pipeline"  # Cloudflare 403s urllib's default
-
-
-@pytest.mark.parametrize("final_url, expected", [
-    ("https://blog.painforwisdom.com/2026/04/16/a-post/", 200),  # served by the host itself
-    ("https://blog.painforwisdom.com/2026/04/16/a-post", 200),  # a same-host slash redirect is fine
-    ("http://blog.painforwisdom.com/2026/04/16/a-post/", 200),  # scheme is ignored
-    ("https://Blog.PainForWisdom.com/2026/04/16/a-post/", 200),  # host case is ignored
-    ("https://blog.painforwisdom.com:443/2026/04/16/a-post/", 200),  # an explicit port is ignored
-    ("https://www.blog.painforwisdom.com/2026/04/16/a-post/", 0),  # a subdomain is another host
-    ("https://painforwisdom.wordpress.com/2026/04/16/a-post/", 0),  # the pre-cutover 302 to WordPress.com
-])
-def test_probe_counts_only_answers_from_the_blog_host(monkeypatch, final_url, expected):
+def _fake_urlopen(monkeypatch, final_url: str, page: bytes) -> list:
     class Resp:
         status = 200
 
@@ -295,53 +281,144 @@ def test_probe_counts_only_answers_from_the_blog_host(monkeypatch, final_url, ex
         def geturl(self):
             return final_url
 
+        def read(self, n):
+            return page
+
     seen: list = []
     monkeypatch.setattr(blog.urllib.request, "urlopen", lambda req, timeout: seen.append(req) or Resp())
-    assert _REAL_PROBE("https://blog.painforwisdom.com/2026/04/16/a-post/") == expected
-    assert seen[0].get_header("User-agent") == "painforwisdom-pipeline"
+    return seen
+
+
+def test_page_title_reads_and_unescapes_the_title(monkeypatch):
+    page = b"<html><head><TITLE>\n  i wasn&#39;t racing \xc2\xb7 Pain for Wisdom\n</TITLE></head></html>"
+    seen = _fake_urlopen(monkeypatch, "https://x.test/", page)
+    assert _real_page_title("https://x.test/") == (200, "i wasn't racing · Pain for Wisdom")
+    assert seen[0].get_header("User-agent") == "painforwisdom-pipeline"  # Cloudflare 403s urllib's default
+
+
+@pytest.mark.parametrize("final_url, expected", [
+    ("https://blog.painforwisdom.com/2026/04/16/a-post/", 200),  # served by the host itself
+    ("https://blog.painforwisdom.com/2026/04/16/a-post", 200),  # a same-host slash redirect is fine
+    ("http://blog.painforwisdom.com/2026/04/16/a-post/", 200),  # scheme is ignored
+    ("https://Blog.PainForWisdom.com/2026/04/16/a-post/", 200),  # host case is ignored
+    ("https://blog.painforwisdom.com:443/2026/04/16/a-post/", 200),  # an explicit port is ignored
+    ("https://www.blog.painforwisdom.com/2026/04/16/a-post/", 0),  # a subdomain is another host
+    ("https://painforwisdom.wordpress.com/2026/04/16/a-post/", 0),  # the pre-cutover 302 to WordPress.com
+])
+def test_page_title_counts_only_answers_from_the_url_own_host(monkeypatch, final_url, expected):
+    _fake_urlopen(monkeypatch, final_url, b"<title>A post \xc2\xb7 Pain for Wisdom</title>")
+    status, title = _real_page_title("https://blog.painforwisdom.com/2026/04/16/a-post/")
+    assert (status, title) == ((200, "A post · Pain for Wisdom") if expected else (0, ""))
+
+
+@pytest.mark.parametrize("path, status", [
+    ("/post/", 200),
+    ("/slash", 200),  # same-host relative redirect
+    ("/upper", 200),  # same host, upper-case letters, explicit port
+    ("/elsewhere", 0),  # another host that answers 200
+    ("/elsewhere-404", 0),  # another host that answers 404 is not our 404
+    ("/missing/", 404),
+    ("/loop", 302),  # redirect loop: urllib gives up with a 3xx, polling goes on
+    ("/no-location", 302),  # 3xx without Location
+])
+def test_page_title_follows_real_redirects_and_never_raises(blog_site, path, status):
+    port = blog_site.url.rsplit(":", 1)[1]
+    blog_site.routes.update({
+        "/post/": (200, "A post", None), "/slash": (302, None, "/post/"),
+        "/upper": (302, None, f"http://LocalHost:{port}/post/"), "/elsewhere": (302, None, blog_site.other + "/post/"),
+        "/elsewhere-404": (302, None, blog_site.other + "/missing/"), "/loop": (302, None, "/loop"),
+        "/no-location": (302, None, None)})
+    assert _real_page_title(blog_site.url + path)[0] == status
 
 
 @pytest.fixture
-def site():
-    """A real local HTTP server; `localhost` plays the blog host, `127.0.0.1` another host."""
+def real_http(monkeypatch):
+    """Undo the autouse fakes: the blog module fetches pages for real (from a local server only)."""
+    monkeypatch.setattr(blog, "_page_title", _real_page_title)
+    monkeypatch.setattr(blog, "LIVE_TIMEOUT_S", 0)  # one fetch, then the verdict
+
+
+@pytest.fixture
+def blog_site():
+    """A real local site. `routes[path]` is (status, raw <title> as the site renders it or None, Location or None).
+
+    `url` (localhost) plays the blog host; `other` (127.0.0.1, same server) plays another host.
+    """
+    routes: dict = {}
+
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):  # noqa: N802 - http.server API
-            port = self.server.server_address[1]
-            redirects = {"/slash": "/post/", "/elsewhere": f"http://127.0.0.1:{port}/post/",
-                         "/upper": f"http://LocalHost:{port}/post/", "/loop": "/loop"}
-            if self.path == "/post/":
-                self.send_response(200)
-            elif self.path in redirects:
-                self.send_response(302)
-                self.send_header("Location", redirects[self.path])
-            elif self.path == "/no-location":
-                self.send_response(302)
-            else:
-                self.send_response(404)
-            self.send_header("Content-Length", "0")
+            status, title, location = routes.get(self.path, (404, "Not found · Pain for Wisdom", None))
+            body = f"<html><head><title>{title}</title></head></html>".encode() if title is not None else b""
+            self.send_response(status)
+            if location:
+                self.send_header("Location", location)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
             self.end_headers()
+            self.wfile.write(body)
 
         def log_message(self, *a):
             pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    yield f"http://localhost:{server.server_address[1]}"
+    port = server.server_address[1]
+    yield SimpleNamespace(url=f"http://localhost:{port}", other=f"http://127.0.0.1:{port}", routes=routes)
     server.shutdown()
     server.server_close()
 
 
-@pytest.mark.parametrize("path, live", [
-    ("/post/", True),
-    ("/slash", True),  # same-host relative redirect
-    ("/upper", True),  # same host, upper-case letters, explicit port
-    ("/elsewhere", False),  # another host that answers 200
-    ("/loop", False),  # redirect loop: urllib gives up with a 3xx, polling goes on
-    ("/no-location", False),  # 3xx without Location
+_POST = "/2026/10/30/heat-the-teacher/"
+
+
+@pytest.mark.parametrize("fields, path, rendered, live", [
+    ({}, _POST, "Heat: the Teacher! · Pain for Wisdom", True),
+    ({}, _POST, "Pain for Wisdom", False),  # a 200 from the blog host that is not this post
+    ({}, _POST, "Another post · Pain for Wisdom", False),
+    ({"title": "Heat"}, _POST, "Heat: the Teacher! · Pain for Wisdom", False),  # an edited title, old build still up
+    ({"title": "Don't Run & Hide", "slug": "dont-run-hide"}, "/2026/10/30/dont-run-hide/",
+     "Don&#39;t Run &amp; Hide · Pain for Wisdom", True),  # entities as Astro writes them
+    ({"title": "The Gap Between Can’t & Won’t", "slug": "the-gap"}, "/2026/10/30/the-gap/",
+     "The Gap Between Can’t &amp; Won’t · Pain for Wisdom", True),
+    ({"title": "Heat  the\tTeacher"}, _POST, "Heat the Teacher · Pain for Wisdom", True),  # whitespace collapses
 ])
-def test_probe_follows_real_redirects_and_never_raises(site, path, live):
-    status = _REAL_PROBE(site + path)
-    assert (status == 200) is live
+def test_publish_is_live_only_when_the_blog_host_serves_the_post_title(
+        tmp_path, config, notion, real_http, blog_site, fields, path, rendered, live):
+    config(url_template=blog_site.url + "/{yyyy}/{mm}/{dd}/{slug}/")
+    blog_site.routes[path] = (200, rendered, None)
+    done = publish_core.run_target(_run(tmp_path, **fields), "blog")
+    assert (done["status"] == "published") is live, done["error"]
+    assert len(notion) == int(live)
+    if not live:
+        assert "not live after 0s" in done["error"]
+
+
+def test_publish_is_not_live_when_the_url_redirects_to_another_host_with_the_title(
+        tmp_path, config, notion, real_http, blog_site):
+    config(url_template=blog_site.url + "/{yyyy}/{mm}/{dd}/{slug}/")
+    blog_site.routes[_POST] = (302, None, blog_site.other + "/copy/")  # the pre-cutover 302 to WordPress.com
+    blog_site.routes["/copy/"] = (200, "Heat: the Teacher! · Pain for Wisdom", None)
+    done = publish_core.run_target(_run(tmp_path), "blog")
+    assert done["status"] == "failed" and "not live after 0s" in done["error"] and notion == []
+
+
+@pytest.mark.parametrize("post, gone", [
+    ((404, None, None), True),
+    ((200, "Pain for Wisdom", None), True),  # the old Pages fallback: the home page on the post's path
+    ((200, "Heat: the Teacher! · Pain for Wisdom", None), False),
+    ((302, None, "{other}/"), False),  # another site's home page with the same title is not our home page
+    ((302, None, "{other}/missing/"), False),  # another site's 404 says nothing about ours
+])
+def test_wait_gone_only_believes_the_url_own_host(real_http, blog_site, post, gone):
+    status, title, location = post
+    blog_site.routes["/"] = (200, "Pain for Wisdom", None)
+    blog_site.routes[_POST] = (status, title, location and location.format(other=blog_site.other))
+    if gone:
+        blog._wait_gone(blog_site.url + _POST, "abc123")
+    else:
+        with pytest.raises(RuntimeError, match="still serves the post after 0s"):
+            blog._wait_gone(blog_site.url + _POST, "abc123")
 
 
 def _state(tmp_path: Path) -> dict:
@@ -366,8 +443,9 @@ def test_node_writes_blog_package_by_mode(tmp_path, config, mode):
     assert package.validate_fields(pkg, pkg["fields"]) == []
 
 
-def test_node_auto_mode_pushes_once(tmp_path, config, remote, notion):
+def test_node_auto_mode_pushes_once(tmp_path, config, remote, notion, pages):
     config(mode="auto")
+    pages["https://blog.test/2026/10/30/my-title/"] = [(200, "My title · Pain for Wisdom")]
     state = _state(tmp_path)
     node_wordpress_draft(state)
     node_wordpress_draft(state)  # second inbound edge
