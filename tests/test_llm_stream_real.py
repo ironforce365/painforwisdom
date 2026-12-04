@@ -75,6 +75,19 @@ def test_error_event_raises_the_original_transient_error(tmp_path):
     assert err["event"] == "error" and err["stream_chars"] == len("half ") and err["stream_chunks"] >= 1
 
 
+def test_mid_stream_rate_limit_event_becomes_internal_server_error(monkeypatch):
+    # What litellm 1.83 really does: every mid-stream SSE `error` event, rate_limit_error
+    # included, arrives as InternalServerError (500). call_llm's inner backoff does not see
+    # a rate limit; the node RetryPolicy retries it as transient.
+    calls = []
+    real = litellm.completion
+    monkeypatch.setattr(llm.litellm, "completion", lambda **kw: calls.append(1) or real(**kw))
+    with pytest.raises(litellm.InternalServerError) as info:
+        llm.call_llm(MODEL, "sys", "RATELIMIT", max_tokens=100)  # default max_retries
+    assert info.value.status_code == 500 and len(calls) == 1
+    assert pgraph._is_transient(info.value)
+
+
 def test_max_tokens_stop_is_length():
     result = _call("MAXTOK")
     assert result["stop_reason"] == "length" and result["text"] == "cut at the limit"

@@ -94,6 +94,9 @@ class _Handler(BaseHTTPRequestHandler):
         elif "ERROR" in user:  # Anthropic reports a failure after the 200 as an `error` event
             w.write(_start() + _block_start(0, {"type": "text", "text": ""}) + _text_delta(0, "half ")
                     + _ev("error", {"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}))
+        elif "RATELIMIT" in user:
+            w.write(_start() + _block_start(0, {"type": "text", "text": ""}) + _text_delta(0, "half ")
+                    + _ev("error", {"type": "error", "error": {"type": "rate_limit_error", "message": "Slow down"}}))
         elif "MAXTOK" in user:
             w.write(_start() + _text_block(0, "cut at the limit") + _end("max_tokens", {"output_tokens": 100}))
         elif "STALL" in user:  # starts, then only pings: every read succeeds, the reply never comes

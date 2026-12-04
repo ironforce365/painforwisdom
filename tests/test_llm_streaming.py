@@ -116,10 +116,12 @@ def test_disconnect_midway_raises(monkeypatch):
     assert len(calls) == 1  # not a transient class call_llm retries itself
 
 
-def test_rate_limit_midway_is_retried_like_before(monkeypatch):
+def test_wrapped_rate_limit_is_unwrapped_and_retried(monkeypatch):
+    # Contract of _unwrap only: IF litellm hands a RateLimitError inside MidStreamFallbackError,
+    # call_llm backs off and retries. litellm 1.83 does not do that for an SSE error event (it
+    # sends InternalServerError: test_llm_stream_real.py::test_mid_stream_rate_limit_event_...).
     def limited() -> Iterator[ModelResponseStream]:
         yield chunk("x")
-        # litellm wraps an error after the first chunk; call_llm unwraps it to the original class.
         raise MidStreamFallbackError(
             message="mid-stream", model="m", llm_provider="anthropic",
             original_exception=litellm.RateLimitError(message="rate_limit_error", llm_provider="anthropic", model="m"))

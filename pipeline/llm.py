@@ -197,9 +197,10 @@ def _provider_finished(stream: Any) -> bool:
 
 
 def _unwrap(exc: BaseException) -> BaseException:
-    # litellm wraps errors raised after the first chunk (an SSE `error` event, a cut
-    # connection) in MidStreamFallbackError; the original keeps the class the retry
-    # logic here and in graph._is_transient classifies (RateLimitError, InternalServerError...).
+    # litellm wraps errors raised after the first chunk in MidStreamFallbackError, a class
+    # graph._is_transient does not know; the original is what it classifies. In litellm 1.83
+    # every mid-stream SSE `error` event (rate_limit_error and invalid_request too) arrives
+    # as InternalServerError (500), so the node RetryPolicy retries it, not the inner backoff.
     original = getattr(exc, "original_exception", None)
     if type(exc).__name__ == "MidStreamFallbackError" and isinstance(original, Exception):
         return original
