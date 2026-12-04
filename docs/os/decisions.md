@@ -20,11 +20,17 @@ Add new entries at the top, same shape.
     the chunks alone cannot tell. Otherwise `IncompleteStreamError` (a `ConnectionError`, so the node
     RetryPolicy retries it); partial text is never returned. If a litellm upgrade drops that attribute,
     every call fails closed and the test shows it.
-  - Errors after the first chunk (Anthropic `error` events) come back as litellm's original class
-    (unwrapped from `MidStreamFallbackError`), so retry classification is unchanged.
-  - Wall-clock deadline per call, default 600 s (`PIPELINE_LLM_DEADLINE_S`; longest call seen ~101 s),
-    because pings keep every read alive; per-read timeout 120 s. Past it: `LLMDeadlineError` (a
-    `TimeoutError`, retried by the node RetryPolicy) and the HTTP client is closed.
+  - Errors after the first chunk are unwrapped from litellm's `MidStreamFallbackError` (a class
+    `graph._is_transient` does not know). litellm 1.83 turns every mid-stream SSE `error` event into
+    `InternalServerError` (500), whatever its type: a mid-stream `rate_limit_error` gets the node
+    RetryPolicy's retries, not `call_llm`'s backoff, and a mid-stream `invalid_request_error` is
+    retried as transient too. `IncompleteStreamError`/`LLMDeadlineError` never count as rate limits.
+  - Wall-clock deadline per call, default 600 s (`PIPELINE_LLM_DEADLINE_S`, must be a positive finite
+    number, else the default with a stderr warning; longest call seen ~101 s), because pings keep every
+    read alive; per-read timeout 120 s. Past it: `LLMDeadlineError` (a `TimeoutError`, retried by the
+    node RetryPolicy) and the HTTP client is closed (always, `try/finally`). Closing ends the reading
+    thread only while bytes keep arriving; on a silent connection that daemon thread lives until the
+    120 s read timeout.
   - A failed stream's `usage.jsonl` error event carries `stream_chunks` and `stream_chars` (how far it
     got); its tokens are not counted (litellm reports usage only at the end).
   - A cost that cannot be computed (API-key billing) is logged to stderr, not swallowed.

@@ -33,6 +33,11 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
 - **Tokens spent by an LLM stream that failed midway.** `usage.jsonl` records how far it got
   (`stream_chunks`, `stream_chars`) but not its tokens, so console totals undercount retried attempts.
   The early-EOF, error-event and deadline paths are tested only against a local fake server.
+- **Known gap: web_search `pause_turn` returns partial text as success.** litellm maps Anthropic's
+  `pause_turn` stop to "stop", so a research reply paused mid-search is taken as complete (same before
+  and after the streaming change, PR #165). Not fixed.
+- **Research call durations against the 600 s LLM deadline.** Not measured beyond the run logs (36-49 s
+  seen); a long web_search session near the deadline would be cut and retried.
 - **The ship's Telegram notify from a worktree.** Known to fail for lack of `.env` (kn-6d80c7ef); no
   later ship records it working.
 
