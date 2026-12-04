@@ -36,9 +36,15 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
 - **Every migrated WordPress post renders and links resolve on the live site.**
   `npm run check-links` verifies a local build (kn-7a43af4e). Since site PR 11 (2026-12-02) unknown
   paths answer 404, so a status probe of each url can now tell; no such sweep is recorded.
+- **`blog.painforwisdom.com` serves the new site.** Not attached as of 2026-12-04: a GET 302s to
+  painforwisdom.wordpress.com. `brief.md` states it as attached because PR #163 merges only after it is; the
+  check is the cutover pre-ship step in `OPERATIONS.md` §9. Record that check and delete this line.
 - **A publish from the console to the new host, verified by page text.** The blog `url_template` names
-  `blog.painforwisdom.com` since the cutover PR; no publish to it is recorded. Unpublish has no
-  cross-host rule, so while the new hostname redirects elsewhere an unpublish can report early or time out.
+  `blog.painforwisdom.com` since PR #163; no publish to it is recorded. Publish counts a post live only on a
+  200 from the url's own host showing the post's `<title>`; unpublish only believes the url's own host.
+- **Old `painforwisdom-site.pages.dev` post URLs keep working after the switch.** Notion `Blog URL` and run
+  packages keep them; no check after the custom domain was attached is recorded (Cloudflare can be set to
+  redirect pages.dev to the custom domain). Check: `curl -s <old url> | grep -o '<title>[^<]*</title>'`.
 
 ## Coach
 

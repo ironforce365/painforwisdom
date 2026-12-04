@@ -17,6 +17,11 @@ Add new entries at the top, same shape.
   `blog.mode` off). Old `painforwisdom-site.pages.dev` URLs keep working (same build) and stay in Notion
   `Blog URL` as written; pages.dev stays the preview/technical host. The live probe counts a redirect to
   another host as not live. Follows the standing call above. Source: queue item 101, this PR.
+- **<merge date> Blog publish counts a post live only when the url's own host answers 200 with the post's
+  `<title>`** (`<post title> · Pain for Wisdom`, entities unescaped, whitespace collapsed); unpublish only
+  believes answers from the recorded url's own host. Why: a live site is verified by page text, never status
+  alone; a 200 can be WordPress on the domain or the previous build after an edited title. Gap: an edit that
+  keeps the title still passes on the old build. Source: PR #163 review.
 - **2026-12-02 The coach ship of v0.1.18 also put PR #161 (console engine choice) live with no
   `pipeline-v*` tag.** Why: both release lines move one live checkout, and a coach deploy restarts the
   console. The pipeline line's last tag is still `pipeline-v0.1.15`. Source: release v0.1.18, `git tag`,
