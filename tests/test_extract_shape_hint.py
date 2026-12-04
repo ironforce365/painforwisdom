@@ -89,3 +89,15 @@ def test_budget_fits_a_full_report_and_a_cut_is_logged(tmp_path, capsys):
     assert "WARNING: report cut at max_tokens" in capsys.readouterr().out
     metric = json.loads((tmp_path / "runs.jsonl").read_text().splitlines()[-1])
     assert metric["stop_reason"] == "length"
+
+
+def test_a_complete_report_logs_no_cut_warning(tmp_path, capsys):
+    import json
+
+    llm = {"text": REPORT, "model": "m", "input_tokens": 1, "output_tokens": 900, "cache_read_tokens": 0,
+           "cache_creation_tokens": 0, "cost_usd": 0.0, "billing_mode": "api-credits", "stop_reason": "stop"}
+    state = {"transcript_text": "t", "transcript_path": "x.txt", "video_date": "2026-11-10", "run_dir": str(tmp_path)}
+    with patch("pipeline.nodes.extract.call_llm", return_value=llm):
+        node_extract(state)
+    assert "WARNING" not in capsys.readouterr().out
+    assert json.loads((tmp_path / "runs.jsonl").read_text().splitlines()[-1])["stop_reason"] == "stop"
