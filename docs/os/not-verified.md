@@ -48,6 +48,18 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
 - **Every migrated WordPress post renders and links resolve on the live site.**
   `npm run check-links` verifies a local build (kn-7a43af4e). Since site PR 11 (2026-12-02) unknown
   paths answer 404, so a status probe of each url can now tell; no such sweep is recorded.
+- **`blog.painforwisdom.com` serves the new site.** Not attached as of 2026-12-04: a GET 302s to
+  painforwisdom.wordpress.com. `brief.md` states it as attached because PR #163 merges only after it is; the
+  check is the cutover pre-ship step in `OPERATIONS.md` §9. Record that check and delete this line.
+- **A publish from the console to the new host, verified by page text.** The blog `url_template` names
+  `blog.painforwisdom.com` since PR #163; no publish to it is recorded. Publish counts a post live only on a
+  200 showing the post's whole `<title>`, from the url's own host or the `url_template` host; unpublish
+  believes only those two hosts.
+- **Old `painforwisdom-site.pages.dev` post URLs keep working after the switch.** Notion `Blog URL` and run
+  packages keep them; unverified until the cutover, no check after it is recorded. The plan is to redirect
+  pages.dev to the custom domain, same path; unpublish of such a post then follows the redirect and reads
+  the custom domain (the `url_template` host), tested only against a local server. Check:
+  `curl -sL <old url> | grep -o '<title>[^<]*</title>'`.
 
 ## Coach
 
