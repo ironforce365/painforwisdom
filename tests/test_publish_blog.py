@@ -115,6 +115,52 @@ def test_refused_before_anything_is_pushed(tmp_path, config, remote, notion, ove
     assert _git(remote, "rev-list", "--count", "main") == "1" and notion == []
 
 
+@pytest.fixture
+def no_http(monkeypatch) -> list:
+    """Every url the blog adapter tries to reach; none answers."""
+    seen: list = []
+    monkeypatch.setattr(blog, "_probe", lambda url: seen.append(url) or 200)
+    monkeypatch.setattr(blog, "_page_title", lambda url: seen.append(url) or (404, ""))
+    monkeypatch.setattr(blog.urllib.request, "urlopen", lambda req, **kw: seen.append(req.full_url))
+    return seen
+
+
+def test_profile_with_blog_off_never_pushes_or_probes(tmp_path, config, remote, notion, no_http, monkeypatch):
+    """The sandbox profile overrides only blog.mode and inherits prod's repo_url and url_template."""
+    config()
+    rd = _run(tmp_path)
+    monkeypatch.setenv("PIPELINE_PROFILE", "sandbox")
+    done = publish_core.run_target(rd, "blog")
+    assert done["status"] == "failed"
+    assert done["error"] == "ValueError: blog publishing is off for profile sandbox: nothing is pushed"
+    assert _git(remote, "rev-list", "--count", "main") == "1" and notion == [] and no_http == []
+    assert not package.lock_path(rd, "blog").exists()
+
+
+def test_profile_with_blog_off_never_unpublishes(tmp_path, config, remote, notion, cleared, no_http, monkeypatch):
+    config()
+    rd = _published(tmp_path)
+    count = _git(remote, "rev-list", "--count", "main")
+    no_http.clear()
+    monkeypatch.setenv("PIPELINE_PROFILE", "sandbox")
+    done = publish_core.unpublish_target(rd, "blog")
+    assert done["status"] == "published" and done["result"]["url"]
+    assert done["error"] == "unpublish failed: ValueError: blog publishing is off for profile sandbox: nothing is pushed"
+    assert _git(remote, "rev-list", "--count", "main") == count and cleared == [] and no_http == []
+
+
+def test_cli_with_blog_off_prints_the_refusal_and_exits_1(tmp_path, config, remote, notion, no_http, monkeypatch, capsys):
+    from pipeline.publish import __main__ as cli
+
+    config()
+    rd = _run(tmp_path)
+    monkeypatch.setattr(cli, "load_dotenv", lambda *a, **kw: None)  # never read a real env file
+    assert cli.main(["--profile", "sandbox", "--run-dir", str(rd), "--target", "blog"]) == 1
+    assert capsys.readouterr().out == ("[publish] blog: failed ValueError: blog publishing is off for profile sandbox:"
+                                       " nothing is pushed\n")
+    assert _git(remote, "rev-list", "--count", "main") == "1" and no_http == []
+
+
 def test_publish_waits_until_page_answers_200(tmp_path, config, notion, probe):
     config()
     probe[:] = [0, 404, 200]

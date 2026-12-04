@@ -6,6 +6,7 @@ Add new entries at the top, same shape.
 
 ## 2026-12
 
+- **2026-12-03 Blog publish and unpublish refuse when the profile's `blog.mode` is `off` (`pipeline/publish/blog.py:_site_config`).** Why: the sandbox profile overrides only `blog.mode` and inherits prod's `repo_url` and `url_template`; `off` was honoured only where a package is built, so `python -m pipeline.publish --profile sandbox --target blog` on an existing package pushed to the prod site repo and probed the prod host. Smoke and manual runs on sandbox must never reach prod.
 - **2026-12-03 Every v1 pipeline LLM call streams (`pipeline/llm.py:call_llm`).** Why: since about
   16:45 local on 2026-12-03, Anthropic closes a non-streaming Messages request that has sent no response
   bytes after ~60 s ("Server disconnected without sending a response"); earlier the same calls ran up to
