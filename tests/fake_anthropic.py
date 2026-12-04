@@ -1,0 +1,130 @@
+"""A local fake of Anthropic's /v1/messages (SSE when stream=true), for driving the real
+litellm in tests. The scenario is a word in the user message. Started by tests only."""
+from __future__ import annotations
+
+import json
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any, Dict, Tuple
+
+START_USAGE = {"input_tokens": 50, "output_tokens": 1, "cache_read_input_tokens": 30, "cache_creation_input_tokens": 4}
+WEB_USAGE = {"input_tokens": 9000, "output_tokens": 70, "cache_read_input_tokens": 30, "cache_creation_input_tokens": 4,
+             "server_tool_use": {"web_search_requests": 1}}
+WEB_CONTENT = [
+    {"type": "text", "text": "Let me search."},
+    {"type": "server_tool_use", "id": "srvtoolu_1", "name": "web_search", "input": {"query": "x"}},
+    {"type": "web_search_tool_result", "tool_use_id": "srvtoolu_1",
+     "content": [{"type": "web_search_result", "url": "https://example.com", "title": "t", "encrypted_content": "e",
+                  "page_age": None}]},
+    {"type": "text", "text": "Found https://example.com."},
+]
+
+
+def _ev(kind: str, data: Dict[str, Any]) -> bytes:
+    return f"event: {kind}\ndata: {json.dumps(data)}\n\n".encode()
+
+
+def _start() -> bytes:
+    return _ev("message_start", {"type": "message_start", "message": {
+        "id": "msg_1", "type": "message", "role": "assistant", "model": "claude-sonnet-4-5", "content": [],
+        "stop_reason": None, "stop_sequence": None, "usage": START_USAGE}})
+
+
+def _block_start(i: int, block: Dict[str, Any]) -> bytes:
+    return _ev("content_block_start", {"type": "content_block_start", "index": i, "content_block": block})
+
+
+def _text_delta(i: int, s: str) -> bytes:
+    return _ev("content_block_delta", {"type": "content_block_delta", "index": i, "delta": {"type": "text_delta", "text": s}})
+
+
+def _block_stop(i: int) -> bytes:
+    return _ev("content_block_stop", {"type": "content_block_stop", "index": i})
+
+
+def _text_block(i: int, s: str) -> bytes:
+    return _block_start(i, {"type": "text", "text": ""}) + _text_delta(i, s) + _block_stop(i)
+
+
+def _end(stop: str, usage: Dict[str, Any]) -> bytes:
+    return (_ev("message_delta", {"type": "message_delta", "delta": {"stop_reason": stop, "stop_sequence": None},
+                                  "usage": usage})
+            + _ev("message_stop", {"type": "message_stop"}))
+
+
+def _web_stream() -> bytes:
+    out = _start() + _text_block(0, "Let me search.")
+    out += _block_start(1, {"type": "server_tool_use", "id": "srvtoolu_1", "name": "web_search", "input": {}})
+    out += _ev("content_block_delta", {"type": "content_block_delta", "index": 1,
+                                       "delta": {"type": "input_json_delta", "partial_json": "{\"query\": \"x\"}"}})
+    out += _block_stop(1)
+    out += _block_start(2, WEB_CONTENT[2]) + _block_stop(2)
+    out += _text_block(3, "Found https://example.com.")
+    return out + _end("end_turn", WEB_USAGE)
+
+
+class _Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *_: Any) -> None:
+        pass
+
+    def do_POST(self) -> None:  # noqa: N802
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        user = body["messages"][-1]["content"]
+        user = user if isinstance(user, str) else json.dumps(user)
+        if not body.get("stream"):
+            return self._nonstream(user)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        try:
+            self._stream(user)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def _stream(self, user: str) -> None:
+        w = self.wfile
+        if "TRUNC" in user:  # a clean EOF after half the text: no message_delta, no message_stop
+            w.write(_start() + _block_start(0, {"type": "text", "text": ""}) + _text_delta(0, "Partial report, Themes:"))
+        elif "WEB" in user:
+            w.write(_web_stream())
+        elif "ERROR" in user:  # Anthropic reports a failure after the 200 as an `error` event
+            w.write(_start() + _block_start(0, {"type": "text", "text": ""}) + _text_delta(0, "half ")
+                    + _ev("error", {"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}))
+        elif "MAXTOK" in user:
+            w.write(_start() + _text_block(0, "cut at the limit") + _end("max_tokens", {"output_tokens": 100}))
+        elif "STALL" in user:  # starts, then only pings: every read succeeds, the reply never comes
+            w.write(_start() + _block_start(0, {"type": "text", "text": ""}) + _text_delta(0, "thinking"))
+            w.flush()
+            for _ in range(600):
+                time.sleep(0.05)
+                w.write(_ev("ping", {"type": "ping"}))
+                w.flush()
+        else:
+            w.write(_start() + _text_block(0, "Hello world.") + _end("end_turn", {"output_tokens": 7}))
+        w.flush()
+
+    def _nonstream(self, user: str) -> None:
+        if "WEB" in user:
+            content, usage = WEB_CONTENT, WEB_USAGE
+        else:
+            content = [{"type": "text", "text": "Hello world."}]
+            usage = {**START_USAGE, "output_tokens": 7}
+        data = json.dumps({"id": "msg_1", "type": "message", "role": "assistant", "model": "claude-sonnet-4-5",
+                           "content": content, "stop_reason": "end_turn", "stop_sequence": None,
+                           "usage": usage}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+def start() -> Tuple[ThreadingHTTPServer, str]:
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, f"http://127.0.0.1:{server.server_address[1]}"

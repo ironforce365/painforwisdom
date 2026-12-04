@@ -7,6 +7,7 @@ from typing import Any, Dict, Iterator, List, Optional
 import httpx
 import litellm
 import pytest
+from litellm.exceptions import MidStreamFallbackError
 from litellm.types.utils import Delta, ModelResponseStream, StreamingChoices, Usage
 
 from pipeline import llm
@@ -33,6 +34,21 @@ def _auth(monkeypatch):
     monkeypatch.setattr(llm.time, "sleep", lambda _: None)
 
 
+class FakeStream:
+    """Stands in for litellm's CustomStreamWrapper: iterable chunks, plus the provider's own
+    stop reason (received_finish_reason), set only when a chunk carried one. The real wrapper,
+    which invents a "stop" on an early EOF, is covered in test_llm_stream_real.py."""
+
+    def __init__(self, chunks: List[ModelResponseStream]):
+        self._chunks = chunks
+        self.received_finish_reason = next(
+            (c.choices[0].finish_reason for c in chunks if c.choices and c.choices[0].finish_reason), None)
+        self.intermittent_finish_reason = None
+
+    def __iter__(self) -> Iterator[ModelResponseStream]:
+        return iter(self._chunks)
+
+
 def _fake(monkeypatch, *outcomes: Any) -> List[Dict[str, Any]]:
     """Each call to litellm.completion takes the next outcome: a chunk list, an exception,
     or a generator (to fail midway). Returns the kwargs of each call."""
@@ -44,7 +60,7 @@ def _fake(monkeypatch, *outcomes: Any) -> List[Dict[str, Any]]:
         out = queue.pop(0)
         if isinstance(out, Exception):
             raise out
-        return iter(out) if isinstance(out, list) else out
+        return FakeStream(out) if isinstance(out, list) else out
 
     monkeypatch.setattr(llm.litellm, "completion", fake_completion)
     return calls
@@ -73,8 +89,12 @@ def test_max_tokens_stop_reason_passes_through(monkeypatch):
     assert llm.call_llm("m", "sys", "user")["stop_reason"] == "length"
 
 
-def test_stream_without_finish_reason_raises_never_returns_partial_text(monkeypatch):
-    _fake(monkeypatch, [chunk("partial "), chunk("text")])
+def test_wrapper_invented_stop_without_provider_stop_raises(monkeypatch):
+    # litellm's wrapper puts finish_reason="stop" on the last chunk of an early EOF; the
+    # provider never sent one (received_finish_reason None). That is a cut reply.
+    fake = FakeStream([chunk("partial "), chunk("text"), chunk(None, "stop")])
+    fake.received_finish_reason = None
+    _fake(monkeypatch, fake)
     with pytest.raises(llm.IncompleteStreamError):
         llm.call_llm("m", "sys", "user")
 
@@ -99,7 +119,10 @@ def test_disconnect_midway_raises(monkeypatch):
 def test_rate_limit_midway_is_retried_like_before(monkeypatch):
     def limited() -> Iterator[ModelResponseStream]:
         yield chunk("x")
-        raise litellm.RateLimitError(message="rate_limit_error", llm_provider="anthropic", model="m")
+        # litellm wraps an error after the first chunk; call_llm unwraps it to the original class.
+        raise MidStreamFallbackError(
+            message="mid-stream", model="m", llm_provider="anthropic",
+            original_exception=litellm.RateLimitError(message="rate_limit_error", llm_provider="anthropic", model="m"))
 
     calls = _fake(monkeypatch, limited(), stream())
     result = llm.call_llm("m", "sys", "user")

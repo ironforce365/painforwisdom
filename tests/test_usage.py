@@ -24,14 +24,19 @@ def _lines(run_dir: Path) -> List[Dict[str, Any]]:
     return [json.loads(line) for line in (run_dir / "usage.jsonl").read_text().splitlines()]
 
 
+class _Stream(list):
+    """litellm's stream wrapper as call_llm reads it: chunks plus the provider's stop reason."""
+    received_finish_reason = "stop"
+
+
 def _response() -> List[ModelResponseStream]:
     """The chunk stream call_llm reads (it always streams)."""
-    return [
+    return _Stream([
         ModelResponseStream(choices=[StreamingChoices(index=0, delta=Delta(content="hi", role="assistant"))]),
         ModelResponseStream(choices=[StreamingChoices(index=0, delta=Delta(), finish_reason="stop")]),
         ModelResponseStream(choices=[StreamingChoices(index=0, delta=Delta())],
                             usage=Usage(prompt_tokens=5, completion_tokens=2, cache_read_input_tokens=1)),
-    ]
+    ])
 
 
 @pytest.fixture(autouse=True)
