@@ -77,6 +77,12 @@ not a quality verdict)
 """
 
 
+# 2000 cut 5 of 14 prod reports (2026-11-03..12-03) before Themes/Frameworks: the reply
+# spends ~1500-2000 output tokens on ~3 KB of report text.
+MAX_TOKENS = 4000
+TRUNCATED = {"length", "max_tokens"}  # litellm maps Anthropic's max_tokens to "length"
+
+
 def _build_system_prompt() -> str:
     return load_agent_prompt("coaching-thought-extractor.md") + _EXTRACT_OUTPUT_SPEC
 
@@ -101,9 +107,12 @@ def node_extract(state: State) -> Dict[str, Any]:
         f"Transcript:\n{state['transcript_text']}\n"
     )
     model = os.environ.get("PIPELINE_MODEL", DEFAULT_MODEL)
-    result = call_llm(model, system_prompt, user_msg, max_tokens=2000)
+    result = call_llm(model, system_prompt, user_msg, max_tokens=MAX_TOKENS)
 
     text = result["text"]
+    stop_reason = result.get("stop_reason")
+    if stop_reason in TRUNCATED:
+        print(f"[extract] WARNING: report cut at max_tokens={MAX_TOKENS}; trailing fields may be missing")
 
     # Always stash the raw response to disk so debugging is possible regardless
     # of parse outcome.
@@ -145,6 +154,7 @@ def node_extract(state: State) -> Dict[str, Any]:
         cache_creation_tokens=result["cache_creation_tokens"],
         cost_usd=round(result["cost_usd"], 6),
         billing_mode=result["billing_mode"],
+        stop_reason=stop_reason,
         quality=quality,
         shape_hint=shape_hint,
     )

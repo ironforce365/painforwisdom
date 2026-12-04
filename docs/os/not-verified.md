@@ -26,6 +26,18 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
   `--dry-run` on v2 still makes real model calls.
 - **A real kb_curator approval answered from the console on a live run.** The feature and its browser
   tests exist since PR #119; no live run answered from the console is recorded.
+- **Streaming `call_llm` in prod (decisions 2026-12-03).** Proven from a worktree (a 74 s call
+  succeeded, a web_search call kept text and cache usage); no prod run on it yet. Not known whether
+  Anthropic's ~60 s cut on non-streaming requests is temporary or also hits API-key billing.
+  Check: Retry run `2026-12-03_164608_ui` after the ship; kb_curator passes in ~75-100 s.
+- **Tokens spent by an LLM stream that failed midway.** `usage.jsonl` records how far it got
+  (`stream_chunks`, `stream_chars`) but not its tokens, so console totals undercount retried attempts.
+  The early-EOF, error-event and deadline paths are tested only against a local fake server.
+- **Known gap: web_search `pause_turn` returns partial text as success.** litellm maps Anthropic's
+  `pause_turn` stop to "stop", so a research reply paused mid-search is taken as complete (same before
+  and after the streaming change, PR #165). Not fixed.
+- **Research call durations against the 600 s LLM deadline.** Not measured beyond the run logs (36-49 s
+  seen); a long web_search session near the deadline would be cut and retried.
 - **The ship's Telegram notify from a worktree.** Known to fail for lack of `.env` (kn-6d80c7ef); no
   later ship records it working.
 
