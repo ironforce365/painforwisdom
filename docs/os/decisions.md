@@ -12,11 +12,26 @@ Add new entries at the top, same shape.
   101 s. kb_curator (one Opus call, 75-100 s) failed 12 of 12 attempts on run `2026-12-03_164608_ui`. A
   trivial ~75 s non-streaming request failed at 61 s, also with TCP keepalive every 15 s; the same
   request streamed succeeded; no status-page incident. `call_llm` sends `stream=True` with usage and
-  rebuilds one response (`litellm.stream_chunk_builder`), so callers and `usage.jsonl` see the same
-  fields; a stream that ends without a finish reason raises (`IncompleteStreamError`), never returns
-  partial text. Same PR: extract's budget 2000 -> 4000 tokens, because 5 of 14 prod reports used all
-  2000 and lost their trailing Themes/Frameworks fields. The v2 engine goes through the Claude Agent SDK,
-  which streams already. Source: this PR.
+  rebuilds one response (`litellm.stream_chunk_builder`), so callers, cost (also web_search) and
+  `usage.jsonl` see the same fields as before. Guards, each tested through the real litellm against a
+  local fake server (`tests/test_llm_stream_real.py`):
+  - A reply counts as finished only when the provider itself sent its stop reason (litellm's wrapper
+    `received_finish_reason`): litellm 1.83 invents `finish_reason="stop"` when the body ends early, so
+    the chunks alone cannot tell. Otherwise `IncompleteStreamError` (a `ConnectionError`, so the node
+    RetryPolicy retries it); partial text is never returned. If a litellm upgrade drops that attribute,
+    every call fails closed and the test shows it.
+  - Errors after the first chunk (Anthropic `error` events) come back as litellm's original class
+    (unwrapped from `MidStreamFallbackError`), so retry classification is unchanged.
+  - Wall-clock deadline per call, default 600 s (`PIPELINE_LLM_DEADLINE_S`; longest call seen ~101 s),
+    because pings keep every read alive; per-read timeout 120 s. Past it: `LLMDeadlineError` (a
+    `TimeoutError`, retried by the node RetryPolicy) and the HTTP client is closed.
+  - A failed stream's `usage.jsonl` error event carries `stream_chunks` and `stream_chars` (how far it
+    got); its tokens are not counted (litellm reports usage only at the end).
+  - A cost that cannot be computed (API-key billing) is logged to stderr, not swallowed.
+
+  Same PR: extract's budget 2000 -> 4000 tokens, because 5 of 14 prod reports used all 2000 and lost
+  their trailing Themes/Frameworks fields; a cut report is logged (warn only). The v2 engine goes
+  through the Claude Agent SDK, which streams already. Source: PR #165.
 - **2026-12-03 The blog writer chooses a post shape from the material: story, reflection, lesson or
   technical note; length follows the material.** A ~100-word transcript gives a ~120-300-word post; the
   story keeps 400-600 words when the transcript holds a full scene. The writer names the shape on a

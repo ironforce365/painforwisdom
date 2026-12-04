@@ -30,6 +30,9 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
   succeeded, a web_search call kept text and cache usage); no prod run on it yet. Not known whether
   Anthropic's ~60 s cut on non-streaming requests is temporary or also hits API-key billing.
   Check: Retry run `2026-12-03_164608_ui` after the ship; kb_curator passes in ~75-100 s.
+- **Tokens spent by an LLM stream that failed midway.** `usage.jsonl` records how far it got
+  (`stream_chunks`, `stream_chars`) but not its tokens, so console totals undercount retried attempts.
+  The early-EOF, error-event and deadline paths are tested only against a local fake server.
 - **The ship's Telegram notify from a worktree.** Known to fail for lack of `.env` (kn-6d80c7ef); no
   later ship records it working.
 
