@@ -406,13 +406,47 @@ def test_author_opening_of_a_finished_post_passes(opening):
 
 
 @pytest.mark.parametrize("opening", [a[1] for a in AUTHOR_OPENINGS], ids=[a[0] for a in AUTHOR_OPENINGS])
-def test_author_opening_alone(opening):
-    """The same openings with nothing after them are not a finished post and flag, except the colon one: the
-    sentence runs on past ":", so it is not a bare own-text refusal at all."""
-    if "story:" in opening:
-        assert non_post_reason(TITLE, opening) is None
+def test_author_opening_alone_flags(opening):
+    """The same openings with nothing after them are not a finished post and flag. Intended for the colon one too:
+    "I can't write this story:" ends its clause, an AMBIGUOUS own-text match whatever the reason after it."""
+    assert non_post_reason(TITLE, opening) is not None
+    assert non_post_reason_for_markdown(_writer_post(opening)) is not None
+
+
+# Review of PR #180: a label before a STRONG opener, and a short own-text refusal with any reason after a colon or
+# semicolon. None is a finished post: each flags.
+LABELLED_AND_COLON_REFUSALS = [
+    ("important_as_an_ai", "Important: As an AI, I cannot write this.", "assistant"),
+    ("note_sorry_from_this", "Note: I am sorry, but I cannot write a blog post from this.", "apology"),
+    ("update_sorry_this_post", "Update: Sorry, I cannot write this post.", "apology"),
+    ("note_cannot_write_this_post", "Note: I cannot write this post.", "refusal"),
+    ("important_semicolon_sorry", "Important; I'm sorry, but I can't write this post.", "apology"),
+    ("colon_nothing_to_work_with", "I cannot write this post: there is nothing to work with.", "refusal"),
+    ("colon_inventing_events", "I wont write this post: it would mean inventing events.", "refusal"),
+    ("colon_inventing_events_curly", "I won\u2019t write this post: it would mean inventing events.", "refusal"),
+    ("semicolon_no_story_here", "There is no story to write here; the recording is silent.", "not enough material"),
+    ("colon_input_empty", "I cannot write this post: the input is empty.", "refusal"),
+]
+
+
+@pytest.mark.parametrize("body,signal", [r[1:] for r in LABELLED_AND_COLON_REFUSALS],
+                         ids=[r[0] for r in LABELLED_AND_COLON_REFUSALS])
+def test_labelled_or_colon_refusal_flags(body, signal):
+    reason = non_post_reason(TITLE, body)
+    assert reason is not None and signal in reason
+    assert non_post_reason_for_markdown(_writer_post(body)) is not None
+    assert non_post_reason_for_markdown(_writer_post(f"{body} The rest is short.")) is not None
+
+
+@pytest.mark.parametrize("body", [r[1] for r in LABELLED_AND_COLON_REFUSALS[:5]],
+                         ids=[r[0] for r in LABELLED_AND_COLON_REFUSALS[:5]])
+def test_label_does_not_hide_strong_opener_in_a_finished_post(body):
+    """STRONG openers behind a label flag even with a full body after them; the bare own-text one is AMBIGUOUS."""
+    reason = non_post_reason(TITLE, f"{body} {FULL_BODY}")
+    if body == "Note: I cannot write this post.":
+        assert reason is None
     else:
-        assert non_post_reason(TITLE, opening) is not None
+        assert reason is not None
 
 
 @pytest.mark.parametrize("refusal", [r[1] for r in EIGHT_REFUSALS], ids=[r[0] for r in EIGHT_REFUSALS])

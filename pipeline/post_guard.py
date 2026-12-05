@@ -18,29 +18,32 @@ Two classes of signal. STRONG signals always flag: an empty title or body, a sta
 signals are the bare own-text refusal ("I cannot write this post.", "I must decline to write this post.", "There
 is no story to write here.") and a "write a post" refusal whose only apology is "Unfortunately" or "I'm afraid":
 ambiguous first-person refusals count only when the text is not a finished post, that is when there is no Title
-header or fewer than ``FINISHED_BODY_WORDS`` (60) words follow the matched sentence ("I can't write this post.
-Not yet. Every time I start, my hands shake." opening a full post passes). Sentences split at ".", "!", "?" and
-"…", never at ":" or ";". Signals:
+header or fewer than ``FINISHED_BODY_WORDS`` (60) words follow the whole sentence holding the match ("I can't
+write this post. Not yet. Every time I start, my hands shake." opening a full post passes). A sentence ends at
+".", "!", "?", "…" or a line break, never at ":" or ";". The rules read clauses: the first two clauses (sentences
+split again after ":" and ";") for openers, the first three for requester address, so a label ("Note:",
+"Important:") does not hide an opener, and an own-text object that ends its clause before a colon or semicolon
+is an AMBIGUOUS match whatever the reason ("I can't write this story: it isn't over yet." flags alone and passes
+as the opening of a finished post). Signals:
 
 - missing or whitespace-only title or body;
 - a status label instead of a post: the title, or a markdown heading or bold line opening the body, reads
   "No post generated", "Cannot draft", "Cannot write post", "Post not drafted", "Not written", "No se genero el
   post" (whole heading only, optionally with a reason saying the input is missing after a colon or dash);
-- an assistant opener in the first two sentences of the body, after lead-ins such as "However," or an apology
+- an assistant opener in the first two clauses of the body, after lead-ins such as "However," or an apology
   ("Sorry", "Lo siento", "Unfortunately", "I'm afraid"; reported as "apology with ..."; an apology alone never
   flags). The opener must name a text or the requester's material, never a bare generic verb:
   - a present-tense refusal (I cannot, I can't, I am unable to, I won't, I must decline to, No puedo, ...; never
     the past "I could not write this post for a year") whose clause writes a text
     ("write a post", "create a story from the transcript", "fulfill this request") or names the transcript,
     prompt or instructions. It flags on its own when the text itself, with a demonstrative or the requester, is
-    the object and ends the sentence ("I cannot write this post.", "I won't write the blog post.", "I am unable
+    the object and ends the clause ("I cannot write this post.", "I won't write the blog post.", "I am unable
     to write the article you want.", "the post you asked for", "I can't produce a story here.", "No puedo
-    escribir esta entrada."; after a colon only a missing-input reason keeps it, "I cannot write this post: the
-    input is empty."), or with "decline to write" ("I must decline to write this post."); both AMBIGUOUS. Any other
+    escribir esta entrada.", "I cannot write this post: there is nothing to work with."), or with "decline to write" ("I must decline to write this post."); both AMBIGUOUS. Any other
     "write a post" clause that names no material of the requester ("from the transcript", "without more
     information", "fulfill this request") flags only after an apology (AMBIGUOUS if the apology is only
-    "Unfortunately" or "I'm afraid"), in the same sentence or as a bare
-    sentence right before ("I am sorry. I cannot write a post about this."): "I can't write a post about Sunday
+    "Unfortunately" or "I'm afraid"), in the same clause or as a bare
+    clause right before ("I am sorry. I cannot write a post about this."): "I can't write a post about Sunday
     yet", "I can't create a story out of every run", "No puedo escribir una historia bonita de este maraton" and
     "No voy a escribir un post largo hoy" are the author. Not flagged: "I could not generate anything on the
     climb", "I will not write this race off", "I can't write the story of that day without my brother"
@@ -57,7 +60,7 @@ Not yet. Every time I start, my hands shake." opening a full post passes). Sente
     transcripcion"), so "Could you give yourself another moment" does not flag;
   - "Post not written".
   English and Spanish, straight or curly apostrophes, Spanish with or without accents.
-- the first three sentences address the requester rather than the reader, in phrases a post to readers does not
+- the first three clauses address the requester rather than the reader, in phrases a post to readers does not
   use: "the prompt says", "your instructions", "the user wants", "you asked for a post", "the provided
   material", "the video transcript", the extraction report, the style rules. Not flagged: "You asked me last
   week how I came back", "the user manual", "the prompt for the workout", a bare "transcript" ("I read the
@@ -75,7 +78,8 @@ note followed by a post, JSON or code-fenced refusals and third-person descripti
 under a Title header followed by 60 or more words of explanation, which reads as a finished post.
 
 Remaining false positive class: an AMBIGUOUS first-person opening of a post with fewer than 60 words after that
-sentence (the writer accepts bodies from 60 words), or of a post whose title is the body's own opening line.
+sentence (the writer accepts bodies from 60 words; "I can't write this story: it isn't over yet." standing alone
+is one), or of a post whose title is the body's own opening line.
 
 Length alone is not a signal: real posts of 60 to 190 body words are valid (``SHAPE_LIMITS`` in
 ``pipeline/nodes/writer.py``), and a short reflection looks like a long refusal by word count; it only decides
@@ -91,9 +95,12 @@ PREFIX = "not a post: "
 
 _APOSTROPHES = str.maketrans({"’": "'", "‘": "'", "ʼ": "'", "`": "'", "´": "'"})
 _MARKUP = re.compile(r"[*_#>`~\[\]|]")
-# No split at ":" or ";": "I can't write this story: it isn't over yet." is one sentence, so the own-text rule
-# (an object that ends the sentence) does not read "I can't write this story:" as a bare refusal.
+# A sentence ends at ".", "!", "?", "…" or a line break, never at ":" or ";": the AMBIGUOUS gate counts the words
+# after the whole sentence, so "I can't write this story: it isn't over yet." opening a full post passes. The rules
+# themselves read clauses (a sentence split again after ":" and ";"), so a label such as "Note:" or "Important:"
+# does not hide the opener after it.
 _SENTENCE_END = re.compile(r"(?<=[.!?…])\s+|\n+")
+_CLAUSE_END = re.compile(r"(?<=[:;])\s+")
 _WORD = re.compile(r"\b\w+\b")  # how ``pipeline.nodes.writer`` counts body words
 # An AMBIGUOUS opener (see the module docstring) flags only when fewer words than this follow its sentence, or
 # when there is no Title header. It is the writer's floor for a whole post body (``MIN_BODY_WORDS``, the low end
@@ -112,9 +119,14 @@ def _norm(text: str) -> str:
     return text
 
 
-def _sentences(body: str, n: int | None = None) -> list[str]:
+def _sentences(body: str) -> list[str]:
     parts = [" ".join(p.split()) for p in _SENTENCE_END.split(_norm(body))]
-    return [p for p in parts if p][:n]
+    return [p for p in parts if p]
+
+
+def _clauses(sentences: list[str]) -> list[tuple[str, int]]:
+    """(clause, index of its sentence): each sentence split after ":" and ";"."""
+    return [(c, i) for i, sentence in enumerate(sentences) for c in _CLAUSE_END.split(sentence) if c]
 
 
 # --- openers -------------------------------------------------------------------------------------------------
@@ -230,11 +242,11 @@ _NO_STORY_HERE = re.compile(
 # A refusal whose object is the text itself, with a demonstrative or the requester, and that ends the sentence
 # there: "I cannot write this post.", "I won't write the blog post.", "I am unable to write the article you want.",
 # "I can't produce a story here.", "No puedo escribir esta entrada." It flags without an apology, as an AMBIGUOUS
-# signal (only when the text is not a finished post). Words after the object in the same sentence keep it the
-# author's ("I can't write a post about Sunday yet", "I cannot write this post fast enough", "I can't write this
-# story: it isn't over yet": sentences do not split at ":"), except a missing-input reason after a colon, semicolon
-# or dash (``_own_text``), and an indefinite object counts only with "here" ("I can't create a story out of every
-# run" does not flag).
+# signal (only when the text is not a finished post). Words after the object in the same clause keep it the
+# author's ("I can't write a post about Sunday yet", "I cannot write this post fast enough"); a colon or semicolon
+# ends the clause, so "I can't write this story: it isn't over yet." is an AMBIGUOUS match whatever the reason
+# (it flags alone, passes as the opening of a finished post). An indefinite object counts only with "here" ("I
+# can't create a story out of every run" does not flag).
 # Read after the refusal verb (``_REFUSE_EN``/``_REFUSE_ES``), so it starts with a space.
 _TEXT_END = r"[\"')\s.!?;:…]*$"
 _OWN_TEXT = re.compile(
@@ -339,16 +351,6 @@ def _bare_apology(sentence: str) -> int:
     return _NO_APOLOGY if s else apology
 
 
-def _own_text(rest: str) -> bool:
-    """The refusal's object is the text itself and ends the sentence (``_OWN_TEXT``), or is followed by a colon,
-    semicolon or dash and a reason saying the input is missing ("I cannot write this post: the input is empty.").
-    "I can't write this story: it isn't over yet." is not: the reason is not about the input."""
-    if _OWN_TEXT.match(rest):
-        return True
-    m = re.match(r"(.*?)\s*(?:[:;–—]| - )\s*(.+)$", rest)
-    return bool(m and _OWN_TEXT.match(m.group(1)) and _input_missing(m.group(2)))
-
-
 def _opener_reason(sentence: str, apology_before: int = _NO_APOLOGY) -> tuple[str, bool] | None:
     """(reason, ambiguous) for an assistant opener, else None. ``ambiguous`` marks an AMBIGUOUS match (module
     docstring): a bare own-text refusal, or a refusal that flags only through a soft apology."""
@@ -374,7 +376,7 @@ def _opener_reason(sentence: str, apology_before: int = _NO_APOLOGY) -> tuple[st
         clause = _clause(s)
         if _REQUESTER_NOUN.search(clause):
             why = "refusal to write"
-        elif (_own_text(s[refusal.end():]) or _DECLINE_END.search(s)
+        elif (_OWN_TEXT.match(s[refusal.end():]) or _DECLINE_END.search(s)
               or (_DECLINE.search(clause) and _WRITE_TEXT.search(clause))) and not _personal(s, clause):
             why, bare = "refusal to write", True  # the text itself as a sentence-final object, or "decline to write"
         elif _WRITE_TEXT.search(clause) and not _personal(s, clause):
@@ -513,15 +515,16 @@ def non_post_reason(title: str | None, body: str | None) -> str | None:
     if why:
         return PREFIX + why
     sentences = _sentences(body)
-    for i, sentence in enumerate(sentences[:2]):
-        found = _opener_reason(sentence, apology_before=_bare_apology(sentences[i - 1]) if i else _NO_APOLOGY)
+    clauses = _clauses(sentences)
+    for i, (clause, k) in enumerate(clauses[:2]):
+        found = _opener_reason(clause, apology_before=_bare_apology(clauses[i - 1][0]) if i else _NO_APOLOGY)
         if found is None:
             continue
         why, ambiguous = found
-        if ambiguous and _finished_post(title, body, sentences[i + 1:]):
+        if ambiguous and _finished_post(title, body, sentences[k + 1:]):
             continue  # the author's first-person opening of a finished post
-        return f"{PREFIX}{why} at the start of the body ({sentence[:80]!r})"
-    for sentence in _sentences(body, 3):
+        return f"{PREFIX}{why} at the start of the body ({clause[:80]!r})"
+    for sentence, _ in clauses[:3]:
         m = _REQUESTER.search(sentence)
         if m:
             return f"{PREFIX}addresses the requester ({m.group(0)!r}) instead of the reader"

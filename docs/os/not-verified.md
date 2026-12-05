@@ -46,8 +46,9 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
   Title header, or fewer than 60 words after the sentence): plain refusals flag ("I cannot write this post.",
   "I won't write the blog post.", "Unfortunately, I cannot write a post about this.", "I must decline to write
   this post.", "No puedo escribir esta entrada.", "There is no story to write here.") alone or with a short
-  reason, and pass as the opening of a finished post. Remaining false positive class: such an opening in a post
-  with fewer than 60 words after it, or whose title is the body's own opening line. These pass
+  reason (also after a colon or semicolon, or behind a label such as "Note:"), and pass as the opening of a
+  finished post. Remaining false positive class: such an opening in a post with fewer than 60 words after its
+  sentence ("I can't write this story: it isn't over yet." alone), or whose title is the body's own opening line. These pass
   `non_post_reason`: one of those refusals under a Title header followed by 60+ words of explanation; a "write a
   post" refusal with words after the object and no apology or named material ("I can't write a blog post
   from what I was given", "I can't create a story here without inventing details", "No puedo escribir este
