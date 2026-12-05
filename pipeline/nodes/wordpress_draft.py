@@ -22,6 +22,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from pipeline import post_override
 from pipeline.contracts import assert_inputs
 from pipeline.publish import package as publish_package
 from pipeline.publish import blog, run_target, specs
@@ -88,9 +89,14 @@ def _blog_package(state: State, run_dir: Path, title: str, post_md: str) -> None
                              tags=_tags(state, []), youtube_url=state.get("youtube_url", ""),
                              date=state.get("video_date", "")[:10], notion_blog_page_id=state.get("notion_blog_page_id", ""),
                              image=Path(fip) if fip and Path(fip).is_file() else None)
+    override = post_override.package_copy(run_dir)
+    if override:  # validate_fields (the console Publish confirm) sees the package, not the run
+        fresh = {**fresh, "non_post_override": override}
     kept = publish_package.kept_on_replay(existing, fresh)
     refused = publish_package.non_post_errors(kept["fields"])
-    if refused:  # a writer refusal is never a blog package: nothing to review, nothing to publish
+    if refused and not publish_package.non_post_errors(kept["fields"], post_override.fingerprints(run_dir)):
+        print(f"[wordpress-draft] blog package: {post_override.note(post_override.load(run_dir) or {})}")
+    elif refused:  # a writer refusal is never a blog package: nothing to review, nothing to publish
         print(f"[wordpress-draft] blog package refused: {'; '.join(refused)}")
         return
     written = publish_package.write(run_dir, kept)
@@ -188,7 +194,8 @@ def node_wordpress_draft(state: State) -> Dict[str, Any]:
     )
 
     if mode != "off":
-        publish_package.write(run_dir, publish_package.kept_on_replay(existing, publish_package.new_package(
+        override = post_override.package_copy(run_dir)
+        publish_package.write(run_dir, publish_package.kept_on_replay(existing, {**publish_package.new_package(
             "wordpress",
             mode,
             {
@@ -207,7 +214,7 @@ def node_wordpress_draft(state: State) -> Dict[str, Any]:
                 "notion_blog_page_id": state.get("notion_blog_page_id", ""),
             },
             assets=[{"role": "featured_image", "path": str(featured_image_path)}] if featured_image_path else [],
-        )))
+        ), **({"non_post_override": override} if override else {})}))
 
     if mode != "auto":
         _write_marker(

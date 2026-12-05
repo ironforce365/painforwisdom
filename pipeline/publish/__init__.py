@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 from typing import Any, Callable
 
-from pipeline import dry_run
+from pipeline import dry_run, post_override
 from pipeline.publish import package as _package
 
 
@@ -33,6 +33,16 @@ def _blog(run_dir: Path, package: dict) -> dict:
 TARGETS: dict[str, Callable[[Path, dict], dict]] = {"wordpress": _wordpress, "youtube": _youtube, "blog": _blog}
 
 
+def _non_post_errors(run_dir: Path, target: str, fields: dict) -> list[str]:
+    """`package.non_post_errors`, honouring the run's own override record (`pipeline.post_override`), never the
+    copy inside the package: only the exact title and body the operator accepted pass."""
+    refused = _package.non_post_errors(fields)
+    if refused and not _package.non_post_errors(fields, post_override.fingerprints(run_dir)):
+        print(f"[publish] {target}: {post_override.note(post_override.load(run_dir) or {})}")
+        return []
+    return refused
+
+
 def run_target(run_dir: Path, target: str) -> dict[str, Any]:
     """Publish the package once and record `published` or `failed`. Removes the lock in a finally.
 
@@ -52,7 +62,7 @@ def run_target(run_dir: Path, target: str) -> dict[str, Any]:
             if target not in TARGETS:
                 raise ValueError(f"no adapter for target {target!r}")
             fields = package.get("fields") or {}
-            markers = _package.marker_errors(fields) + _package.non_post_errors(fields)
+            markers = _package.marker_errors(fields) + _non_post_errors(run_dir, target, fields)
             if markers:
                 raise ValueError("; ".join(markers))
             result = TARGETS[target](run_dir, package)

@@ -9,9 +9,10 @@ import os
 import re
 import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
 from urllib.parse import urlparse
 
+from pipeline import post_override
 from pipeline.post_guard import non_post_reason
 from pipeline.publish.post_text import split_post
 from pipeline.publish.specs import field_spec  # noqa: F401 - historical home
@@ -141,15 +142,29 @@ def marker_errors(fields: dict) -> list[str]:
             for name, value in fields.items() if isinstance(value, str) and LINK_MARKER in value]
 
 
-def non_post_errors(fields: dict) -> list[str]:
-    """A package whose `title` and `body` are not a post (a writer refusal or a meta reply to the requester):
-    it must never be published. Packages without both fields (YouTube) are not checked."""
+def non_post_input(fields: dict) -> Optional[tuple[str, str]]:
+    """The (title, body) the non-post check reads from a package's fields; None without both (YouTube).
+
+    The title header put back lets split_post drop the rest of a WordPress body's header (Shape, stamp, video
+    line: split_post reads Shape only after a title); a blog body has no header and comes out unchanged."""
     title, body = fields.get("title"), fields.get("body")
     if not (isinstance(title, str) and isinstance(body, str)):
+        return None
+    return title, split_post(f"**Title:** {' '.join(title.split())}\n{body}").body
+
+
+def non_post_errors(fields: dict, accepted: Iterable[str] = ()) -> list[str]:
+    """A package whose `title` and `body` are not a post (a writer refusal or a meta reply to the requester):
+    it must never be published. Packages without both fields (YouTube) are not checked.
+
+    `accepted`: fingerprints from the run's `pipeline.post_override` record. A flagged title and body whose
+    fingerprint is among them passes (an operator accepted exactly that text); any edit makes it fail again."""
+    pair = non_post_input(fields)
+    if pair is None:
         return []
-    # The title header put back lets split_post drop the rest of a WordPress body's header (Shape, stamp, video
-    # line: split_post reads Shape only after a title); a blog body has no header and comes out unchanged.
-    reason = non_post_reason(title, split_post(f"**Title:** {' '.join(title.split())}\n{body}").body)
+    reason = non_post_reason(*pair)
+    if reason and post_override.fingerprint(*pair) in frozenset(accepted):
+        return []
     field = "title" if reason and reason.endswith("empty title") else "body"
     return [f"{field}: {reason}; this is not a blog post, nothing is published"] if reason else []
 
@@ -170,5 +185,8 @@ def validate_fields(package: dict, fields: dict, required: bool = True) -> list[
     if required:
         # A field already reported (an empty title is `title: required`) is not reported again as a non-post.
         bad = {e.split(":", 1)[0] for e in errors}
-        errors += marker_errors(fields) + [e for e in non_post_errors(fields) if e.split(":", 1)[0] not in bad]
+        # The override copy the node put in the package (`pipeline.post_override.package_copy`); `run_target`
+        # checks the run's own record again before anything is published.
+        accepted = post_override.package_fingerprints(package)
+        errors += marker_errors(fields) + [e for e in non_post_errors(fields, accepted) if e.split(":", 1)[0] not in bad]
     return errors
