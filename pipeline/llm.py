@@ -269,9 +269,45 @@ def _content_blocks(events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             elif dtype == "signature_delta":
                 block["signature"] = delta.get("signature", "")
     for i, raw in partial_json.items():
-        if raw:
-            blocks[i]["input"] = json.loads(raw)
-    return [blocks[i] for i in sorted(blocks)]
+        # The stream ended with the provider's stop reason, yet a tool input is not whole
+        # JSON: treat it like a cut stream (transient, the node RetryPolicy retries it).
+        try:
+            value = json.loads(raw)
+        except ValueError:
+            value = None
+        if not isinstance(value, dict):
+            raise IncompleteStreamError(
+                f"LLM stream gave an unreadable {blocks[i].get('type')} input ({len(raw)} chars): reply cut")
+        blocks[i]["input"] = value
+    # litellm rstrips every text block of a final assistant turn, so a whitespace-only
+    # block (e.g. "\n\n" before a server_tool_use) would go out empty: a 400 from the API.
+    return [blocks[i] for i in sorted(blocks)
+            if not (blocks[i].get("type") == "text" and not blocks[i].get("text", "").strip())]
+
+
+def _sum_responses(done: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Tokens, cost and web_search requests of completed responses (see _account)."""
+    total: Dict[str, Any] = {}
+    for d in done:
+        for key, value in d["usage"].items():
+            total[key] = total.get(key, 0) + value
+    # One response whose price is unknown makes the whole cost unknown (0.0, as before).
+    total["cost_usd"] = 0.0 if any(d["cost_usd"] is None for d in done) else sum(d["cost_usd"] for d in done)
+    total["web_search_requests"] = sum(d["web_search_requests"] for d in done)
+    return total
+
+
+def _account(resp: Any, billing_mode: str, model: str) -> Dict[str, Any]:
+    """What one completed (billed) response used. cost_usd None: not computable."""
+    cost: Optional[float] = 0.0
+    if billing_mode != "subscription":
+        try:
+            cost = float(litellm.completion_cost(completion_response=resp))
+        except Exception as cost_exc:  # the call succeeded; only its price is unknown
+            print(f"[llm] WARNING: cost not computed for {model}: {type(cost_exc).__name__}: {cost_exc}",
+                  file=sys.stderr)
+            cost = None
+    return {"usage": _extract_usage(resp), "cost_usd": cost, "web_search_requests": _web_search_requests(resp)}
 
 
 def _web_search_requests(resp: Any) -> int:
@@ -413,6 +449,10 @@ def call_llm(
 
     attempt = 0
     last_exc: Optional[Exception] = None
+    # Completed (billed) responses of earlier attempts that failed later, e.g. a 429 on a
+    # pause_turn continuation: the result's tokens and cost include them. Each usage.jsonl
+    # record carries only its own attempt's responses, so the log sums without double counting.
+    carried: List[Dict[str, Any]] = []
 
     while attempt <= max_retries:
         billing_mode = _refresh_auth()
@@ -440,6 +480,7 @@ def call_llm(
         call_id = record_start(model)
         t0 = time.time()
         progress = {"chunks": 0, "chars": 0}
+        done: List[Dict[str, Any]] = []  # this attempt's completed responses (_account)
         try:
             # One deadline for the whole attempt: the first request and its continuations.
             deadline_at = time.monotonic() + _deadline_s()
@@ -451,6 +492,7 @@ def call_llm(
                 events: List[Dict[str, Any]] = []
                 resp = _stream_completion(kwargs, progress, deadline_at, events)
                 responses.append(resp)
+                done.append(_account(resp, billing_mode, model))
                 read_events = read_events and bool(events)
                 provider_stop = _provider_stop_reason(events) if events else None
                 if provider_stop != "pause_turn":
@@ -476,19 +518,11 @@ def call_llm(
             duration = time.time() - t0
             choice = resp.choices[0]
             text = "".join(_content_text(r) for r in responses).strip()
-            usage: Dict[str, int] = {}
-            for r in responses:
-                for key, value in _extract_usage(r).items():
-                    usage[key] = usage.get(key, 0) + value
-            cost_usd = 0.0
-            if billing_mode != "subscription":
-                try:
-                    cost_usd = sum(float(litellm.completion_cost(completion_response=r)) for r in responses)
-                except Exception as cost_exc:  # the call succeeded; only its price is unknown
-                    print(f"[llm] WARNING: cost not computed for {model}: {type(cost_exc).__name__}: {cost_exc}",
-                          file=sys.stderr)
-                    cost_usd = 0.0
-            record_end(call_id, usage, cost_usd, duration)
+            this_attempt = _sum_responses(done)
+            record_end(call_id, {k: this_attempt[k] for k in done[0]["usage"]}, this_attempt["cost_usd"], duration)
+            whole_call = _sum_responses(carried + done)
+            usage = {k: whole_call[k] for k in done[0]["usage"]}
+            cost_usd = whole_call["cost_usd"]
             result: Dict[str, Any] = {
                 "text": text,
                 "duration_s": duration,
@@ -504,11 +538,15 @@ def call_llm(
             if read_events:
                 result.update(provider_stop_reason=provider_stop,
                               continuations=len(responses) - 1,
-                              web_search_requests=sum(_web_search_requests(r) for r in responses))
+                              web_search_requests=whole_call["web_search_requests"])
             return result
         except Exception as exc:
-            # A stream that failed midway still cost tokens; the log says how far it got.
-            record_error(call_id, exc, stream_chunks=progress["chunks"], stream_chars=progress["chars"])
+            # A stream that failed midway still cost tokens; the log says how far it got. Responses
+            # this attempt completed before the failure (e.g. a paused turn at the bound, or the
+            # first request before a 429 on its continuation) were billed: their usage is logged.
+            billed = {**_sum_responses(done), "completed_requests": len(done)} if done else {}
+            record_error(call_id, exc, stream_chunks=progress["chunks"], stream_chars=progress["chars"], **billed)
+            carried.extend(done)
             last_exc = exc
             if _is_auth_error(exc) and attempt < max_retries:
                 # Token may have rotated — re-read on next loop iteration.
