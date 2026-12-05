@@ -45,22 +45,34 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
   (precision first). AMBIGUOUS signals count only when the text is not a finished post (no Title header, or
   fewer than 60 words after the sentence): plain refusals ("I cannot write this post.", "I won't write the blog
   post.", "Unfortunately, I cannot write a post about this.", "I must decline to write this post.", "No puedo
-  escribir esta entrada.", "There is no story to write here."), any refusal that flags only through its apology
-  ("Sorry, I can't write a cheerful post this week.", "Lo siento, no puedo escribir una entrada alegre hoy."), and
-  a request for material quoted after a colon or semicolon ("My physio, last week: could you give me more details
-  about where it hurts?") with no apology and no transcript, prompt or instructions named ("Sorry: could you
-  provide more details?" stays STRONG). They flag alone or with a short reason (also after a colon or semicolon, or behind a
-  label such as "Note:"), and pass as the opening of a finished post (decisions 2026-12-05).
+  escribir esta entrada.", "There is no story to write here."), a refusal that flags only through its apology
+  and points at nothing ("Sorry, I can't write a cheerful post this week.", "Lo siento, no puedo escribir una
+  entrada alegre hoy."), and a request for material after a colon or semicolon whose lead-in clauses hold no
+  apology word and no word about the writing or the asking, and that names no transcript, prompt or
+  instructions ("My physio, last week: could you give me more details about where it hurts?"). They flag alone
+  or with a short reason (also after a colon or semicolon, or behind a label such as "Note:"), and pass as the
+  opening of a finished post (decisions 2026-12-05). STRONG even in a finished post: a real apology with a
+  "write a post" refusal pointing at the input ("I'm sorry, but I can't write a blog post about this.", "... based
+  on what you've shared", "Lo siento, pero no puedo escribir una entrada sobre esto."), and a request after an
+  apology or a writing/asking lead-in ("Sorry: could you provide more details?", "Quick question: could you share
+  the recording again?", "Antes de escribir: ¿podrías darme más detalles de la sesión?").
   Known false positive classes (constructed cases only; other classes may exist): an AMBIGUOUS opening of a post
   with fewer than 60 words after its sentence ("I can't write this story: it isn't over yet." alone) or whose
   title is the body's own opening line; and a STRONG signal in the opening clauses of a real post, whatever its
   length: a real apology before a bare own-text refusal ("Sorry, I can't write this post. ..."), named material
   ("... from the transcript"), a request for material as its own sentence ("Could you give me more details about
-  where it hurts?" opening a post), an assistant marker, a status heading, a requester phrase in the first three
-  clauses. These pass `non_post_reason`: any AMBIGUOUS signal under a Title header followed by 60+ words,
-  including a refusal with a Shape line and 200+ words of explanation that opens "I can't write this post." and
-  carries no strong cue, an apology with a "write a post" refusal that names no material ("Note: I am sorry, but
-  I cannot write a blog post from this."), and such a request for material after a colon; "Status: no post could be
+  where it hurts?" opening a post), a STRONG opener quoted after a colon ("My coach texted me: I don't have
+  enough information to write your race plan.", "The sign at kilometre 30: post not written, legs gone."), a
+  quoted request whose lead-in holds an apology or writing/asking word in any sense ("I was afraid of one
+  question from my physio: could you give me more details about where it hurts?"), a quoted request after a
+  line break (the line break ends the sentence, so the question reads as its own sentence), an assistant
+  marker, a status heading, a requester phrase in the first three clauses. These pass `non_post_reason`: any
+  AMBIGUOUS signal under a Title header followed by 60+ words, including a refusal with a Shape line and 200+
+  words of explanation that opens "I can't write this post." and carries no strong cue, an apology with a "write
+  a post" refusal that points at nothing, an apology with "no story to write" about a named thing ("Sorry, there
+  is no story to write about this clip."), a soft apology only ("Unfortunately, ..."), and a request after a
+  plain label ("Note: could you share more details?"); a request in the third clause or later ("Sorry. Quick
+  question: could you provide more details?": only the first two clauses are read); "Status: no post could be
   written."; "No voy a escribir esta historia."; a "write a post" refusal with words after the object and no
   apology or named material ("I can't write a blog post from what I was given", "I can't create a story here
   without inventing details", "No puedo escribir este post con lo que tengo"); a will-not refusal with a reason
