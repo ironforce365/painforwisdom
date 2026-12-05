@@ -14,15 +14,20 @@ lie, the last 5k hurt", "No puedo correr hoy"), so a refusal verb alone never fl
 
 Two classes of signal. STRONG signals always flag: an empty title or body, a status heading, an assistant marker,
 "says the post was not written", a reference to the requester's material, a bare own-text refusal after a real
-apology ("Sorry, I can't write this post.", "I apologize", "Lo siento"), the not-enough-material openers, and a
-request for material that opens its own sentence ("Could you provide more details?"). AMBIGUOUS signals are the
-bare own-text refusal without a real apology ("I cannot write this post.", "I must decline to write this post.",
-"There is no story to write here."), any refusal that flags only through its apology, soft or real ("Sorry, I
-can't write a cheerful post this week.", "Lo siento, no puedo escribir una entrada alegre hoy.", "Unfortunately,
-I cannot write a post about this."), and a request for material quoted or reported after a ":" or ";" in its
-sentence ("My physio, last week: could you give me more details about where it hurts?") with no apology and
-no transcript, prompt or instructions named ("Sorry: could you provide more details?" and "I am sorry; could you
-share the transcript?" stay STRONG). AMBIGUOUS signals count only when the text is not a finished post, that is when there is no Title
+apology ("Sorry, I can't write this post.", "I apologize", "Lo siento"), a "write a post" refusal after a real
+apology that points at the requester's input at the end of its clause ("I'm sorry, but I can't write a blog post
+about this.", "... based on what you've shared", "Lo siento, pero no puedo escribir una entrada sobre esto."), the
+not-enough-material openers, and a request for material that opens its own sentence ("Could you provide more
+details?"). AMBIGUOUS signals are the bare own-text refusal without a real apology ("I cannot write this post.",
+"I must decline to write this post.", "There is no story to write here."), any other refusal that flags only
+through its apology, soft or real ("Sorry, I can't write a cheerful post this week.", "Lo siento, no puedo
+escribir una entrada alegre hoy.", "Unfortunately, I cannot write a post about this."), and a request for material
+after a ":" or ";" in its sentence when no earlier clause of that sentence holds an apology word or a word about
+the writing or the asking (write, post, question, ask, escribir, entrada, pregunta, ...) and the request names no
+transcript, prompt or instructions ("My physio, last week: could you give me more details about where it hurts?"
+is AMBIGUOUS; "Sorry: could you provide more details?", "Quick question: could you share the recording again?",
+"Antes de escribir: ¿podrias darme mas detalles?" and "I am sorry; could you share the transcript?" stay STRONG).
+The rule does not recognise quoting: it keys on those words only. AMBIGUOUS signals count only when the text is not a finished post, that is when there is no Title
 header or fewer than ``FINISHED_BODY_WORDS`` (60) words follow the whole sentence holding the match ("I can't
 write this post. Not yet. Every time I start, my hands shake." opening a full post passes). A sentence ends at
 ".", "!", "?", "…" or a line break, never at ":" or ";". The rules read clauses: the first two clauses (sentences
@@ -62,9 +67,9 @@ as the opening of a finished post). Signals:
     apology), so "There is no story to write about today" does not flag;
   - a request whose object is material ("could you provide more details", "Podrias compartir la
     transcripcion"), so "Could you give yourself another moment" does not flag; AMBIGUOUS when it follows a ":"
-    or ";" in its sentence (quoted or reported speech: "Mi fisio, la semana pasada: ¿podrias darme mas
-    detalles?") with no apology and no transcript, prompt or instructions named; STRONG otherwise, and when it
-    opens its sentence;
+    or ";" in its sentence after clauses with no apology word and no word about the writing or the asking, and
+    names no transcript, prompt or instructions ("Mi fisio, la semana pasada: ¿podrias darme mas detalles?");
+    STRONG otherwise ("Before I write this: could you share more details?"), and when it opens its sentence;
   - "Post not written".
   English and Spanish, straight or curly apostrophes, Spanish with or without accents.
 - the first three clauses address the requester rather than the reader, in phrases a post to readers does not
@@ -83,12 +88,15 @@ blog post from it"); a bare mention of the transcript or of the requester's mate
 a greeting", "The material you provided", "La transcripcion que me diste"); also reworded refusals, a thin-input
 note followed by a post, JSON or code-fenced refusals and third-person descriptions; a status line that is not a
 heading ("Status: no post could be written."); a Spanish will-not refusal of a "historia" ("No voy a escribir esta
-historia.", the twin of the author's "No voy a escribir la historia. Voy a correrla otra vez."); and any AMBIGUOUS
-signal under a Title header followed by 60 or more words, which reads as a finished post: a bare refusal with a
-long explanation (also with a Shape line and 200+ words: "I can't write this post." and no STRONG cue), an
-apology with a "write a post" refusal that names no material ("Note: I am sorry, but I cannot write a blog post
-from this."), and a request for material after a colon or semicolon with no apology and no transcript,
-prompt or instructions named.
+historia.", the twin of the author's "No voy a escribir la historia. Voy a correrla otra vez."); a request read
+only from the third clause on ("Sorry. Quick question: could you provide more details?" passes: only the first two
+clauses are read for openers); and any AMBIGUOUS signal under a Title header followed by 60 or more words, which
+reads as a finished post: a bare refusal with a long explanation (also with a Shape line and 200+ words: "I can't
+write this post." and no STRONG cue), an apology with a "write a post" refusal that names no material and points at
+nothing ("Sorry, I can't write a cheerful post this week."), an apology with "no story to write" about a named
+thing ("Sorry, there is no story to write about this clip."), any refusal after a soft apology only
+("Unfortunately, I cannot write a post about this."), and a request for material after a colon or semicolon whose
+lead-in has no apology or writing/asking word ("Note: could you share more details?").
 
 Known false positive classes (the tests cover the constructed cases in ``tests/test_post_guard.py``, not every
 real post, so other classes may exist): an AMBIGUOUS opening of a post with fewer than 60 words after its sentence
@@ -96,7 +104,12 @@ real post, so other classes may exist): an AMBIGUOUS opening of a post with fewe
 or of a post whose title is the body's own opening line (no Title header); and any STRONG signal in the opening
 clauses of a real post, which flags however long the post: a real apology before a bare own-text refusal ("Sorry,
 I can't write this post. ..."), named material ("I can't write this post from the transcript"), a request for
-material as its own sentence ("Could you give me more details about where it hurts?" opening a post), an
+material as its own sentence ("Could you give me more details about where it hurts?" opening a post), a STRONG
+opener quoted after a colon ("My coach texted me: I don't have enough information to write your race plan.", "The
+sign at kilometre 30: post not written, legs gone."), a quoted request whose lead-in holds an apology or a
+writing/asking word anywhere, not only as an apology ("I was afraid of one question from my physio: could you give
+me more details about where it hurts?"), a quoted request after a line break (the line break ends the sentence, so
+"My physio, last week:" then a new line with the question reads as a request opening its own sentence), an
 assistant marker, a status heading, and the requester phrases in the first three clauses.
 
 Length alone is not a signal: real posts of 60 to 190 body words are valid (``SHAPE_LIMITS`` in
@@ -164,6 +177,27 @@ _SOFT_APOLOGY = re.compile(r"^unfortunately\b|^(?:i'm|i am|im) afraid\b")
 # quoted speech ("I am sorry, but before I can write this: could you share more details?").
 _APOLOGY_WORD = re.compile(
     r"\b(?:sorry|apologi[sz]e|apologies|unfortunately|afraid|lo siento|lamento|disculpa(?:me)?|perdon(?:a|ame)?)\b"
+)
+# A lead-in about the writing or the asking itself: the request after it is the writer's, not quoted speech ("Before I
+# write this: could you share more details?", "Quick question: ...", "Antes de escribir: ..."). "asked" is not here:
+# "She asked: could you give me more details?" reports someone else.
+_WRITER_LEAD_IN = re.compile(
+    r"\b(?:write|writing|post|blog|draft|article|question|questions|ask|asking"
+    r"|escribir|escribo|escriba|redactar|entrada|articulo|pregunta|preguntas|preguntar|preguntarte)\b"
+)
+# A pointer at the requester's input right after the refused text, ending the clause (an adverb such as "yet" may
+# follow): "I'm sorry, but I can't write a blog post about this.", "... based on what you've shared", "Lo siento, pero
+# no puedo escribir una entrada sobre esto." With a real apology it is STRONG, like named material. "this week",
+# "this year", "this time" and "about this race" are not pointers: "Sorry, I can't write a cheerful post this week."
+# stays AMBIGUOUS.
+_POINTER_END = (r"(?: (?:yet|now|right now|today|either|anymore|any more|for now|at the moment|todavia|aun|ahora|hoy"
+                r"|por ahora|tampoco))?[\"')\s.!?;:…]*$")
+_POINTER = re.compile(
+    rf"\b(?:about|from|on|with|based on|out of|for) this{_POINTER_END}"
+    r"|\b(?:from|based on|with|out of|on|about) what you(?:'ve| have)? (?:shared|sent|given|provided|gave)(?: me)?\b"
+    rf"|\b(?:sobre|de|con|a partir de|basad[oa] en) esto{_POINTER_END}"
+    r"|\b(?:con|a partir de|sobre|de) lo que me (?:has )?(?:compartiste|enviaste|diste|pasaste|compartido|enviado"
+    r"|dado|pasado)\b"
 )
 _LEAD_IN = re.compile(
     r"^(?:regrettably|however|honestly|lamentablemente|desafortunadamente"
@@ -390,6 +424,7 @@ def _opener_reason(sentence: str, apology_before: int = _NO_APOLOGY,
     weak = False  # a signal that flags only after an apology
     bare = False  # a signal that flags with no apology, but only as AMBIGUOUS
     weak_ask = False  # a request for material in reported speech, no apology, no requester noun: AMBIGUOUS
+    pointer = False  # a "write a post" refusal that points at the requester's input ("about this")
     if _ASSISTANT.match(s):
         why = "assistant self-reference"
     elif _NOT_WRITTEN.match(s):
@@ -415,12 +450,15 @@ def _opener_reason(sentence: str, apology_before: int = _NO_APOLOGY,
             why, bare = "refusal to write", True  # the text itself as a sentence-final object, or "decline to write"
         elif _WRITE_TEXT.search(clause) and not _personal(s, clause):
             why, weak = "refusal to write", not _MATERIAL_REF.search(s)
+            pointer = weak and bool(_POINTER.search(clause.strip()))
     if why is None or (weak and not apology):
         return None
     # A signal that flags only through an apology is AMBIGUOUS whatever the apology: "Sorry, I can't write a cheerful
     # post this week." may open a finished post. A real apology still makes a bare own-text refusal STRONG ("I'm
     # sorry, but I can't write this post." flags in a finished post); so does named material (``weak`` is False).
-    ambiguous = weak or weak_ask or (bare and apology < _STRONG)
+    # A pointer at the requester's input ("about this", "based on what you've shared") after a real apology is STRONG.
+    # After a soft apology it stays AMBIGUOUS ("Unfortunately, I cannot write a post about this." passes at 60 words).
+    ambiguous = (weak and not (pointer and apology == _STRONG)) or weak_ask or (bare and apology < _STRONG)
     return (f"apology with {why}" if apology else why), ambiguous
 
 
@@ -541,9 +579,11 @@ def _finished_post(title: str, body: str, after: list[str]) -> bool:
 
 def _reported(clauses: list[tuple[str, int]], i: int) -> bool:
     """Clause ``i`` follows a ":" or ";" in its sentence (quoted or reported speech) and no earlier clause of that
-    sentence holds an apology."""
+    sentence holds an apology word or a lead-in about the writing or the asking (``_WRITER_LEAD_IN``: "Before I
+    write this:", "Quick question:", "Antes de escribir:"). Both are word matches anywhere in those clauses: "I was
+    afraid of one question from my physio: could you ...?" is not reported speech to this rule."""
     before = [c for c, k in clauses[:i] if k == clauses[i][1]]
-    return bool(before) and not any(_APOLOGY_WORD.search(c) for c in before)
+    return bool(before) and not any(_APOLOGY_WORD.search(c) or _WRITER_LEAD_IN.search(c) for c in before)
 
 
 def non_post_reason(title: str | None, body: str | None) -> str | None:
