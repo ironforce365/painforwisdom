@@ -12,6 +12,8 @@ from pipeline.nodes.validators.shared import check, verdict_from
 from pipeline.post_guard import non_post_reason_for_markdown
 from pipeline.state import State
 
+POST_CHECK = "blog_post.md is a post"  # passes with the override note as detail; the summarizer shows that note
+
 
 def fetch_page_blocks(page_id_str: str) -> List[Dict[str, Any]]:
     """Thin wrapper around pipeline.notion_client.fetch_page_blocks.
@@ -40,9 +42,9 @@ def _audit(state: State) -> List[Dict[str, Any]]:
         if reason and state.get("run_dir") and post_override.honours_markdown(Path(state["run_dir"]), text):
             # An operator accepted exactly this text (python -m pipeline.post_override); an edit fails again.
             record = post_override.load(Path(state["run_dir"])) or {}
-            findings.append(check("blog_post.md is a post", True, post_override.note(record)))
+            findings.append(check(POST_CHECK, True, post_override.note(record)))
         else:
-            findings.append(check("blog_post.md is a post", reason is None, reason or ""))
+            findings.append(check(POST_CHECK, reason is None, reason or ""))
 
     bu = state.get("notion_blog_url", "")
     findings.append(check("Notion blog page URL recorded", bool(bu), str(bu)))

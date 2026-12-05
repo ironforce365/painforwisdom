@@ -25,6 +25,7 @@ import pipeline.publish as publish  # noqa: E402
 from pipeline import graph as pgraph  # noqa: E402
 from pipeline import post_override, publishing_config, retry, run  # noqa: E402
 from pipeline.nodes.validators.branch_wordpress import node_bv_wordpress  # noqa: E402
+from pipeline.nodes.validators.summarizer import node_summarizer  # noqa: E402
 from pipeline.nodes.wordpress_draft import node_wordpress_draft  # noqa: E402
 from pipeline.nodes.writer import WriterOutputError, node_writer  # noqa: E402
 from pipeline.publish import package, run_target  # noqa: E402
@@ -279,6 +280,59 @@ def test_bv_wordpress_without_a_record_still_fails(tmp_path):
     (rd / "painforwisdom-writer").mkdir(parents=True)
     (rd / post_override.BLOG_POST).write_text(FLAGGED.replace("**Shape:** reflection\n\n", ""))
     assert _bv(rd)["branch_verdict_wordpress"] == "FAIL"
+
+
+# --- run summary and notification ------------------------------------------------------------------------------
+
+def _summarize(rd: Path, sent: list) -> str:
+    """bv_wordpress (real) on the run, the other branches passing, then the summarizer (Telegram stubbed)."""
+    bv = _bv(rd)
+    state = {
+        "run_id": "rid", "run_dir": str(rd), "transcript_path": "/x/transcript_2026-11-18.txt",
+        "video_date": "2026-11-18", "content_quality": "Strong", "vault_entry_slug": "mile-nineteen",
+        "blog_post_title": "mile nineteen", "blog_post_path": str(rd / post_override.BLOG_POST),
+        "notion_blog_url": "https://www.notion.so/foo-abc123", "notion_task_count": 0, "research_csv_path": "",
+        "wordpress_skipped": True, "wordpress_skip_reason": "manual", "image_extraction_failed": True,
+        "youtube_skipped": True, "youtube_skip_reason": "dormant",
+        "branch_validations_done": ["research", "wordpress", "youtube"],
+        "pre_findings": [], "pre_verdict": "PASS", "branch_findings_research": [], "branch_verdict_research": "PASS",
+        "branch_findings_youtube": [], "branch_verdict_youtube": "PASS",
+        "branch_findings_wordpress": bv["branch_findings_wordpress"],
+        "branch_verdict_wordpress": bv["branch_verdict_wordpress"],
+    }
+    with patch("pipeline.nodes.validators.summarizer.telegram_send", side_effect=lambda text: sent.append(text) or 0):
+        out = node_summarizer(state)
+    assert out["validator_verdict"] == "PASS"
+    return Path(out["pipeline_summary_path"]).read_text()
+
+
+def _writer_line(text: str) -> str:
+    return next(line for line in text.splitlines() if line.startswith("Stage 3 — blog writer:"))
+
+
+def test_the_override_shows_in_the_run_summary_and_the_notification(tmp_path):
+    rd = _rejected_run(tmp_path)
+    assert _override(rd, "--by", "operator") == 0
+    sent: list = []
+    summary = _summarize(rd, sent)
+    record = post_override.load(rd)
+    expected = f"Stage 3 — blog writer:       ✓ blog_post.md ('mile nineteen') — {post_override.note(record)}"
+    assert _writer_line(summary) == expected
+    assert len(sent) == 1 and _writer_line(sent[0]) == expected
+    assert summary.startswith("🎉 Pipeline PASS") and sent[0].startswith("🎉 Pipeline PASS")
+    assert "Audit findings" not in sent[0]  # a passing finding, not a failure: no new status
+    assert "non-post guard overridden by operator at " in expected and f"reason: {REASON}" in expected
+
+
+def test_a_run_without_an_override_has_the_same_summary_as_before(tmp_path):
+    rd = tmp_path / "rd"
+    (rd / "painforwisdom-writer").mkdir(parents=True)
+    (rd / post_override.BLOG_POST).write_text(_post(POST_BODY))
+    sent: list = []
+    summary = _summarize(rd, sent)
+    expected = "Stage 3 — blog writer:       ✓ blog_post.md ('mile nineteen')"
+    assert _writer_line(summary) == expected and _writer_line(sent[0]) == expected
+    assert "overridden" not in summary and "overridden" not in sent[0]
 
 
 # --- package build, validate_fields, run_target ------------------------------------------------------------------
