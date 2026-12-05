@@ -1,5 +1,6 @@
 // Graph navigation (spec 2026-11-05-console-end-to-end §4, N4).
 import { test, expect, freshServerState } from '../fixtures.js';
+import { graphSettled } from '../graph-settled.js';
 
 const WIDTHS = [[1280, 720], [3440, 1440]];
 const zoom = async (page) => Number(await page.locator('[data-testid="dag"] svg.dag-svg').getAttribute('data-zoom'));
@@ -9,11 +10,12 @@ const center = async (loc) => {
   return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
 };
 
-async function ready(page, run = 'fx-done') {
+async function ready(page) {
   await page.emulateMedia({ reducedMotion: 'reduce' }); // a shake or pulse must not move a bounding box
-  await page.goto(`/#/runs/${run}`);
+  await page.goto('/#/runs/fx-done');
   await expect(page.getByTestId('node-writer')).not.toHaveAttribute('data-state', 'pending');
   await expect.poll(() => zoom(page)).toBeGreaterThan(0);
+  await graphSettled(page);
 }
 
 async function expectAllInside(page) {
@@ -246,6 +248,7 @@ test('[DT-N4] the graph fits when shown again after another view at another size
   await expect(page.getByTestId('logs')).toBeVisible();
   await page.getByTestId('view-tab-graph').click();
   await expect.poll(() => zoom(page)).toBeGreaterThan(0);
+  await graphSettled(page);
   await expectAllInside(page);
 });
 
