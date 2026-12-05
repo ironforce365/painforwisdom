@@ -6,7 +6,8 @@ The writer picks a post shape (story, reflection, lesson, technical) and names
 it on a ``**Shape:**`` line, which is removed before blog_post.md is written.
 Body length is checked against per-shape limits (SHAPE_LIMITS); output that reads
 as a refusal rather than a post (pipeline.post_guard), a missing shape or an
-out-of-range length raises WriterOutputError and keeps the raw output.
+out-of-range length raises WriterOutputError and keeps the raw output. After a non-post false positive an operator
+can accept that kept output (``python -m pipeline.post_override``); a retry of this node then uses it, no model call.
 """
 from __future__ import annotations
 
@@ -25,6 +26,7 @@ from pipeline.runtime import (
     load_agent_prompt,
     run_telemetry_path,
 )
+from pipeline import post_override
 from pipeline.post_guard import non_post_reason
 from pipeline.state import State
 from pipeline.publish.post_text import SHAPE_LINE, post_excerpt, split_post
@@ -214,6 +216,12 @@ def _check_post(text: str) -> tuple[str, int]:
         raise WriterOutputError(
             f"writer: output is {reason}; it is neither a post nor a {DECLINE_MARKER} decline. Retry the writer."
         )
+    return _check_shape_and_length(text)
+
+
+def _check_shape_and_length(text: str) -> tuple[str, int]:
+    """(shape, body words); WriterOutputError if the shape is missing or the length is off. Also what
+    ``pipeline.post_override`` requires of an output it accepts past the non-post guard."""
     shape = _parse_shape(text)
     if shape is None:
         raise WriterOutputError(
@@ -294,6 +302,11 @@ def node_writer(state: State) -> Dict[str, Any]:
     t0 = time.time()
     print("[writer] start")
 
+    run_dir = Path(state["run_dir"])
+    accepted = post_override.accepted_output(run_dir)
+    if accepted is not None:
+        return _accepted_post(state, accepted, t0)
+
     system_prompt = _build_system_prompt()
     date_mmddyy = _yyyymmdd_to_mmddyy(state.get("video_date", ""))
     cross_post_context = _build_cross_post_context(
@@ -320,7 +333,6 @@ def node_writer(state: State) -> Dict[str, Any]:
     model = os.environ.get("PIPELINE_MODEL", DEFAULT_MODEL)
     result = call_llm(model, system_prompt, user_msg, max_tokens=3000)
     text = result["text"]
-    run_dir = Path(state["run_dir"])
     out_dir = run_dir / "painforwisdom-writer"
     out_dir.mkdir(parents=True, exist_ok=True)
     usage = {
@@ -350,6 +362,25 @@ def node_writer(state: State) -> Dict[str, Any]:
                       duration_s=round(time.time() - t0, 2), **usage, rejected=str(exc))
         raise WriterOutputError(f"{exc} Raw output: {rejected}") from None
 
+    return _post_result(state, out_dir, text, shape, word_count, t0, usage)
+
+
+def _accepted_post(state: State, text: str, t0: float) -> Dict[str, Any]:
+    """The kept output an operator accepted with ``python -m pipeline.post_override`` (a non-post false positive):
+    no model call; every writer check but the non-post guard still applies."""
+    record = post_override.load(Path(state["run_dir"])) or {}
+    print(f"[writer] {post_override.note(record)}")
+    if LINK_MARKER in text:  # the override never accepted one; kept in case the checks ever change order
+        raise WriterOutputError(f"writer: the accepted output contains a {LINK_MARKER}...]] marker. Retry the writer.")
+    shape, word_count = _check_shape_and_length(text)
+    out_dir = Path(state["run_dir"]) / "painforwisdom-writer"
+    return _post_result(state, out_dir, text, shape, word_count, t0,
+                        {"non_post_override": post_override.RECORD, "overridden": record.get("detector_reason")})
+
+
+def _post_result(state: State, out_dir: Path, text: str, shape: str, word_count: int, t0: float,
+                 usage: Dict[str, Any]) -> Dict[str, Any]:
+    date_mmddyy = _yyyymmdd_to_mmddyy(state.get("video_date", ""))
     title, body = _parse_title_and_body(_strip_shape_line(text))
     # Same reading as both blog package builders: the Excerpt block, else the body's opening words.
     excerpt = post_excerpt(body)

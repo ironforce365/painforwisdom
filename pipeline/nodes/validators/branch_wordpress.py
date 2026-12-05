@@ -7,6 +7,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Dict, List
 
+from pipeline import post_override
 from pipeline.nodes.validators.shared import check, verdict_from
 from pipeline.post_guard import non_post_reason_for_markdown
 from pipeline.state import State
@@ -34,8 +35,14 @@ def _audit(state: State) -> List[Dict[str, Any]]:
     if bp and Path(bp).is_file():
         # The writer rejects a non-post already (writer._check_post); this catches a blog_post.md that reached
         # the branch another way (a run resumed past the writer, an edited file), so it never ends PASS.
-        reason = non_post_reason_for_markdown(Path(bp).read_text(errors="replace"))
-        findings.append(check("blog_post.md is a post", reason is None, reason or ""))
+        text = Path(bp).read_text(errors="replace")
+        reason = non_post_reason_for_markdown(text)
+        if reason and state.get("run_dir") and post_override.honours_markdown(Path(state["run_dir"]), text):
+            # An operator accepted exactly this text (python -m pipeline.post_override); an edit fails again.
+            record = post_override.load(Path(state["run_dir"])) or {}
+            findings.append(check("blog_post.md is a post", True, post_override.note(record)))
+        else:
+            findings.append(check("blog_post.md is a post", reason is None, reason or ""))
 
     bu = state.get("notion_blog_url", "")
     findings.append(check("Notion blog page URL recorded", bool(bu), str(bu)))
