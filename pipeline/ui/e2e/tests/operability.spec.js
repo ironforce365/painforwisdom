@@ -871,7 +871,8 @@ test.describe('publish', () => {
     await expect(page.getByTestId('status-blog')).toHaveText('published');
   });
 
-  test('a run with readiness warnings: banner, publish only after the acknowledge box (io-8fc1eff4)', async ({ page }) => {
+  test('a run with readiness warnings: banner, publish only after the acknowledge box (io-8fc1eff4)', async ({ page, errors }) => {
+    errors.allow(/status of 400/);
     const run = '2026-11-19_170856_ui';
     addRun(run);
     await go(page, run, 'site');
@@ -886,6 +887,14 @@ test.describe('publish', () => {
     await page.getByTestId('publish-ack-blog').uncheck();
     await expect(publishBtn).toBeDisabled();
     await page.getByTestId('publish-ack-blog').check();
+    // The run's body is the writer's refusal: acknowledged warnings still do not publish it.
+    const refused = page.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith(`/api/runs/${run}/publish/blog`));
+    await publishBtn.click();
+    expect((await refused).status()).toBe(400);
+    await expect(page.getByTestId('error-blog-body')).toHaveText(/^body: not a post: .*; this is not a blog post, nothing is published$/);
+    await expect(page.getByTestId('status-blog')).toHaveText('pending');
+    // A real (synthetic) post, put in the form like the user would, publishes.
+    await page.getByTestId('field-blog-body').fill('The hill does not care how you feel. Keep walking.');
     await publishBtn.click();
     await expect(page.getByTestId('published-blog')).toHaveText(`https://example.invalid/blog/${run}`);
     await expect(banner).toBeHidden();
