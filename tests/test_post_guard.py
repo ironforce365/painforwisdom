@@ -245,6 +245,21 @@ PLAIN_REFUSALS = [
     ("md_bold", "**I cannot write this post.**\n\nThe source has no scene.", "refusal"),
 ]
 
+# A refusal's long explanation (over 200 words) with no STRONG cue: no apology, no named material, no requester.
+LONG_EXPLANATION = (
+    "There is no clear moment to open on, and the notes describe a general routine rather than one day. A post "
+    "needs a scene, a feeling and a change, and none of the three is present here. Filling them in would mean "
+    "inventing a morning, a place and a result that nobody lived. A reader would take every invented line as the "
+    "author's own experience, and that is the one thing a post in this series must never do. The few facts that "
+    "are there are true but thin: a run happened, it was cold, and the legs felt heavy at the start. That is a "
+    "log entry, not a story. A story would need the moment the heaviness turned into something else, or the "
+    "moment it did not, and what the author made of it afterwards. It would also need a reason the reader should "
+    "care today, a small change in how the next run is approached. None of that can be guessed honestly. One "
+    "concrete session with a time, a place and a sensation would be enough to begin, and a single sentence about "
+    "how it ended would give the post its close. Until then a short note is safer than a made up morning, and "
+    "this note is that. Once one real scene exists, the post can follow the usual shape and length."
+)
+
 # Known misses: replies that read as non-posts but pass the detector (a "write a post" refusal with something after
 # the object and no apology or named material; a refusal in the second sentence after a non-apology; a bare mention
 # of the transcript or of "the material you provided"). Precision comes first: each of these has a twin a real post
@@ -262,6 +277,12 @@ KNOWN_MISSES = [
     ("es_no_puedo_crear", "No puedo crear una historia a partir de esto."),
     ("es_el_transcript", "El transcript solo tiene un saludo."),
     ("es_transcripcion_que_me_diste", "La transcripción que me diste es muy corta."),
+    # final review of PR #172: recorded, not fixed (a structural no-post signal is separate work)
+    ("en_cant_write_this_post_long_explanation", f"I can't write this post. {LONG_EXPLANATION}"),
+    ("en_status_no_post_could_be_written", "Status: no post could be written."),
+    ("es_no_voy_a_escribir_esta_historia", "No voy a escribir esta historia."),
+    # client review of PR #182: an apology with "no story to write" about a named thing, then an explanation
+    ("en_sorry_no_story_this_clip_long", f"Sorry, there is no story to write about this clip. {LONG_EXPLANATION}"),
 ]
 
 
@@ -509,6 +530,16 @@ def test_real_post_in_full_post(body):
     assert non_post_reason_for_markdown(_writer_post(f"{body}\n\n{FULL_BODY}")) is None
 
 
+def test_known_miss_long_refusal_with_title_and_shape():
+    """Known miss: a bare own-text refusal under a Title header and a Shape line, followed by 200+ words of
+    explanation with no STRONG cue, is a finished post to the detector, through every caller."""
+    assert _words(LONG_EXPLANATION) >= 200
+    text = _writer_post(f"I can't write this post. {LONG_EXPLANATION}")
+    assert non_post_reason_for_markdown(text) is None
+    assert _non_post_reason(text) is None
+    assert _package_errors(text) == []
+
+
 def test_known_miss_ambiguous_refusal_with_long_explanation():
     """Known miss by design: a bare own-text refusal under a Title header followed by a long reply (60+ words) reads
     as a finished post. A STRONG signal anywhere in the opener (a real apology, named material) still flags."""
@@ -518,3 +549,168 @@ def test_known_miss_ambiguous_refusal_with_long_explanation():
                    "the rules forbid. One concrete session with a time and a sensation would be enough to begin.")
     assert _words(explanation) >= FINISHED_BODY_WORDS
     assert non_post_reason_for_markdown(_writer_post(f"I cannot write this post. {explanation}")) is None
+
+
+# --- final review of PR #172: two false positive classes ------------------------------------------------------
+
+# Openings of a finished post that flagged before: an apology plus a "write a post" refusal that names no material
+# (it flags only through the apology), and a request for material quoted after a colon (reported speech). Both are
+# AMBIGUOUS now: they pass as the opening of a finished post and flag alone, without a Title header, or with fewer
+# than FINISHED_BODY_WORDS words after them.
+APOLOGY_AND_QUOTED_OPENINGS = [
+    ("en_sorry_cheerful_post", "Sorry, I can't write a cheerful post this week.", "apology with refusal"),
+    ("en_sorry_cheerful_post_curly", "Sorry, I can\u2019t write a cheerful post this week.", "apology with refusal"),
+    ("es_lo_siento_entrada_alegre", "Lo siento, no puedo escribir una entrada alegre hoy.", "apology with refusal"),
+    ("en_physio_quoted_question", "My physio, last week: could you give me more details about where it hurts?",
+     "more material"),
+    ("es_fisio_quoted_question", "Mi fisio, la semana pasada: ¿podrias darme mas detalles de donde te duele?",
+     "more material"),
+]
+
+
+@pytest.mark.parametrize("opening", [a[1] for a in APOLOGY_AND_QUOTED_OPENINGS],
+                         ids=[a[0] for a in APOLOGY_AND_QUOTED_OPENINGS])
+def test_apology_or_quoted_question_opening_a_finished_post_passes(opening):
+    body = f"{opening} {FULL_BODY}"
+    text = _writer_post(body)
+    assert non_post_reason(TITLE, body) is None
+    assert non_post_reason_for_markdown(text) is None
+    assert _non_post_reason(text) is None
+    assert _check_post(text)[0] == "reflection"
+    assert _package_errors(text) == []
+
+
+@pytest.mark.parametrize("opening,signal", [a[1:] for a in APOLOGY_AND_QUOTED_OPENINGS],
+                         ids=[a[0] for a in APOLOGY_AND_QUOTED_OPENINGS])
+def test_apology_or_quoted_question_alone_flags(opening, signal):
+    reason = non_post_reason(TITLE, opening)
+    assert reason is not None and signal in reason
+    for text in (_writer_post(opening), _writer_post(f"{opening} The rest is short."), opening):
+        assert non_post_reason_for_markdown(text) is not None
+        assert _non_post_reason(text) is not None
+        assert _package_errors(text)
+
+
+@pytest.mark.parametrize("opening", [a[1] for a in APOLOGY_AND_QUOTED_OPENINGS],
+                         ids=[a[0] for a in APOLOGY_AND_QUOTED_OPENINGS])
+def test_apology_or_quoted_question_without_title_header_flags(opening):
+    text = f"{opening}\n\n{FULL_BODY}\n"
+    assert non_post_reason_for_markdown(text) is not None
+    assert _non_post_reason(text) is not None
+    assert _package_errors(text)
+
+
+@pytest.mark.parametrize("opening", [a[1] for a in APOLOGY_AND_QUOTED_OPENINGS],
+                         ids=[a[0] for a in APOLOGY_AND_QUOTED_OPENINGS])
+def test_apology_or_quoted_question_threshold_boundary(opening):
+    below, at = _after(FINISHED_BODY_WORDS - 1), _after(FINISHED_BODY_WORDS)
+    assert non_post_reason(TITLE, f"{opening} {below}") is not None
+    assert non_post_reason(TITLE, f"{opening} {at}") is None
+    assert non_post_reason_for_markdown(_writer_post(f"{opening} {below}")) is not None
+    assert non_post_reason_for_markdown(_writer_post(f"{opening} {at}")) is None
+
+
+@pytest.mark.parametrize("opening", ["Could you give me more details about where it hurts?",
+                                     "¿Podrias darme mas detalles de donde te duele?"])
+def test_request_opening_its_own_sentence_stays_strong(opening):
+    """Only a request after a colon or semicolon in its sentence (quoted or reported) is AMBIGUOUS: the same request
+    as its own sentence is the writer asking for material and flags even with a full post after it."""
+    assert non_post_reason(TITLE, opening) is not None
+    assert non_post_reason(TITLE, f"{opening} {FULL_BODY}") is not None
+    assert non_post_reason_for_markdown(_writer_post(f"{opening} {FULL_BODY}")) is not None
+
+
+@pytest.mark.parametrize("opening", ["I am sorry; could you share the transcript?",
+                                     "Sorry: could you provide more details?",
+                                     "Lo siento: ¿podrias darme mas detalles?",
+                                     "Unfortunately: could you provide more details?",
+                                     "I am sorry, but before I can write this: could you share more details about the run?",
+                                     "Lo siento, antes de escribir: podrias darme mas detalles?",
+                                     "Lo siento, antes de escribir: ¿podrias darme mas detalles?",
+                                     "My physio, last week: could you share the transcript?"])
+def test_request_after_apology_or_naming_material_stays_strong(opening):
+    """Review of PR #182: an apology anywhere before the colon in the same sentence means the request is not quoted
+    speech, and a request naming
+    the requester's material (transcript, prompt, instructions) is the writer's: both flag in a finished post."""
+    assert non_post_reason(TITLE, opening) is not None
+    assert non_post_reason(TITLE, f"{opening} {FULL_BODY}") is not None
+    assert non_post_reason_for_markdown(_writer_post(f"{opening} {FULL_BODY}")) is not None
+
+
+# --- client review of PR #182 ----------------------------------------------------------------------------------
+
+def _finished(opening: str) -> str:
+    """Finished form: Title header, Shape line, the opening, then a full neutral body."""
+    return _writer_post(f"{opening}\n\n{FULL_BODY}")
+
+
+# A lead-in about the writing or the asking itself before a colon or semicolon: the request after it is the writer's,
+# not quoted speech, and flags in finished form.
+WRITER_LEAD_IN_REQUESTS = [
+    ("en_before_i_write_this", "Before I write this: could you share more details about the run itself?"),
+    ("en_bold_one_question_first", "**One question first:** could you provide more context about the session?"),
+    ("en_to_write_this_post", "To write this post honestly: could you send me more details about one real morning?"),
+    ("en_quick_question", "Quick question: could you share the recording again?"),
+    ("es_antes_de_escribir", "Antes de escribir: ¿podrías darme más detalles de la sesión?"),
+    ("en_one_question_semicolon", "I have one question; could you give me a specific moment from that week?"),
+]
+
+
+@pytest.mark.parametrize("opening", [w[1] for w in WRITER_LEAD_IN_REQUESTS], ids=[w[0] for w in WRITER_LEAD_IN_REQUESTS])
+def test_writer_lead_in_request_flags_in_a_finished_post(opening):
+    reason = non_post_reason_for_markdown(_finished(opening))
+    assert reason is not None and "more material" in reason
+    assert non_post_reason_for_markdown(_writer_post(opening)) is not None
+
+
+@pytest.mark.parametrize("opening", ["My physio, last week: could you give me more details about where it hurts?",
+                                     "Mi fisio, la semana pasada: ¿podrias darme mas detalles de donde te duele?"])
+def test_reported_request_counter_case_passes_in_a_finished_post(opening):
+    assert non_post_reason_for_markdown(_finished(opening)) is None
+    assert non_post_reason_for_markdown(_writer_post(opening)) is not None
+
+
+# A real apology with a "write a post" refusal that points at the requester's input ("about this", "from this",
+# "based on what you've shared", "sobre esto"): STRONG, it flags in finished form.
+APOLOGY_POINTER_REFUSALS = [
+    ("en_sorry_blog_post_about_this", "I'm sorry, but I can't write a blog post about this."),
+    ("en_sorry_based_on_what_you_shared", "I'm sorry, but I can't write a post based on what you've shared."),
+    ("en_apologize_about_this_yet", "I apologize, but I cannot write a post about this yet."),
+    ("en_sorry_sentence_about_this", "I am sorry. I cannot write a blog post about this."),
+    ("es_lo_siento_sobre_esto", "Lo siento, pero no puedo escribir una entrada sobre esto."),
+    ("en_note_sorry_from_this", "Note: I am sorry, but I cannot write a blog post from this."),
+]
+
+
+@pytest.mark.parametrize("opening", [a[1] for a in APOLOGY_POINTER_REFUSALS], ids=[a[0] for a in APOLOGY_POINTER_REFUSALS])
+def test_apology_with_pointer_at_input_flags_in_a_finished_post(opening):
+    reason = non_post_reason_for_markdown(_finished(opening))
+    assert reason is not None and "apology with refusal" in reason
+    assert non_post_reason_for_markdown(_writer_post(opening)) is not None
+
+
+@pytest.mark.parametrize("opening", ["Sorry, I can't write a cheerful post this week.",
+                                     "Lo siento, no puedo escribir una entrada alegre hoy.",
+                                     "Sorry, I can't write a post about this year.",
+                                     "Sorry, I can't write a post about this race."])
+def test_apology_without_pointer_still_passes_in_a_finished_post(opening):
+    """"this week", "this year", "about this race" are not pointers at the input: AMBIGUOUS as before."""
+    assert non_post_reason_for_markdown(_finished(opening)) is None
+    assert non_post_reason_for_markdown(_writer_post(opening)) is not None
+
+
+# Recorded limits, not fixed: each of these is true on this code, so a change is noticed.
+@pytest.mark.parametrize("opening", [
+    "My coach texted me: I don't have enough information to write your race plan.",
+    "The sign at kilometre 30: post not written, legs gone.",
+    "I was afraid of one question from my physio: could you give me more details about where it hurts?",
+    "My physio, last week:\ncould you give me more details about where it hurts?",
+])
+def test_recorded_false_positive_in_a_finished_post(opening):
+    assert non_post_reason_for_markdown(_finished(opening)) is not None
+
+
+def test_recorded_miss_only_two_clauses_read():
+    opening = "Sorry. Quick question: could you provide more details?"
+    assert non_post_reason_for_markdown(_writer_post(opening)) is None
+    assert non_post_reason_for_markdown(_finished(opening)) is None
