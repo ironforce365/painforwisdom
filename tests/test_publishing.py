@@ -255,6 +255,16 @@ def _settled(client: TestClient, run: str, target: str) -> dict:
     raise AssertionError("publisher did not settle")
 
 
+def _wait_lock_gone(rd: Path, target: str, timeout: float = 5.0) -> None:
+    """The publisher writes its result before it releases the lock (in a finally): poll, do not sample once."""
+    lock = package.lock_path(rd, target)
+    deadline = time.monotonic() + timeout
+    while lock.exists():
+        if time.monotonic() >= deadline:
+            raise AssertionError(f"waited {timeout}s for the {target} publish lock {lock} to be released; it still exists")
+        time.sleep(0.02)
+
+
 @pytest.mark.parametrize("title,status", [("Edited", "published"), ("FAIL", "failed")])
 def test_fake_publisher_end_to_end(processed, tmp_path, title, status):
     client = client_for(processed, tmp_path, runner="fake")
@@ -263,7 +273,7 @@ def test_fake_publisher_end_to_end(processed, tmp_path, title, status):
     assert r.status_code == 202
     pkg = _settled(client, "fx-published", "youtube")
     assert pkg["status"] == status
-    assert not package.lock_path(rd_of(processed, "fx-published"), "youtube").exists()
+    _wait_lock_gone(rd_of(processed, "fx-published"), "youtube")
     if status == "published":
         assert pkg["result"]["url"] == "https://example.invalid/youtube/fx-published"
     else:
