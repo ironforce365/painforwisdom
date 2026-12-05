@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
+from pipeline.nodes.validators.branch_wordpress import POST_CHECK
 from pipeline.runtime import append_metric, run_telemetry_path
 from pipeline.state import State
 from pipeline.telegram import send as telegram_send
@@ -77,6 +78,15 @@ def _image_line(state: State) -> str:
     return "Featured image:              — (none)"
 
 
+def _override_note(state: State) -> str:
+    """The note of a non-post override bv_wordpress honoured (python -m pipeline.post_override): the detail of the
+    passing "blog_post.md is a post" finding, empty without an override (that finding then passes with no detail)."""
+    for f in state.get("branch_findings_wordpress", []) or []:
+        if f.get("name") == POST_CHECK and f.get("ok") and f.get("detail"):
+            return str(f["detail"])
+    return ""
+
+
 def _render_pipeline_summary(state: State, verdict: str) -> str:
     quality = state.get("content_quality", "?")
     csv_rows = "?"
@@ -93,6 +103,9 @@ def _render_pipeline_summary(state: State, verdict: str) -> str:
         notion_line = "Stage 4 — notion blog post:  ⏭ skipped (writer declined)"
     else:
         writer_line = f"Stage 3 — blog writer:       ✓ blog_post.md ({state.get('blog_post_title','?')!r})"
+        override = _override_note(state)
+        if override:
+            writer_line += f" — {override}"
         notion_line = f"Stage 4 — notion blog post:  ✓ {state.get('notion_blog_url','-')}"
     lines = [
         f"{icon} Pipeline {verdict} — {Path(state.get('transcript_path','')).stem}",
