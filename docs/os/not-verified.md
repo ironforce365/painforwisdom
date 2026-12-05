@@ -42,22 +42,38 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
   against a real writer refusal on prod. 65 already published posts were checked by review, 0 flagged.
   The six old done/PASS refusal runs were not reprocessed.
 - **Known gap: the non-post guard misses many refusals by design.** Recall is low by construction
-  (precision first). Ambiguous first-person refusals count only when the text is not a finished post (no
-  Title header, or fewer than 60 words after the sentence): plain refusals flag ("I cannot write this post.",
-  "I won't write the blog post.", "Unfortunately, I cannot write a post about this.", "I must decline to write
-  this post.", "No puedo escribir esta entrada.", "There is no story to write here.") alone or with a short
-  reason (also after a colon or semicolon, or behind a label such as "Note:"), and pass as the opening of a
-  finished post. Remaining false positive class: such an opening in a post with fewer than 60 words after its
-  sentence ("I can't write this story: it isn't over yet." alone), or whose title is the body's own opening line. These pass
-  `non_post_reason`: one of those refusals under a Title header followed by 60+ words of explanation; a "write a
-  post" refusal with words after the object and no apology or named material ("I can't write a blog post
-  from what I was given", "I can't create a story here without inventing details", "No puedo escribir este
-  post con lo que tengo"); a will-not refusal with a reason ("I will not write a post that invents events");
-  a refusal in the second sentence after a non-apology ("Thanks for this. I cannot write a blog post from
-  it"); a bare mention of the transcript or of the requester's material ("The transcript only covers a
-  greeting"); reworded refusals, a thin-input note followed by a post, JSON or code-fenced refusals and
-  third-person descriptions. The list is `KNOWN_MISSES` in `tests/test_post_guard.py`. A structural no-post
-  signal from the writer is a separate follow-up, not built.
+  (precision first). AMBIGUOUS signals count only when the text is not a finished post (no Title header, or
+  fewer than 60 words after the sentence): plain refusals ("I cannot write this post.", "I won't write the blog
+  post.", "Unfortunately, I cannot write a post about this.", "I must decline to write this post.", "No puedo
+  escribir esta entrada.", "There is no story to write here."), any refusal that flags only through its apology
+  ("Sorry, I can't write a cheerful post this week.", "Lo siento, no puedo escribir una entrada alegre hoy."), and
+  a request for material quoted after a colon or semicolon ("My physio, last week: could you give me more details
+  about where it hurts?"). They flag alone or with a short reason (also after a colon or semicolon, or behind a
+  label such as "Note:"), and pass as the opening of a finished post (decisions 2026-12-05).
+  Known false positive classes (constructed cases only; other classes may exist): an AMBIGUOUS opening of a post
+  with fewer than 60 words after its sentence ("I can't write this story: it isn't over yet." alone) or whose
+  title is the body's own opening line; and a STRONG signal in the opening clauses of a real post, whatever its
+  length: a real apology before a bare own-text refusal ("Sorry, I can't write this post. ..."), named material
+  ("... from the transcript"), a request for material as its own sentence ("Could you give me more details about
+  where it hurts?" opening a post), an assistant marker, a status heading, a requester phrase in the first three
+  clauses. These pass `non_post_reason`: any AMBIGUOUS signal under a Title header followed by 60+ words,
+  including a refusal with a Shape line and 200+ words of explanation that opens "I can't write this post." and
+  carries no strong cue, an apology with a "write a post" refusal that names no material ("Note: I am sorry, but
+  I cannot write a blog post from this."), and a request for material after a colon; "Status: no post could be
+  written."; "No voy a escribir esta historia."; a "write a post" refusal with words after the object and no
+  apology or named material ("I can't write a blog post from what I was given", "I can't create a story here
+  without inventing details", "No puedo escribir este post con lo que tengo"); a will-not refusal with a reason
+  ("I will not write a post that invents events"); a refusal in the second sentence after a non-apology
+  ("Thanks for this. I cannot write a blog post from it"); a bare mention of the transcript or of the
+  requester's material ("The transcript only covers a greeting"); reworded refusals, a thin-input note followed
+  by a post, JSON or code-fenced refusals and third-person descriptions. The list is `KNOWN_MISSES` in
+  `tests/test_post_guard.py`. A structural no-post signal from the writer is a separate follow-up, not built.
+- **Known minor gap: the console publish confirm checks only the fields it is sent.** `pipeline/ui/publish.py:confirm`
+  runs `package.validate_fields(pkg, fields)` on the request's fields, not on the package fields merged with them,
+  and `non_post_errors` checks only when both `title` and `body` are there. A confirm that omits `title` or `body`
+  passes that check even when the package body is a refusal. `run_target` still refuses it before the adapter (it checks
+  the written package), so nothing is published; the operator sees the refusal as a failed publish instead of at
+  the confirm. Not fixed.
 - **The ship's Telegram notify from a worktree.** Known to fail for lack of `.env` (kn-6d80c7ef); no
   later ship records it working.
 

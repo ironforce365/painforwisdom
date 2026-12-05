@@ -13,11 +13,15 @@ blocks a real post. The author writes first person about running and pain ("I ca
 lie, the last 5k hurt", "No puedo correr hoy"), so a refusal verb alone never flags.
 
 Two classes of signal. STRONG signals always flag: an empty title or body, a status heading, an assistant marker,
-"says the post was not written", a reference to the requester's material, a refusal after a real apology
-("Sorry", "I apologize", "Lo siento"), and the not-enough-material and ask-for-material openers. AMBIGUOUS
-signals are the bare own-text refusal ("I cannot write this post.", "I must decline to write this post.", "There
-is no story to write here.") and a "write a post" refusal whose only apology is "Unfortunately" or "I'm afraid":
-ambiguous first-person refusals count only when the text is not a finished post, that is when there is no Title
+"says the post was not written", a reference to the requester's material, a bare own-text refusal after a real
+apology ("Sorry, I can't write this post.", "I apologize", "Lo siento"), the not-enough-material openers, and a
+request for material that opens its own sentence ("Could you provide more details?"). AMBIGUOUS signals are the
+bare own-text refusal without a real apology ("I cannot write this post.", "I must decline to write this post.",
+"There is no story to write here."), any refusal that flags only through its apology, soft or real ("Sorry, I
+can't write a cheerful post this week.", "Lo siento, no puedo escribir una entrada alegre hoy.", "Unfortunately,
+I cannot write a post about this."), and a request for material quoted or reported after a ":" or ";" in its
+sentence ("My physio, last week: could you give me more details about where it hurts?"). AMBIGUOUS signals
+count only when the text is not a finished post, that is when there is no Title
 header or fewer than ``FINISHED_BODY_WORDS`` (60) words follow the whole sentence holding the match ("I can't
 write this post. Not yet. Every time I start, my hands shake." opening a full post passes). A sentence ends at
 ".", "!", "?", "…" or a line break, never at ":" or ";". The rules read clauses: the first two clauses (sentences
@@ -41,8 +45,7 @@ as the opening of a finished post). Signals:
     to write the article you want.", "the post you asked for", "I can't produce a story here.", "No puedo
     escribir esta entrada.", "I cannot write this post: there is nothing to work with."), or with "decline to write" ("I must decline to write this post."); both AMBIGUOUS. Any other
     "write a post" clause that names no material of the requester ("from the transcript", "without more
-    information", "fulfill this request") flags only after an apology (AMBIGUOUS if the apology is only
-    "Unfortunately" or "I'm afraid"), in the same clause or as a bare
+    information", "fulfill this request") flags only after an apology, always as AMBIGUOUS, in the same clause or as a bare
     clause right before ("I am sorry. I cannot write a post about this."): "I can't write a post about Sunday
     yet", "I can't create a story out of every run", "No puedo escribir una historia bonita de este maraton" and
     "No voy a escribir un post largo hoy" are the author. Not flagged: "I could not generate anything on the
@@ -57,7 +60,9 @@ as the opening of a finished post). Signals:
     ("There is no story to write here.", "No hay historia que escribir aqui"; AMBIGUOUS without a real
     apology), so "There is no story to write about today" does not flag;
   - a request whose object is material ("could you provide more details", "Podrias compartir la
-    transcripcion"), so "Could you give yourself another moment" does not flag;
+    transcripcion"), so "Could you give yourself another moment" does not flag; AMBIGUOUS when it follows a ":"
+    or ";" in its sentence (quoted or reported speech: "Mi fisio, la semana pasada: ¿podrias darme mas
+    detalles?"), STRONG when it opens its sentence;
   - "Post not written".
   English and Spanish, straight or curly apostrophes, Spanish with or without accents.
 - the first three clauses address the requester rather than the reader, in phrases a post to readers does not
@@ -74,12 +79,22 @@ tengo", "No puedo crear una historia a partir de esto"); a will-not refusal with
 that invents events"); a refusal in the second sentence after a non-apology ("Thanks for this. I cannot write a
 blog post from it"); a bare mention of the transcript or of the requester's material ("The transcript only covers
 a greeting", "The material you provided", "La transcripcion que me diste"); also reworded refusals, a thin-input
-note followed by a post, JSON or code-fenced refusals and third-person descriptions; and an AMBIGUOUS refusal
-under a Title header followed by 60 or more words of explanation, which reads as a finished post.
+note followed by a post, JSON or code-fenced refusals and third-person descriptions; a status line that is not a
+heading ("Status: no post could be written."); a Spanish will-not refusal of a "historia" ("No voy a escribir esta
+historia.", the twin of the author's "No voy a escribir la historia. Voy a correrla otra vez."); and any AMBIGUOUS
+signal under a Title header followed by 60 or more words, which reads as a finished post: a bare refusal with a
+long explanation (also with a Shape line and 200+ words: "I can't write this post." and no STRONG cue), an
+apology with a "write a post" refusal that names no material ("Note: I am sorry, but I cannot write a blog post
+from this."), and a request for material after a colon or semicolon.
 
-Remaining false positive class: an AMBIGUOUS first-person opening of a post with fewer than 60 words after that
-sentence (the writer accepts bodies from 60 words; "I can't write this story: it isn't over yet." standing alone
-is one), or of a post whose title is the body's own opening line.
+Known false positive classes (the tests cover the constructed cases in ``tests/test_post_guard.py``, not every
+real post, so other classes may exist): an AMBIGUOUS opening of a post with fewer than 60 words after its sentence
+(the writer accepts bodies from 60 words; "I can't write this story: it isn't over yet." standing alone is one),
+or of a post whose title is the body's own opening line (no Title header); and any STRONG signal in the opening
+clauses of a real post, which flags however long the post: a real apology before a bare own-text refusal ("Sorry,
+I can't write this post. ..."), named material ("I can't write this post from the transcript"), a request for
+material as its own sentence ("Could you give me more details about where it hurts?" opening a post), an
+assistant marker, a status heading, and the requester phrases in the first three clauses.
 
 Length alone is not a signal: real posts of 60 to 190 body words are valid (``SHAPE_LIMITS`` in
 ``pipeline/nodes/writer.py``), and a short reflection looks like a long refusal by word count; it only decides
@@ -138,7 +153,9 @@ _APOLOGY = re.compile(
     r"|^lo siento(?: mucho)?\b|^lamento\b|^disculpa(?:me)?\b|^perdon(?:a|ame)?\b"
 )
 # "Unfortunately" and "I'm afraid" open real posts too ("Unfortunately, I can't write a happy post about this race."):
-# with only these before it, a refusal is AMBIGUOUS. "Sorry", "I apologize", "Lo siento" stay STRONG.
+# with only these before it, a refusal is AMBIGUOUS. "Sorry", "I apologize", "Lo siento" make a bare own-text refusal
+# STRONG ("Sorry, I can't write this post."); a refusal that flags only through any apology stays AMBIGUOUS ("Sorry,
+# I can't write a cheerful post this week." may open a finished post).
 _SOFT_APOLOGY = re.compile(r"^unfortunately\b|^(?:i'm|i am|im) afraid\b")
 _LEAD_IN = re.compile(
     r"^(?:regrettably|however|honestly|lamentablemente|desafortunadamente"
@@ -351,9 +368,12 @@ def _bare_apology(sentence: str) -> int:
     return _NO_APOLOGY if s else apology
 
 
-def _opener_reason(sentence: str, apology_before: int = _NO_APOLOGY) -> tuple[str, bool] | None:
+def _opener_reason(sentence: str, apology_before: int = _NO_APOLOGY,
+                   reported: bool = False) -> tuple[str, bool] | None:
     """(reason, ambiguous) for an assistant opener, else None. ``ambiguous`` marks an AMBIGUOUS match (module
-    docstring): a bare own-text refusal, or a refusal that flags only through a soft apology."""
+    docstring): a bare own-text refusal without a real apology, a refusal that flags only through an apology (soft
+    or real), or a request for material in reported speech (``reported``: the clause follows a ":" or ";" in its
+    sentence, "My physio, last week: could you give me more details?")."""
     s, apology = _strip_lead_ins(sentence)
     if not s:
         return None
@@ -361,6 +381,7 @@ def _opener_reason(sentence: str, apology_before: int = _NO_APOLOGY) -> tuple[st
     why = None
     weak = False  # a signal that flags only after an apology
     bare = False  # a signal that flags with no apology, but only as AMBIGUOUS
+    weak_ask = False  # a request for material in reported speech: AMBIGUOUS whatever the apology
     if _ASSISTANT.match(s):
         why = "assistant self-reference"
     elif _NOT_WRITTEN.match(s):
@@ -372,6 +393,7 @@ def _opener_reason(sentence: str, apology_before: int = _NO_APOLOGY) -> tuple[st
         bare = not weak
     elif _ASK_MATERIAL.match(s):
         why = "asks for more material"
+        weak_ask = reported  # quoted or reported after a colon: AMBIGUOUS, the opening of a finished post passes
     elif refusal := (_REFUSE_EN.match(s) or _REFUSE_ES.match(s)):
         clause = _clause(s)
         if _REQUESTER_NOUN.search(clause):
@@ -383,7 +405,10 @@ def _opener_reason(sentence: str, apology_before: int = _NO_APOLOGY) -> tuple[st
             why, weak = "refusal to write", not _MATERIAL_REF.search(s)
     if why is None or (weak and not apology):
         return None
-    ambiguous = (weak or bare) and apology < _STRONG
+    # A signal that flags only through an apology is AMBIGUOUS whatever the apology: "Sorry, I can't write a cheerful
+    # post this week." may open a finished post. A real apology still makes a bare own-text refusal STRONG ("I'm
+    # sorry, but I can't write this post." flags in a finished post); so does named material (``weak`` is False).
+    ambiguous = weak or weak_ask or (bare and apology < _STRONG)
     return (f"apology with {why}" if apology else why), ambiguous
 
 
@@ -517,7 +542,8 @@ def non_post_reason(title: str | None, body: str | None) -> str | None:
     sentences = _sentences(body)
     clauses = _clauses(sentences)
     for i, (clause, k) in enumerate(clauses[:2]):
-        found = _opener_reason(clause, apology_before=_bare_apology(clauses[i - 1][0]) if i else _NO_APOLOGY)
+        found = _opener_reason(clause, apology_before=_bare_apology(clauses[i - 1][0]) if i else _NO_APOLOGY,
+                               reported=i > 0 and clauses[i - 1][1] == k)
         if found is None:
             continue
         why, ambiguous = found
