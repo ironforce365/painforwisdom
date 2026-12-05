@@ -122,14 +122,15 @@ _WRITE_TEXT = re.compile(
     r"|\b(?:cumplir con|ayudarte con) (?:esta|tu|la) (?:solicitud|peticion|tarea)\b"
 )
 # The requester's material named next to a refusal: "from the transcript", "based on this material", "without more
-# information", "this request". A "write a post" refusal without it reads like the author ("I can't write a post
+# information", "fulfill this request". A "write a post" refusal without it reads like the author ("I can't write a post
 # about Sunday yet", "No voy a escribir un post largo hoy") and flags only after an apology.
 _MATERIAL_REF = re.compile(
     rf"\b(?:from|based on|out of|with|a partir de|basad[oa] en|con) (?:{_ARTICLE} )?(?:provided |given |supplied )?"
     rf"{_SOURCE}\b"
     r"|\b(?:without|sin) (?:any |more |enough |sufficient |additional |further |mas |suficiente |ningun[oa]? )"
     rf"(?:{_SOURCE}|{_MATERIAL_NOUN})\b"
-    r"|\b(?:this|that|your|the|esta|tu|la) (?:request|task|solicitud|peticion|tarea)\b"
+    r"|\b(?:help with|help you with|fulfill|fulfil|comply with|assist with) (?:this|that|your|the) (?:request|task)\b"
+    r"|\b(?:cumplir con|ayudarte con) (?:esta|tu|la) (?:solicitud|peticion|tarea)\b"
 )
 _REQUESTER_NOUN = re.compile(
     r"\b(?:transcript|transcripts|transcription|transcripcion|transcripciones|prompt|instructions|instrucciones"
@@ -324,25 +325,41 @@ _HEADING_REASON = re.compile(
 _STATUS = re.compile(rf"(?:{_HEADING_POST}|{_HEADING_BARE})(?:(?: ?[:(\-–—] ?)(?P<rest>.*))?")
 _STATUS_TITLE = re.compile(rf"(?:{_HEADING_POST})(?:(?: ?[:(\-–—] ?)(?P<rest>.*))?")
 _MD_HEADING = re.compile(r"^ {0,3}#{1,6}\s+(.+?)[\s#]*$")
-# A bold label is a heading when it stands alone on its line or ends with a stop or colon ("**No post generated.**
-# The input was empty."), not when a sentence runs on after it ("**Not written** yet, this plan").
-_BOLD_START = re.compile(r"^\s*(\*\*|__)(.+?)\1\s*(?:$|(?<=[.:]\*\*)|(?<=[.:]__)|(?=[.:—–-]))")
+# A bold label is a heading when it stands alone on its line or ends with a stop ("**No post generated.** The
+# input was empty."), not when a sentence runs on after it ("**Not written** yet, this plan"). After a colon or
+# dash (inside or after the bold) the rest of the line is the reason and must be about the input:
+# "**Cannot write post:** missing input" flags, "**Not written**: the hill at mile nine" does not.
+_BOLD_START = re.compile(r"^\s*(\*\*|__)(.+?)\1\s*(?:$|(?<=\.\*\*)|(?<=\.__)|(?=[:—–-])|(?<=:\*\*)|(?<=:__))(?P<rest>.*)$")
 
 
-def _status_heading(text: str, pattern: re.Pattern[str]) -> bool:
-    plain = " ".join(_norm(text).split()).strip(" .!")
-    m = pattern.fullmatch(plain)
-    return bool(m) and (not m.group("rest") or bool(_HEADING_REASON.search(m.group("rest"))))
+def _plain(text: str) -> str:
+    return " ".join(_norm(text).split()).strip(" .!")
+
+
+def _status_heading(text: str, pattern: re.Pattern[str], any_reason: bool = False) -> bool:
+    m = pattern.fullmatch(_plain(text))
+    return bool(m) and (any_reason or not m.group("rest") or bool(_HEADING_REASON.search(m.group("rest"))))
 
 
 def _heading_reason(title: str, body: str) -> str | None:
-    """A status label as the title or as the heading that opens the body."""
+    """A status label as the title or as the heading that opens the body.
+
+    When the opening line is also the title, the output had no Title header (the writer and the blog package
+    then take the first line as the title): a status line there flags whatever its reason, since a real post
+    never opens that way. With a real title, the reason must be about the input."""
     if _status_heading(title, _STATUS_TITLE):
         return f"status heading instead of a post (title {title.strip()[:80]!r})"
     first = next((ln for ln in body.splitlines() if ln.strip()), "")
     m = _MD_HEADING.match(first) or _BOLD_START.match(first)
-    heading = (m.group(1) if m.re is _MD_HEADING else m.group(2)) if m else ""
-    if heading and _status_heading(heading, _STATUS):
+    if m is None:
+        heading = ""
+    elif m.re is _MD_HEADING:
+        heading = m.group(1)
+    elif m.group(2).rstrip().endswith(".") and not m.group(2).rstrip().endswith(":"):
+        heading = m.group(2)  # "**No post generated.** ..." stands alone; the next sentence is not its reason
+    else:
+        heading = f"{m.group(2)} {m.group('rest')}"  # a colon or dash: the reason follows on the same line
+    if heading and _status_heading(heading, _STATUS, any_reason=_plain(first) == _plain(title)):
         return f"status heading instead of a post ({heading.strip()[:80]!r})"
     return None
 
