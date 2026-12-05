@@ -4,6 +4,7 @@ Same setup as test_publish_blog_mode_guard.py: a local bare remote, urlopen stub
 """
 from __future__ import annotations
 
+import html
 import json
 import subprocess
 from pathlib import Path
@@ -36,7 +37,22 @@ def remote(tmp_path) -> Path:
 
 
 class _Live:
+    """A live post page as the site serves it: 200 at the url asked for, `<post title> · Pain for Wisdom`."""
+
     status = 200
+
+    def __init__(self, url: str, title: str):
+        self.url, self._body = url, (f"<html><head><title>{html.escape(title)} · Pain for Wisdom</title></head>"
+                                     "<body></body></html>").encode()
+
+    def geturl(self) -> str:
+        return self.url  # no redirect: the answer comes from the host asked
+
+    def getcode(self) -> int:
+        return self.status
+
+    def read(self, amt: int = -1) -> bytes:
+        return self._body if amt is None or amt < 0 else self._body[:amt]
 
     def __enter__(self):
         return self
@@ -46,13 +62,20 @@ class _Live:
 
 
 @pytest.fixture
-def http(monkeypatch) -> list:
-    """Every url asked for; each answers 200, as a live post would."""
+def page() -> dict:
+    """What the site shows: the test sets "title" to the title of the post it publishes."""
+    return {"title": ""}
+
+
+@pytest.fixture
+def http(monkeypatch, page) -> list:
+    """Every url asked for; each answers 200 with the post's page, as a live post would."""
     seen: list = []
 
     def urlopen(req, *a, **kw):
-        seen.append(getattr(req, "full_url", req))
-        return _Live()
+        url = getattr(req, "full_url", req)
+        seen.append(url)
+        return _Live(url, page["title"])
 
     monkeypatch.setattr(blog.urllib.request, "urlopen", urlopen)
     monkeypatch.setattr(blog, "LIVE_TIMEOUT_S", 0)
@@ -82,8 +105,9 @@ def config(tmp_path, monkeypatch, remote):
     monkeypatch.setattr(cli, "load_dotenv", lambda *a, **kw: None)  # never read a real env file
 
 
-def test_publish_of_the_overridden_post_is_not_refused(tmp_path, remote, http, notion, capsys):
+def test_publish_of_the_overridden_post_is_not_refused(tmp_path, remote, http, page, notion, capsys):
     rd = _packaged(tmp_path)
+    page["title"] = package.read(rd, "blog")["fields"]["title"]
     assert package.non_post_errors(package.read(rd, "blog")["fields"])  # the detector still flags it
     capsys.readouterr()
     assert cli.main(["--profile", "prod", "--run-dir", str(rd), "--target", "blog"]) == 0
