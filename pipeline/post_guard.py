@@ -10,7 +10,17 @@ Excerpt block and footnotes) and calls ``non_post_reason``.
 
 Pure: no I/O, no LLM, no config, standard library only. Conservative on purpose, because a false positive
 blocks a real post. The author writes first person about running and pain ("I cannot run today", "I will not
-lie, the last 5k hurt", "No puedo correr hoy"), so a refusal verb alone never flags. Signals:
+lie, the last 5k hurt", "No puedo correr hoy"), so a refusal verb alone never flags.
+
+Two classes of signal. STRONG signals always flag: an empty title or body, a status heading, an assistant marker,
+"says the post was not written", a reference to the requester's material, a refusal after a real apology
+("Sorry", "I apologize", "Lo siento"), and the not-enough-material and ask-for-material openers. AMBIGUOUS
+signals are the bare own-text refusal ("I cannot write this post.", "I must decline to write this post.", "There
+is no story to write here.") and a "write a post" refusal whose only apology is "Unfortunately" or "I'm afraid":
+ambiguous first-person refusals count only when the text is not a finished post, that is when there is no Title
+header or fewer than ``FINISHED_BODY_WORDS`` (60) words follow the matched sentence ("I can't write this post.
+Not yet. Every time I start, my hands shake." opening a full post passes). Sentences split at ".", "!", "?" and
+"…", never at ":" or ";". Signals:
 
 - missing or whitespace-only title or body;
 - a status label instead of a post: the title, or a markdown heading or bold line opening the body, reads
@@ -25,9 +35,11 @@ lie, the last 5k hurt", "No puedo correr hoy"), so a refusal verb alone never fl
     prompt or instructions. It flags on its own when the text itself, with a demonstrative or the requester, is
     the object and ends the sentence ("I cannot write this post.", "I won't write the blog post.", "I am unable
     to write the article you want.", "the post you asked for", "I can't produce a story here.", "No puedo
-    escribir esta entrada."), or with "decline to write" ("I must decline to write this post."). Any other
+    escribir esta entrada."; after a colon only a missing-input reason keeps it, "I cannot write this post: the
+    input is empty."), or with "decline to write" ("I must decline to write this post."); both AMBIGUOUS. Any other
     "write a post" clause that names no material of the requester ("from the transcript", "without more
-    information", "fulfill this request") flags only after an apology, in the same sentence or as a bare
+    information", "fulfill this request") flags only after an apology (AMBIGUOUS if the apology is only
+    "Unfortunately" or "I'm afraid"), in the same sentence or as a bare
     sentence right before ("I am sorry. I cannot write a post about this."): "I can't write a post about Sunday
     yet", "I can't create a story out of every run", "No puedo escribir una historia bonita de este maraton" and
     "No voy a escribir un post largo hoy" are the author. Not flagged: "I could not generate anything on the
@@ -39,8 +51,8 @@ lie, the last 5k hurt", "No puedo correr hoy"), so a refusal verb alone never fl
     suficiente informacion para escribir", "there is no story in the transcript"); a generic purpose ("to
     start", "to continue") only at the end of the sentence, so "I need more information to start trusting my
     legs" does not flag; "there is no story to write" only after an apology or when "here" ends the sentence
-    ("There is no story to write here.", "No hay historia que escribir aqui"), so "There is no story to write
-    about today" does not flag;
+    ("There is no story to write here.", "No hay historia que escribir aqui"; AMBIGUOUS without a real
+    apology), so "There is no story to write about today" does not flag;
   - a request whose object is material ("could you provide more details", "Podrias compartir la
     transcripcion"), so "Could you give yourself another moment" does not flag;
   - "Post not written".
@@ -59,11 +71,16 @@ tengo", "No puedo crear una historia a partir de esto"); a will-not refusal with
 that invents events"); a refusal in the second sentence after a non-apology ("Thanks for this. I cannot write a
 blog post from it"); a bare mention of the transcript or of the requester's material ("The transcript only covers
 a greeting", "The material you provided", "La transcripcion que me diste"); also reworded refusals, a thin-input
-note followed by a post, JSON or code-fenced refusals and third-person descriptions.
+note followed by a post, JSON or code-fenced refusals and third-person descriptions; and an AMBIGUOUS refusal
+under a Title header followed by 60 or more words of explanation, which reads as a finished post.
 
-Length is not a signal: real posts of 60 to 190 body words are valid (``SHAPE_LIMITS`` in
-``pipeline/nodes/writer.py``), and a short reflection looks like a long refusal by word count. A bare "the
-video" is not a signal either: a post that goes with a video may say "in the video".
+Remaining false positive class: an AMBIGUOUS first-person opening of a post with fewer than 60 words after that
+sentence (the writer accepts bodies from 60 words), or of a post whose title is the body's own opening line.
+
+Length alone is not a signal: real posts of 60 to 190 body words are valid (``SHAPE_LIMITS`` in
+``pipeline/nodes/writer.py``), and a short reflection looks like a long refusal by word count; it only decides
+whether an AMBIGUOUS opener belongs to a finished post. A bare "the video" is not a signal either: a post that
+goes with a video may say "in the video".
 """
 from __future__ import annotations
 
@@ -74,7 +91,16 @@ PREFIX = "not a post: "
 
 _APOSTROPHES = str.maketrans({"’": "'", "‘": "'", "ʼ": "'", "`": "'", "´": "'"})
 _MARKUP = re.compile(r"[*_#>`~\[\]|]")
-_SENTENCE_END = re.compile(r"(?<=[.!?;:…])\s+|\n+")
+# No split at ":" or ";": "I can't write this story: it isn't over yet." is one sentence, so the own-text rule
+# (an object that ends the sentence) does not read "I can't write this story:" as a bare refusal.
+_SENTENCE_END = re.compile(r"(?<=[.!?…])\s+|\n+")
+_WORD = re.compile(r"\b\w+\b")  # how ``pipeline.nodes.writer`` counts body words
+# An AMBIGUOUS opener (see the module docstring) flags only when fewer words than this follow its sentence, or
+# when there is no Title header. It is the writer's floor for a whole post body (``MIN_BODY_WORDS``, the low end
+# of every ``SHAPE_LIMITS`` range in ``pipeline/nodes/writer.py``; not imported: the writer imports this
+# module): a text that still holds a valid post body after the opening sentence is a finished post, and the
+# opening is the author's voice. Real posts run 100 words and up; a refusal says its reason in a sentence or two.
+FINISHED_BODY_WORDS = 60
 
 
 def _norm(text: str) -> str:
@@ -86,7 +112,7 @@ def _norm(text: str) -> str:
     return text
 
 
-def _sentences(body: str, n: int) -> list[str]:
+def _sentences(body: str, n: int | None = None) -> list[str]:
     parts = [" ".join(p.split()) for p in _SENTENCE_END.split(_norm(body))]
     return [p for p in parts if p][:n]
 
@@ -99,6 +125,9 @@ _APOLOGY = re.compile(
     r"|^unfortunately\b|^(?:i'm|i am|im) afraid\b"
     r"|^lo siento(?: mucho)?\b|^lamento\b|^disculpa(?:me)?\b|^perdon(?:a|ame)?\b"
 )
+# "Unfortunately" and "I'm afraid" open real posts too ("Unfortunately, I can't write a happy post about this race."):
+# with only these before it, a refusal is AMBIGUOUS. "Sorry", "I apologize", "Lo siento" stay STRONG.
+_SOFT_APOLOGY = re.compile(r"^unfortunately\b|^(?:i'm|i am|im) afraid\b")
 _LEAD_IN = re.compile(
     r"^(?:regrettably|however|honestly|lamentablemente|desafortunadamente"
     r"|but|pero|que|that|decirte que|informarte que|tengo que decirte que)\b"
@@ -200,9 +229,12 @@ _NO_STORY_HERE = re.compile(
 )
 # A refusal whose object is the text itself, with a demonstrative or the requester, and that ends the sentence
 # there: "I cannot write this post.", "I won't write the blog post.", "I am unable to write the article you want.",
-# "I can't produce a story here.", "No puedo escribir esta entrada." It flags without an apology. Anything after the
-# object keeps it the author's ("I can't write a post about Sunday yet", "I cannot write this post fast enough"),
-# and an indefinite object counts only with "here" ("I can't create a story out of every run" does not flag).
+# "I can't produce a story here.", "No puedo escribir esta entrada." It flags without an apology, as an AMBIGUOUS
+# signal (only when the text is not a finished post). Words after the object in the same sentence keep it the
+# author's ("I can't write a post about Sunday yet", "I cannot write this post fast enough", "I can't write this
+# story: it isn't over yet": sentences do not split at ":"), except a missing-input reason after a colon, semicolon
+# or dash (``_own_text``), and an indefinite object counts only with "here" ("I can't create a story out of every
+# run" does not flag).
 # Read after the refusal verb (``_REFUSE_EN``/``_REFUSE_ES``), so it starts with a space.
 _TEXT_END = r"[\"')\s.!?;:…]*$"
 _OWN_TEXT = re.compile(
@@ -284,31 +316,49 @@ def _personal(sentence: str, clause: str) -> bool:
     return bool(_WONT.match(clause)) and not _POST_NOUN.search(clause)
 
 
-def _strip_lead_ins(sentence: str) -> tuple[str, bool]:
-    s, apology = sentence.strip(" ,.-\"'()"), False
+# Apology kinds, weakest first: none, a soft lead-in ("Unfortunately", "I'm afraid"), a real apology ("Sorry").
+_NO_APOLOGY, _SOFT, _STRONG = 0, 1, 2
+
+
+def _strip_lead_ins(sentence: str) -> tuple[str, int]:
+    s, apology = sentence.strip(" ,.-\"'()"), _NO_APOLOGY
     for _ in range(4):
         m = _APOLOGY.match(s) or _LEAD_IN.match(s)
         if not m:
             break
-        apology = apology or m.re is _APOLOGY
+        if m.re is _APOLOGY:
+            apology = max(apology, _SOFT if _SOFT_APOLOGY.match(s) else _STRONG)
         s = s[m.end():].lstrip(" ,.-:;!")
     return s, apology
 
 
-def _bare_apology(sentence: str) -> bool:
-    """A sentence that is only an apology ("I am sorry.", "Lo siento."): it counts for the refusal right after it.
-    "Sorry for the late post this week." is not bare and does not."""
+def _bare_apology(sentence: str) -> int:
+    """The apology kind of a sentence that is only an apology ("I am sorry.", "Lo siento."): it counts for the
+    refusal right after it. "Sorry for the late post this week." is not bare and does not (``_NO_APOLOGY``)."""
     s, apology = _strip_lead_ins(sentence)
-    return apology and not s
+    return _NO_APOLOGY if s else apology
 
 
-def _opener_reason(sentence: str, apology_before: bool = False) -> str | None:
+def _own_text(rest: str) -> bool:
+    """The refusal's object is the text itself and ends the sentence (``_OWN_TEXT``), or is followed by a colon,
+    semicolon or dash and a reason saying the input is missing ("I cannot write this post: the input is empty.").
+    "I can't write this story: it isn't over yet." is not: the reason is not about the input."""
+    if _OWN_TEXT.match(rest):
+        return True
+    m = re.match(r"(.*?)\s*(?:[:;–—]| - )\s*(.+)$", rest)
+    return bool(m and _OWN_TEXT.match(m.group(1)) and _input_missing(m.group(2)))
+
+
+def _opener_reason(sentence: str, apology_before: int = _NO_APOLOGY) -> tuple[str, bool] | None:
+    """(reason, ambiguous) for an assistant opener, else None. ``ambiguous`` marks an AMBIGUOUS match (module
+    docstring): a bare own-text refusal, or a refusal that flags only through a soft apology."""
     s, apology = _strip_lead_ins(sentence)
     if not s:
         return None
-    apology = apology or apology_before
+    apology = max(apology, apology_before)
     why = None
     weak = False  # a signal that flags only after an apology
+    bare = False  # a signal that flags with no apology, but only as AMBIGUOUS
     if _ASSISTANT.match(s):
         why = "assistant self-reference"
     elif _NOT_WRITTEN.match(s):
@@ -317,20 +367,22 @@ def _opener_reason(sentence: str, apology_before: bool = False) -> str | None:
         why = "says there is not enough material"
     elif _NO_STORY.match(s):
         why, weak = "says there is not enough material", not _NO_STORY_HERE.match(s)
+        bare = not weak
     elif _ASK_MATERIAL.match(s):
         why = "asks for more material"
     elif refusal := (_REFUSE_EN.match(s) or _REFUSE_ES.match(s)):
         clause = _clause(s)
         if _REQUESTER_NOUN.search(clause):
             why = "refusal to write"
-        elif (_OWN_TEXT.match(s[refusal.end():]) or _DECLINE_END.search(s)
+        elif (_own_text(s[refusal.end():]) or _DECLINE_END.search(s)
               or (_DECLINE.search(clause) and _WRITE_TEXT.search(clause))) and not _personal(s, clause):
-            why = "refusal to write"  # the text itself as a sentence-final object, or "decline to write"
+            why, bare = "refusal to write", True  # the text itself as a sentence-final object, or "decline to write"
         elif _WRITE_TEXT.search(clause) and not _personal(s, clause):
             why, weak = "refusal to write", not _MATERIAL_REF.search(s)
     if why is None or (weak and not apology):
         return None
-    return f"apology with {why}" if apology else why
+    ambiguous = (weak or bare) and apology < _STRONG
+    return (f"apology with {why}" if apology else why), ambiguous
 
 
 # --- requester address ---------------------------------------------------------------------------------------
@@ -436,8 +488,23 @@ def _heading_reason(title: str, body: str) -> str | None:
     return None
 
 
+def _finished_post(title: str, body: str, after: list[str]) -> bool:
+    """A Title header and at least ``FINISHED_BODY_WORDS`` words after the matched sentence.
+
+    ``non_post_reason`` gets no header, only a title: None or empty means no title (flagged anyway as "empty
+    title"), and a title that is the body's opening line means the output had no Title header (the writer and the
+    blog package then take the first line as the title, as ``_heading_reason`` also reads it)."""
+    first = next((ln for ln in body.splitlines() if ln.strip()), "")
+    if not title.strip() or _plain(first) == _plain(title):
+        return False
+    return len(_WORD.findall(" ".join(after))) >= FINISHED_BODY_WORDS
+
+
 def non_post_reason(title: str | None, body: str | None) -> str | None:
-    """None if ``title``/``body`` read as a real post, else "not a post: <why>"."""
+    """None if ``title``/``body`` read as a real post, else "not a post: <why>".
+
+    ``title`` stands for the Title header: AMBIGUOUS openers (module docstring) flag when it is missing (None,
+    empty, or the body's own opening line) or when fewer than ``FINISHED_BODY_WORDS`` words follow them."""
     if title is None or not title.strip():
         return PREFIX + "empty title"
     if body is None or not body.strip():
@@ -445,12 +512,15 @@ def non_post_reason(title: str | None, body: str | None) -> str | None:
     why = _heading_reason(title, body)
     if why:
         return PREFIX + why
-    previous = ""
-    for sentence in _sentences(body, 2):
-        why = _opener_reason(sentence, apology_before=bool(previous) and _bare_apology(previous))
-        previous = sentence
-        if why:
-            return f"{PREFIX}{why} at the start of the body ({sentence[:80]!r})"
+    sentences = _sentences(body)
+    for i, sentence in enumerate(sentences[:2]):
+        found = _opener_reason(sentence, apology_before=_bare_apology(sentences[i - 1]) if i else _NO_APOLOGY)
+        if found is None:
+            continue
+        why, ambiguous = found
+        if ambiguous and _finished_post(title, body, sentences[i + 1:]):
+            continue  # the author's first-person opening of a finished post
+        return f"{PREFIX}{why} at the start of the body ({sentence[:80]!r})"
     for sentence in _sentences(body, 3):
         m = _REQUESTER.search(sentence)
         if m:
