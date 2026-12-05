@@ -40,8 +40,10 @@ belongs in the brief or in an `investigation` order.
 **The one exception to "no writing"** (the cluster takes orders only as files): you may create
 **new** files in `/home/gonzalo/workspace/pilots/orders/painforwisdom` (outside every repo; site
 orders too) with a quoted heredoc, and nothing else:
-`set -C; cat > /home/gonzalo/workspace/pilots/orders/painforwisdom/<order_id>.toml <<'EOF' ... EOF`
-(`set -C` refuses to overwrite). Never overwrite or append, never write elsewhere, never `tee`,
+`set -C; cat > /home/gonzalo/workspace/pilots/orders/painforwisdom/<order_id>.toml <<'ORDER_<order_id>_END'` ... closing line
+`ORDER_<order_id>_END` (a brief cannot contain that line, unlike `EOF`; `set -C` refuses to
+overwrite). Then run `cluster client push --check` on the written file; push only once it
+passes. Never overwrite or append, never write elsewhere, never `tee`,
 `sed -i`, `python` or another redirect. The brief is always inline (`brief = '''...'''`);
 `brief_file` is forbidden (it can carry any local file into a PR). Answers and feedback go on
 stdin (`--text-file -`).
