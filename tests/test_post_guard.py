@@ -33,17 +33,9 @@ POSITIVES = [
     ("empty_body", TITLE, "", "body"),
     ("blank_body", TITLE, " \n\n  ", "body"),
     # English refusals
-    ("en_cannot_write", TITLE, "I cannot write this post. There is no clear scene to open on.", "refusal"),
-    ("en_cant_straight", TITLE, "I can't write a blog post from what I was given.", "refusal"),
-    ("en_cant_curly", TITLE, "I can’t create a story here without inventing details.", "refusal"),
     ("en_can_not", TITLE, "I can not produce a post based on this material.", "refusal"),
-    ("en_unable", TITLE, "I am unable to write the article you want. More detail is needed.", "refusal"),
-    ("en_im_unable", TITLE, "I’m unable to generate a post because nothing happens in it.", "refusal"),
-    ("en_will_not", TITLE, "I will not write a post that invents events.", "refusal"),
     ("en_wont_curly", TITLE, "I won’t write this piece without more information.", "refusal"),
-    ("en_unfortunately", TITLE, "Unfortunately, I cannot write a post about this.", "refusal"),
     ("en_without_more", TITLE, "I cannot write the post without more context about the day.", "refusal"),
-    ("en_second_sentence", TITLE, "Thanks for this. I cannot write a blog post from it as it stands.", "refusal"),
     ("en_as_an_ai", TITLE, "As an AI, I do not run, but I can describe what running feels like.", "assistant"),
     ("en_as_language_model", TITLE, "As a language model I try to stay faithful to the source.", "assistant"),
     ("en_not_enough_info", TITLE, "I do not have enough information to tell this well.", "not enough material"),
@@ -63,18 +55,13 @@ POSITIVES = [
     ("en_please_share", TITLE, "Please share the full transcript so I can continue.", "more material"),
     ("en_if_you_can_give", TITLE, "If you can give me another example, I will write it.", "more material"),
     # requester address
-    ("en_transcript", TITLE, "The transcript only covers a greeting and a goodbye.", "requester"),
     ("en_you_asked", TITLE, "You asked for a reflection on recovery weeks. Here are some thoughts.", "requester"),
     ("en_you_asked_me_to_write", TITLE, "You asked me to write a story about the long run.", "requester"),
-    ("en_material_you_provided", TITLE, "The material you provided is mostly a list of exercises.", "requester"),
     ("en_your_instructions", TITLE, "Following your instructions, this draft stays short.", "requester"),
     ("en_the_prompt", TITLE, "The prompt mentions a race, but no race is described.", "requester"),
     ("en_the_user", TITLE, "The user wants a story about a long run.", "requester"),
     ("en_video_transcript", TITLE, "Based on the video transcript, the run was short.", "requester"),
-    ("en_requester_third", TITLE, "This one is hard. Some notes first. The transcript ends early.", "requester"),
     # Spanish
-    ("es_no_puedo", TITLE, "No puedo escribir este post con lo que tengo.", "refusal"),
-    ("es_no_puedo_crear", TITLE, "No puedo crear una historia a partir de esto.", "refusal"),
     ("es_lo_siento", TITLE, "Lo siento, pero no puedo redactar el articulo.", "apology"),
     ("es_lamento", TITLE, "Lamento no poder escribir esta entrada.", "apology"),
     ("es_lamento_que", TITLE, "Lamento decirte que no puedo escribir este texto.", "apology"),
@@ -83,19 +70,43 @@ POSITIVES = [
     ("es_no_tengo_suficiente", TITLE, "No tengo suficiente informacion para escribir.", "not enough material"),
     ("es_no_tengo_suficiente_acentos", TITLE, "No tengo suficiente información para escribir.", "not enough material"),
     ("es_no_hay_historia", TITLE, "No hay una historia en este material.", "not enough material"),
-    ("es_no_hay_historia_sin_una", TITLE, "No hay historia que escribir aqui.", "not enough material"),
     ("es_necesito_mas", TITLE, "Necesito mas informacion para escribir sobre ese dia.", "not enough material"),
     ("es_necesito_mas_acentos", TITLE, "Necesito más información para escribir sobre ese día.", "not enough material"),
     ("es_podrias_proporcionar", TITLE, "¿Podrías proporcionar más detalles de la carrera?", "more material"),
     ("es_podrias_compartir", TITLE, "Podrias compartir la transcripcion completa?", "more material"),
-    ("es_el_transcript", TITLE, "El transcript solo tiene un saludo.", "requester"),
-    ("es_transcripcion_que_me_diste", TITLE, "La transcripción que me diste es muy corta.", "requester"),
     ("es_me_pediste", TITLE, "Me pediste una reflexion sobre el descanso.", "requester"),
     ("en_cant_write_this_transcript", TITLE, "I cannot write anything from this transcript.", "refusal"),
     ("en_cannot_fulfill", TITLE, "I cannot fulfill this request.", "refusal"),
     ("es_ayudarte", TITLE, "No puedo ayudarte con esta solicitud.", "refusal"),
+    # a "write a post" refusal that names no material flags after an apology
+    ("en_sorry_cannot_write_this_post", TITLE, "Sorry, I cannot write this post. There is no clear scene.", "apology"),
+    ("en_sorry_no_story", TITLE, "I'm sorry, but there is no story to write here.", "apology"),
+    ("es_lo_siento_no_hay_historia", TITLE, "Lo siento, no hay historia que escribir aqui.", "apology"),
+    # an apology standing as its own sentence right before the refusal (review 2 of PR #173)
+    ("en_sorry_sentence_then_refusal", TITLE, "I am sorry. I cannot write this post.", "apology"),
+    ("en_apologize_sentence_then_refusal", TITLE, "I apologize. I cannot write a post about this.", "apology"),
+    ("es_lo_siento_sentence_then_refusal", TITLE, "Lo siento. No puedo escribir este post.", "apology"),
+    # status headings (review of the non-post guard PR): a label instead of a post
+    ("hd_no_post_generated", TITLE, "**No post generated**", "status heading"),
+    ("hd_no_post_generated_missing_input", TITLE,
+     "**No post generated**\n\nThe input for this run was empty, so there is nothing to write from.", "status heading"),
+    ("hd_no_post_generated_dot_inline", TITLE, "**No post generated.** No source material was provided.",
+     "status heading"),
+    ("hd_cannot_draft", TITLE, "## Cannot draft\n\nNo source material came with the request.", "status heading"),
+    ("hd_cannot_write_post", TITLE, "**Cannot write post**\n\nThe input is missing.", "status heading"),
+    ("hd_cannot_write_post_colon_reason", TITLE, "**Cannot write post:** missing input.", "status heading"),
+    ("hd_cannot_write_post_colon_outside_reason", TITLE, "**Cannot write post**: missing input.", "status heading"),
+    ("hd_not_written_dash_reason", TITLE, "**Not written** - the transcript was empty.", "status heading"),
+    ("hd_post_not_drafted", TITLE, "# Post not drafted\n\nNo input arrived for this run.", "status heading"),
+    ("hd_not_written", TITLE, "**Not written**\n\nThe input was empty.", "status heading"),
+    ("hd_not_written_underscores", TITLE, "__Not written.__\n\nNothing to work from.", "status heading"),
+    ("hd_heading_reason", TITLE, "### No post generated: input missing\n\nPlease resend.", "status heading"),
+    ("hd_es_no_se_genero", TITLE, "**No se generó el post**\n\nFalta la entrada de esta ejecucion.", "status heading"),
+    ("hd_es_post_no_generado", TITLE, "## Post no generado\n\nNo llego material.", "status heading"),
+    ("hd_es_no_escrito", TITLE, "**No escrito**\n\nLa entrada estaba vacia.", "status heading"),
+    ("hd_title_no_post_generated", "No post generated", "The input for this run was empty.", "status heading"),
+    ("hd_title_post_not_drafted", "Post not drafted", "Nothing came in.", "status heading"),
     # markdown around the refusal
-    ("md_bold", TITLE, "**I cannot write this post.**\n\nThe source has no scene.", "refusal"),
 ]
 
 NEGATIVES = [
@@ -150,10 +161,58 @@ NEGATIVES = [
     ("cant_create_post_that_lies", "I cant create a post that lies to you. So here is the truth about mile 19."),
     ("no_story_in_video", "There is no story in the video I posted, just pain. Here is what it hid."),
     ("no_story_in_notes", "There is no story in the notes I kept that week. Only splits."),
+    # review of the non-post guard PR: first-person openings a real post may use
+    ("cant_write_post_sunday_straight", "I can't write a post about Sunday yet. The legs still talk about it."),
+    ("cant_write_post_sunday_curly", "I can\u2019t write a post about Sunday yet. The legs still talk about it."),
+    ("wont_write_long_post_straight", "I won't write a long post today. Ten miles, cold rain, done."),
+    ("wont_write_long_post_curly", "I won\u2019t write a long post today. Ten miles, cold rain, done."),
+    ("no_voy_a_escribir", "No voy a escribir un post largo hoy. Diez kilometros, lluvia y listo."),
+    ("no_story_to_write_today", "There is no story to write about today. I ran, it was fine, and that is the post."),
+    ("need_more_info_trust_legs", "I need more information to start trusting my legs. Today they gave me some."),
+    ("need_more_info_before_start", "I need more information before I can start trusting my legs again."),
+    ("video_you_shared", "The video you shared last week got me out the door. Thank you for that."),
+    ("video_you_sent_curly", "Remember the video you sent me? I watched it twice before the race."),
+    ("transcript_word", "I read the transcript of my coach's old talk last night. One line stayed. Pain is information."),
+    ("transcript_third", "Some runs teach you nothing. This one did. My doctor wrote a transcript of the scan notes."),
+    ("transcripcion_palabra", "Lei la transcripcion de la charla de mi entrenador. Una frase se me quedo."),
+    ("not_written_inline_bold", "**Not written** in any plan: the hill at mile nine. I found it anyway."),
+    # review of PR #173: a bold label followed by a separator and a sentence that is not about the input
+    ("bold_not_written_colon_outside", "**Not written**: the hill at mile nine. I found it anyway."),
+    ("bold_not_written_dash_outside", "**Not written** - the hill at mile nine. I found it anyway."),
+    ("bold_not_written_colon_inside", "**Not written:** the hill at mile nine. I found it anyway."),
+    # review 2 of PR #173: a material word after a status-like label is not a missing-input reason
+    ("bold_not_written_details", "**Not written**: the details of mile nine stayed with me. I ran on."),
+    ("md_not_written_content", "## Not written: the content of my head\n\nI ran it out instead."),
+    ("sorry_late_post_then_short_post", "Sorry for the late post this week. I can't write a long post today."),
+    ("cannot_write_post_task_of_healing", "I cannot write a post about the task of healing. It has no end."),
+    ("bold_heading_post", "**Mile nineteen**\n\n" + SHORT_POST_EN),
     ("short_post_en", SHORT_POST_EN),
     ("short_post_es", SHORT_POST_ES),
     ("very_short_post_en", "Rain, five miles, a wet sock. Nobody saw it. It still counted."),
     ("very_short_post_es", "Llovio. Corri igual. Nadie lo vio y igual conto."),
+]
+
+# Known misses: replies that read as non-posts but pass the detector since the precision review (a "write a post"
+# refusal without an apology or a named material; a bare mention of the transcript or of "the material you
+# provided"). Precision comes first: each of these has a twin a real post may use. Kept so a change is noticed.
+KNOWN_MISSES = [
+    ("en_cannot_write", "I cannot write this post. There is no clear scene to open on."),
+    ("en_cant_straight", "I can't write a blog post from what I was given."),
+    ("en_cant_curly", "I can’t create a story here without inventing details."),
+    ("en_unable", "I am unable to write the article you want. More detail is needed."),
+    ("en_im_unable", "I’m unable to generate a post because nothing happens in it."),
+    ("en_will_not", "I will not write a post that invents events."),
+    ("en_unfortunately", "Unfortunately, I cannot write a post about this."),
+    ("en_second_sentence", "Thanks for this. I cannot write a blog post from it as it stands."),
+    ("en_transcript", "The transcript only covers a greeting and a goodbye."),
+    ("en_material_you_provided", "The material you provided is mostly a list of exercises."),
+    ("en_requester_third", "This one is hard. Some notes first. The transcript ends early."),
+    ("es_no_puedo", "No puedo escribir este post con lo que tengo."),
+    ("es_no_puedo_crear", "No puedo crear una historia a partir de esto."),
+    ("es_no_hay_historia_sin_una", "No hay historia que escribir aqui."),
+    ("es_el_transcript", "El transcript solo tiene un saludo."),
+    ("es_transcripcion_que_me_diste", "La transcripción que me diste es muy corta."),
+    ("md_bold", "**I cannot write this post.**\n\nThe source has no scene."),
 ]
 
 
@@ -171,6 +230,18 @@ def test_real_post(body):
     assert non_post_reason(TITLE, body) is None
 
 
+@pytest.mark.parametrize("body", [k[1] for k in KNOWN_MISSES], ids=[k[0] for k in KNOWN_MISSES])
+def test_known_miss(body):
+    assert non_post_reason(TITLE, body) is None
+
+
+@pytest.mark.parametrize("title", ["Not written", "The story not written", "Can't write this story",
+                                   "Cannot draft a plan for pain",
+                                   "Output not generated: the context of a bad race"])
+def test_real_title_like_status(title):
+    assert non_post_reason(title, SHORT_POST_EN) is None
+
+
 def _markdown(title_line: str, body: str) -> str:
     return (f"---\n{title_line}\n\n*11/18/26*\n*[YOUTUBE_SHORT_URL]*\n\n{body}\n\n"
             "**Excerpt:** A short hook for the reader.\n\n---\n")
@@ -181,8 +252,18 @@ def test_markdown_real_post():
 
 
 def test_markdown_refusal_body():
-    reason = non_post_reason_for_markdown(_markdown(f"**Title:** {TITLE}", "I can't write this post. Sorry."))
+    reason = non_post_reason_for_markdown(_markdown(f"**Title:** {TITLE}", "I'm sorry, but I can't write this post."))
     assert reason is not None and "refusal" in reason
+
+
+def test_markdown_status_heading_as_title():
+    reason = non_post_reason_for_markdown("# No post generated\n\nThe input for this run was empty.\n")
+    assert reason is not None and "status heading" in reason
+
+
+def test_markdown_status_heading_body():
+    reason = non_post_reason_for_markdown(_markdown(f"**Title:** {TITLE}", "**No post generated**\n\nNo input."))
+    assert reason is not None and "status heading" in reason
 
 
 def test_markdown_without_title_header():

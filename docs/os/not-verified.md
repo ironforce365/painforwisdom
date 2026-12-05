@@ -41,6 +41,10 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
 - **Non-post guard on prod (decisions 2026-12-04, PR #168-#170).** Not shipped yet; never exercised
   against a real writer refusal on prod. Posts already published were not re-checked with
   `non_post_reason`, and the six old done/PASS refusal runs were not reprocessed.
+- **Known gap: the non-post guard misses most refusals by design.** Recall is low by construction
+  (precision first): reworded refusals, a thin-input note followed by a post, JSON or code-fenced refusals
+  and third-person descriptions pass `non_post_reason`. A structural no-post signal from the writer is a
+  separate follow-up, not built.
 - **The ship's Telegram notify from a worktree.** Known to fail for lack of `.env` (kn-6d80c7ef); no
   later ship records it working.
 
