@@ -177,6 +177,13 @@ class IncompleteStreamError(ConnectionError):
     was cut. Never a success. A ConnectionError, so the node RetryPolicy retries it."""
 
 
+class LLMPausedError(IncompleteStreamError):
+    """The provider still answered stop_reason="pause_turn" after MAX_PAUSE_CONTINUATIONS
+    continuations: the reply is unfinished. Fails like a cut stream (never partial text)."""
+
+    provider_stop_reason = "pause_turn"
+
+
 class LLMDeadlineError(TimeoutError):
     """The stream ran past the wall-clock deadline (pings kept every read alive).
     A TimeoutError (= socket.timeout), so the node RetryPolicy retries it."""
@@ -196,6 +203,84 @@ def _provider_finished(stream: Any) -> bool:
                 or getattr(stream, "intermittent_finish_reason", None))
 
 
+# How many times call_llm continues a turn the provider paused (stop_reason "pause_turn":
+# its server-side tool loop, e.g. web_search, hit its iteration limit). Small and fixed: each
+# request already runs up to ~10 server tool iterations, and all of them share one deadline.
+MAX_PAUSE_CONTINUATIONS = 3
+
+
+def _hook_provider_events(stream: Any, events: List[Dict[str, Any]]) -> bool:
+    """Record every raw provider SSE event (the JSON dict) before litellm parses it.
+
+    litellm maps Anthropic's stop reasons to OpenAI finish reasons and maps the unknown
+    "pause_turn" to "stop", so the parsed chunks cannot tell a paused turn from a finished
+    one. CustomStreamWrapper.completion_stream is litellm's Anthropic ModelResponseIterator;
+    its chunk_parser(chunk=...) receives each event dict as decoded from the SSE `data:`
+    line, message_delta (delta.stop_reason) included. Shadowing that method on this one
+    instance (no global patch) sees the events in order. False when the stream has no such
+    parser (a fake, or a litellm upgrade that moved it); callers then cannot see a pause.
+    """
+    iterator = getattr(stream, "completion_stream", None)
+    parse = getattr(iterator, "chunk_parser", None)
+    if not callable(parse):
+        return False
+
+    def recording_parser(chunk: Dict[str, Any]) -> Any:
+        if isinstance(chunk, dict):
+            events.append(chunk)
+        return parse(chunk=chunk)
+
+    try:
+        iterator.chunk_parser = recording_parser
+    except (AttributeError, TypeError):
+        return False
+    return True
+
+
+def _provider_stop_reason(events: List[Dict[str, Any]]) -> Optional[str]:
+    """The stop reason the provider itself sent (last message_delta), unmapped."""
+    for ev in reversed(events):
+        if ev.get("type") == "message_delta":
+            return (ev.get("delta") or {}).get("stop_reason")
+    return None
+
+
+def _content_blocks(events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The assistant content blocks of one streamed reply, in Anthropic's own shape
+    (text, server_tool_use, web_search_tool_result, ...), rebuilt from the raw events:
+    what Anthropic says to send back as the assistant turn to continue a pause_turn."""
+    blocks: Dict[int, Dict[str, Any]] = {}
+    partial_json: Dict[int, str] = {}
+    for ev in events:
+        kind, i = ev.get("type"), ev.get("index")
+        if kind == "content_block_start" and isinstance(i, int):
+            blocks[i] = json.loads(json.dumps(ev.get("content_block") or {}))
+        elif kind == "content_block_delta" and i in blocks:
+            delta, block = ev.get("delta") or {}, blocks[i]
+            dtype = delta.get("type")
+            if dtype == "text_delta":
+                block["text"] = block.get("text", "") + delta.get("text", "")
+            elif dtype == "input_json_delta":
+                partial_json[i] = partial_json.get(i, "") + (delta.get("partial_json") or "")
+            elif dtype == "citations_delta" and delta.get("citation") is not None:
+                block.setdefault("citations", []).append(delta["citation"])
+            elif dtype == "thinking_delta":
+                block["thinking"] = block.get("thinking", "") + delta.get("thinking", "")
+            elif dtype == "signature_delta":
+                block["signature"] = delta.get("signature", "")
+    for i, raw in partial_json.items():
+        if raw:
+            blocks[i]["input"] = json.loads(raw)
+    return [blocks[i] for i in sorted(blocks)]
+
+
+def _web_search_requests(resp: Any) -> int:
+    stu = getattr(getattr(resp, "usage", None), "server_tool_use", None)
+    if isinstance(stu, dict):
+        return int(stu.get("web_search_requests") or 0)
+    return int(getattr(stu, "web_search_requests", 0) or 0)
+
+
 def _unwrap(exc: BaseException) -> BaseException:
     # litellm wraps errors raised after the first chunk in MidStreamFallbackError, a class
     # graph._is_transient does not know; the original is what it classifies. In litellm 1.83
@@ -207,7 +292,9 @@ def _unwrap(exc: BaseException) -> BaseException:
     return exc
 
 
-def _stream_completion(kwargs: Dict[str, Any], progress: Dict[str, int]) -> Any:
+def _stream_completion(kwargs: Dict[str, Any], progress: Dict[str, int],
+                       deadline_at: Optional[float] = None,
+                       events: Optional[List[Dict[str, Any]]] = None) -> Any:
     """Run the request as a stream and rebuild one non-streaming response.
 
     Streaming, not a plain request: since 2026-12-03 Anthropic closes a non-streaming
@@ -217,7 +304,10 @@ def _stream_completion(kwargs: Dict[str, Any], progress: Dict[str, int]) -> Any:
     The stream is read on a worker thread so a wall-clock deadline holds even when
     pings keep every read alive; past it, the HTTP client is closed and
     LLMDeadlineError raised. `progress` counts chunks and text chars received, for the
-    usage log when the stream fails midway.
+    usage log when the stream fails midway. `deadline_at` (time.monotonic()) is the end of
+    the whole call when it spans several requests (pause_turn continuations); default: one
+    full deadline from now. `events`, when given, receives the raw provider events
+    (_hook_provider_events); it stays empty when they cannot be read.
     """
     http = httpx.Client(timeout=httpx.Timeout(READ_TIMEOUT_S, connect=CONNECT_TIMEOUT_S))
     box: Dict[str, Any] = {}
@@ -226,6 +316,8 @@ def _stream_completion(kwargs: Dict[str, Any], progress: Dict[str, int]) -> Any:
         try:
             stream = litellm.completion(**kwargs, stream=True, stream_options={"include_usage": True},
                                         timeout=READ_TIMEOUT_S, client=HTTPHandler(client=http))
+            if events is not None:
+                _hook_provider_events(stream, events)
             chunks = []
             for c in stream:
                 chunks.append(c)
@@ -237,10 +329,17 @@ def _stream_completion(kwargs: Dict[str, Any], progress: Dict[str, int]) -> Any:
             box["error"] = exc
 
     deadline = _deadline_s()
+    if deadline_at is None:
+        deadline_at = time.monotonic() + deadline
+    remaining = deadline_at - time.monotonic()
+    if remaining <= 0:
+        http.close()
+        raise LLMDeadlineError(f"LLM call still running after the {deadline:.0f} s deadline "
+                               f"({progress['chunks']} chunks received)")
     worker = threading.Thread(target=consume, name="llm-stream", daemon=True)
     worker.start()
     try:
-        worker.join(deadline)
+        worker.join(remaining)
     finally:
         # Always, also on KeyboardInterrupt. Past the deadline this ends the worker's
         # read when bytes (pings) still arrive; on a silent connection the daemon
@@ -260,6 +359,15 @@ def _stream_completion(kwargs: Dict[str, Any], progress: Dict[str, int]) -> Any:
         raise IncompleteStreamError("LLM stream produced no response")
     _fix_server_tool_use(resp)
     return resp
+
+
+def _content_text(resp: Any) -> str:
+    """The reply text of one response, unstripped (continuations are joined, then stripped)."""
+    content = resp.choices[0].message.content
+    if isinstance(content, list):
+        parts = [b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text"]
+        return "\n".join(p for p in parts if p)
+    return content or ""
 
 
 def _fix_server_tool_use(resp: Any) -> None:
@@ -333,35 +441,71 @@ def call_llm(
         t0 = time.time()
         progress = {"chunks": 0, "chars": 0}
         try:
-            resp = _stream_completion(kwargs, progress)
+            # One deadline for the whole attempt: the first request and its continuations.
+            deadline_at = time.monotonic() + _deadline_s()
+            responses: List[Any] = []
+            read_events = True  # all raw provider events seen, for every request
+            provider_stop: Optional[str] = None
+            assistant_blocks: List[Dict[str, Any]] = []
+            while True:
+                events: List[Dict[str, Any]] = []
+                resp = _stream_completion(kwargs, progress, deadline_at, events)
+                responses.append(resp)
+                read_events = read_events and bool(events)
+                provider_stop = _provider_stop_reason(events) if events else None
+                if provider_stop != "pause_turn":
+                    break
+                if len(responses) > MAX_PAUSE_CONTINUATIONS:
+                    raise LLMPausedError(
+                        f"LLM turn still paused (pause_turn) after {MAX_PAUSE_CONTINUATIONS} "
+                        f"continuations (reply unfinished)")
+                # Anthropic's documented continuation: send the paused assistant content
+                # (server_tool_use / web_search_tool_result blocks included) back as the
+                # assistant turn, same tools, and let the model go on.
+                assistant_blocks = assistant_blocks + _content_blocks(events)
+                if assistant_blocks and assistant_blocks[-1].get("type") == "text":
+                    # The API rejects a final assistant turn that ends in whitespace.
+                    assistant_blocks[-1]["text"] = assistant_blocks[-1].get("text", "").rstrip()
+                kwargs = {**kwargs, "messages": messages + [{"role": "assistant", "content": assistant_blocks}]}
+            if not read_events and any(str(t.get("type", "")).startswith("web_search")
+                                       for t in effective_tools):
+                # Without the raw events a paused web_search turn looks finished: fail closed.
+                raise RuntimeError("LLM provider events not readable from the litellm stream "
+                                   "(CustomStreamWrapper.completion_stream.chunk_parser); a pause_turn "
+                                   "could not be told from a finished reply")
             duration = time.time() - t0
             choice = resp.choices[0]
-            content = choice.message.content
-            if isinstance(content, list):
-                text_parts = [b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text"]
-                text = "\n".join(p for p in text_parts if p).strip()
-            else:
-                text = (content or "").strip()
-            usage = _extract_usage(resp)
+            text = "".join(_content_text(r) for r in responses).strip()
+            usage: Dict[str, int] = {}
+            for r in responses:
+                for key, value in _extract_usage(r).items():
+                    usage[key] = usage.get(key, 0) + value
             cost_usd = 0.0
             if billing_mode != "subscription":
                 try:
-                    cost_usd = float(litellm.completion_cost(completion_response=resp))
+                    cost_usd = sum(float(litellm.completion_cost(completion_response=r)) for r in responses)
                 except Exception as cost_exc:  # the call succeeded; only its price is unknown
                     print(f"[llm] WARNING: cost not computed for {model}: {type(cost_exc).__name__}: {cost_exc}",
                           file=sys.stderr)
                     cost_usd = 0.0
             record_end(call_id, usage, cost_usd, duration)
-            return {
+            result: Dict[str, Any] = {
                 "text": text,
                 "duration_s": duration,
                 **usage,
                 "cost_usd": cost_usd,
                 "billing_mode": billing_mode,
                 "model": model,
+                # litellm's mapped value (stop/length/...), as before. The provider's own
+                # value is provider_stop_reason, present only when its events were read.
                 "stop_reason": getattr(choice, "finish_reason", None),
                 "attempts": attempt + 1,
             }
+            if read_events:
+                result.update(provider_stop_reason=provider_stop,
+                              continuations=len(responses) - 1,
+                              web_search_requests=sum(_web_search_requests(r) for r in responses))
+            return result
         except Exception as exc:
             # A stream that failed midway still cost tokens; the log says how far it got.
             record_error(call_id, exc, stream_chunks=progress["chunks"], stream_chars=progress["chars"])
