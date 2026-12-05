@@ -38,5 +38,5 @@ non-fatal (no `.env`).
 - The GitHub release exists (`gh release view <tag>`).
 
 Return to the lead: the tag, release URL, the list of PRs that went live, health results
-(quoted), and anything that failed or was skipped, so a worker can update
+(quoted), and anything that failed or was skipped, so a cluster order can update
 `docs/os/not-verified.md` for what went live.
