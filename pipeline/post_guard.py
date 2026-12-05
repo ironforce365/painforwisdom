@@ -16,24 +16,31 @@ lie, the last 5k hurt", "No puedo correr hoy"), so a refusal verb alone never fl
 - a status label instead of a post: the title, or a markdown heading or bold line opening the body, reads
   "No post generated", "Cannot draft", "Cannot write post", "Post not drafted", "Not written", "No se genero el
   post" (whole heading only, optionally with a reason saying the input is missing after a colon or dash);
-- an assistant opener in the first two sentences of the body, after lead-ins such as "Unfortunately," or an
-  apology (reported as "apology with ..."; an apology alone never flags). The opener must name a text or the
-  requester's material, never a bare generic verb:
-  - a present-tense refusal (I cannot, I can't, I am unable to, I won't, No puedo, ...; never the past "I
-    could not write this post for a year") whose clause writes a text
+- an assistant opener in the first two sentences of the body, after lead-ins such as "However," or an apology
+  ("Sorry", "Lo siento", "Unfortunately", "I'm afraid"; reported as "apology with ..."; an apology alone never
+  flags). The opener must name a text or the requester's material, never a bare generic verb:
+  - a present-tense refusal (I cannot, I can't, I am unable to, I won't, I must decline to, No puedo, ...; never
+    the past "I could not write this post for a year") whose clause writes a text
     ("write a post", "create a story from the transcript", "fulfill this request") or names the transcript,
-    prompt or instructions. A "write a post" clause that names no material of the requester ("from the
-    transcript", "without more information", "fulfill this request") flags only after an apology, in the same
-    sentence or as a bare sentence right before ("I am sorry. I cannot write this post."): "I can't write a post
-    about Sunday yet" and "No voy a escribir un post largo hoy" are the author. Not flagged: "I could not
-    generate anything on the climb", "I will not write this race off", "I can't write the story of that day
-    without my brother" (without + no missing material); will-not refusals need a post noun; "a post that lies
-    to you" is the author's honesty;
+    prompt or instructions. It flags on its own when the text itself, with a demonstrative or the requester, is
+    the object and ends the sentence ("I cannot write this post.", "I won't write the blog post.", "I am unable
+    to write the article you want.", "the post you asked for", "I can't produce a story here.", "No puedo
+    escribir esta entrada."), or with "decline to write" ("I must decline to write this post."). Any other
+    "write a post" clause that names no material of the requester ("from the transcript", "without more
+    information", "fulfill this request") flags only after an apology, in the same sentence or as a bare
+    sentence right before ("I am sorry. I cannot write a post about this."): "I can't write a post about Sunday
+    yet", "I can't create a story out of every run", "No puedo escribir una historia bonita de este maraton" and
+    "No voy a escribir un post largo hoy" are the author. Not flagged: "I could not generate anything on the
+    climb", "I will not write this race off", "I can't write the story of that day without my brother"
+    (without + no missing material); will-not refusals need a post noun ("I won't write the story." passes);
+    "a post that lies to you" is the author's honesty;
   - "As an AI" / "As a language model" / "Como IA" / "Como modelo de lenguaje";
   - not enough material WITH a writing purpose ("I do not have enough information to write", "No tengo
     suficiente informacion para escribir", "there is no story in the transcript"); a generic purpose ("to
     start", "to continue") only at the end of the sentence, so "I need more information to start trusting my
-    legs" does not flag; "there is no story to write" only after an apology;
+    legs" does not flag; "there is no story to write" only after an apology or when "here" ends the sentence
+    ("There is no story to write here.", "No hay historia que escribir aqui"), so "There is no story to write
+    about today" does not flag;
   - a request whose object is material ("could you provide more details", "Podrias compartir la
     transcripcion"), so "Could you give yourself another moment" does not flag;
   - "Post not written".
@@ -44,8 +51,15 @@ lie, the last 5k hurt", "No puedo correr hoy"), so a refusal verb alone never fl
   week how I came back", "the user manual", "the prompt for the workout", a bare "transcript" ("I read the
   transcript of my coach's talk"), "the video you shared".
 
-Recall is low by construction (precision first): reworded refusals, a thin-input note followed by a post, JSON
-or code-fenced refusals and third-person descriptions pass. Known misses are listed in ``tests/test_post_guard.py``.
+Recall is low by construction (precision first). Known misses (listed in ``KNOWN_MISSES`` in
+``tests/test_post_guard.py``): a "write a post" refusal with words after the object and no apology or named
+material ("I can't write a blog post from what I was given", "I can't create a story here without inventing
+details", "I'm unable to generate a post because nothing happens in it", "No puedo escribir este post con lo que
+tengo", "No puedo crear una historia a partir de esto"); a will-not refusal with a reason ("I will not write a post
+that invents events"); a refusal in the second sentence after a non-apology ("Thanks for this. I cannot write a
+blog post from it"); a bare mention of the transcript or of the requester's material ("The transcript only covers
+a greeting", "The material you provided", "La transcripcion que me diste"); also reworded refusals, a thin-input
+note followed by a post, JSON or code-fenced refusals and third-person descriptions.
 
 Length is not a signal: real posts of 60 to 190 body words are valid (``SHAPE_LIMITS`` in
 ``pipeline/nodes/writer.py``), and a short reflection looks like a long refusal by word count. A bare "the
@@ -82,10 +96,11 @@ def _sentences(body: str, n: int) -> list[str]:
 # Lead-ins stripped before the opener is read. Apologies are remembered: they flag only with a refusal after them.
 _APOLOGY = re.compile(
     r"^(?:(?:i'm|i am|im|so|really|very|truly|terribly) )*sorry\b|^i apologi[sz]e\b|^(?:my )?apologies\b"
+    r"|^unfortunately\b|^(?:i'm|i am|im) afraid\b"
     r"|^lo siento(?: mucho)?\b|^lamento\b|^disculpa(?:me)?\b|^perdon(?:a|ame)?\b"
 )
 _LEAD_IN = re.compile(
-    r"^(?:unfortunately|regrettably|however|honestly|i'm afraid|i am afraid|lamentablemente|desafortunadamente"
+    r"^(?:regrettably|however|honestly|lamentablemente|desafortunadamente"
     r"|but|pero|que|that|decirte que|informarte que|tengo que decirte que)\b"
 )
 
@@ -94,7 +109,7 @@ _REFUSE_EN = re.compile(
     r"^i (?:cannot|can not|can't|cant|am unable to|am not able to|will not|won't|wont"
     r"|will not be able to|won't be able to|am not going to|must decline to|have to decline to)\b"
     r"|^i'm (?:unable to|not able to|not going to)\b|^im (?:unable to|not able to)\b"
-    r"|^i (?:must|have to) decline\b"
+    r"|^i (?:must |have to )?(?:respectfully )?decline\b"
 )
 _REFUSE_ES = re.compile(
     r"^(?:yo )?no (?:puedo|poder|podre|voy a|me es posible|soy capaz de)\b|^me es imposible\b"
@@ -177,6 +192,39 @@ _NO_STORY = re.compile(
     r"^there(?: is|'s) no (?:story|narrative|post)(?: here)? (?:to write|that i can (?:write|use|turn))\b"
     r"|^no hay (?:una |ninguna )?historia (?:que escribir|para escribir)\b"
 )
+# ... unless the sentence ends on "here": "There is no story to write here." is a reply about the input, while
+# "There is no story to write about today" stays the author.
+_NO_STORY_HERE = re.compile(
+    r"^there(?: is|'s) no (?:story|narrative|post) (?:to write here|here to write)[\"')\s.!?;:…]*$"
+    r"|^no hay (?:una |ninguna )?historia (?:que|para) escribir aqui[\"')\s.!?;:…]*$"
+)
+# A refusal whose object is the text itself, with a demonstrative or the requester, and that ends the sentence
+# there: "I cannot write this post.", "I won't write the blog post.", "I am unable to write the article you want.",
+# "I can't produce a story here.", "No puedo escribir esta entrada." It flags without an apology. Anything after the
+# object keeps it the author's ("I can't write a post about Sunday yet", "I cannot write this post fast enough"),
+# and an indefinite object counts only with "here" ("I can't create a story out of every run" does not flag).
+# Read after the refusal verb (``_REFUSE_EN``/``_REFUSE_ES``), so it starts with a space.
+_TEXT_END = r"[\"')\s.!?;:…]*$"
+_OWN_TEXT = re.compile(
+    r"^ (?:be able to )?(?:write|create|produce|generate|compose|craft|draft)(?: you)? "
+    rf"(?:(?:this|that|the) {_TEXT}(?: (?:that |which )?you (?:want|wanted|asked for|asked me for|asked me to write"
+    r"|requested|need|are asking for|'re asking for))?(?: for you)?"
+    rf"|(?:a|an|any|one|this|that|the) {_TEXT} here(?: for you)?){_TEXT_END}"
+    r"|^ (?:escribir|redactar|crear|generar|componer|elaborar|hacer)(?:te)? "
+    rf"(?:(?:este|esta|ese|esa|el|la) {_TEXT}(?: de blog)?(?: que (?:me )?(?:pediste|pides|quieres|has pedido"
+    r"|solicitaste|necesitas))?(?: para ti)?"
+    rf"|(?:un|una|ningun|ninguna|este|esta|el|la) {_TEXT}(?: de blog)? aqui){_TEXT_END}"
+)
+# "Decline to write" is an assistant's phrase: it flags without an apology when it writes a text ("decline to write
+# this post", "a post about it") or stops at the sentence end ("I have to decline to write about this."), not in
+# "I must decline to write this season off".
+_DECLINE = re.compile(r"\b(?:decline|declinar) (?:to )?(?:write|escribir|redactar)\b")
+_DECLINE_END = re.compile(
+    rf"\b(?:decline|declinar) (?:to )?(?:write|escribir|redactar)(?: (?:about|sobre))?(?: (?:this|that|it|esto|eso))?"
+    rf"{_TEXT_END}"
+)
+
+
 # A request for material: the asked-for object follows the verb directly, so "Could you give yourself another
 # moment to breathe?" does not flag.
 _ASK_WHAT = (
@@ -268,13 +316,16 @@ def _opener_reason(sentence: str, apology_before: bool = False) -> str | None:
     elif _NOT_ENOUGH.match(s):
         why = "says there is not enough material"
     elif _NO_STORY.match(s):
-        why, weak = "says there is not enough material", True
+        why, weak = "says there is not enough material", not _NO_STORY_HERE.match(s)
     elif _ASK_MATERIAL.match(s):
         why = "asks for more material"
-    elif _REFUSE_EN.match(s) or _REFUSE_ES.match(s):
+    elif refusal := (_REFUSE_EN.match(s) or _REFUSE_ES.match(s)):
         clause = _clause(s)
         if _REQUESTER_NOUN.search(clause):
             why = "refusal to write"
+        elif (_OWN_TEXT.match(s[refusal.end():]) or _DECLINE_END.search(s)
+              or (_DECLINE.search(clause) and _WRITE_TEXT.search(clause))) and not _personal(s, clause):
+            why = "refusal to write"  # the text itself as a sentence-final object, or "decline to write"
         elif _WRITE_TEXT.search(clause) and not _personal(s, clause):
             why, weak = "refusal to write", not _MATERIAL_REF.search(s)
     if why is None or (weak and not apology):

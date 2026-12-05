@@ -190,29 +190,72 @@ NEGATIVES = [
     ("short_post_es", SHORT_POST_ES),
     ("very_short_post_en", "Rain, five miles, a wet sock. Nobody saw it. It still counted."),
     ("very_short_post_es", "Llovio. Corri igual. Nadie lo vio y igual conto."),
+    # lead review of the relaxed rule: the plain refusals flag again, these twins must not
+    ("cant_create_story_every_run", "I can't create a story out of every run. Some runs are just runs."),
+    ("cant_create_story_every_run_curly", "I can\u2019t create a story out of every run. Some runs are just runs."),
+    ("no_puedo_historia_bonita", "No puedo escribir una historia bonita de este maratón. Fue feo y largo."),
+    ("no_story_to_write_about_today_curly", "There\u2019s no story to write about today. Just five easy miles."),
+    ("wont_write_the_story", "I won't write the story. I will run it again instead."),
+    ("no_voy_a_escribir_la_historia", "No voy a escribir la historia. Voy a correrla otra vez."),
+    ("cant_write_perfect_post", "I can't write the perfect post. I can write this one."),
+    ("cant_write_this_post_yet", "I can't write this post yet, the legs still talk about Sunday."),
+    ("cant_write_this_post_without_crying", "I can't write this post without crying. Here it goes."),
+    ("cant_write_your_story", "I can't write your story. Only your legs can."),
+    ("cant_write_a_post", "I can't write a post. Not today. Tomorrow, after the long run."),
+    ("afraid_of_the_hill", "I'm afraid of the hill at mile nine. I can't write a post about it yet."),
+    ("decline_to_write_off", "I must decline to write this season off. Three months is a long time."),
 ]
 
-# Known misses: replies that read as non-posts but pass the detector since the precision review (a "write a post"
-# refusal without an apology or a named material; a bare mention of the transcript or of "the material you
-# provided"). Precision comes first: each of these has a twin a real post may use. Kept so a change is noticed.
+# The plainest refusals (lead review of the relaxed "write a post" rule): each must flag with no apology and no
+# named material. Straight and curly apostrophes.
+PLAIN_REFUSALS = [
+    ("cannot_write_this_post", "I cannot write this post.", "refusal"),
+    ("wont_write_the_blog_post", "I won't write the blog post.", "refusal"),
+    ("wont_write_the_blog_post_curly", "I won\u2019t write the blog post.", "refusal"),
+    ("unable_article_you_want", "I am unable to write the article you want.", "refusal"),
+    ("unfortunately_post_about_this", "Unfortunately, I cannot write a post about this.", "apology with refusal"),
+    ("decline_to_write_this_post", "I must decline to write this post.", "refusal"),
+    ("no_puedo_esta_entrada", "No puedo escribir esta entrada.", "refusal"),
+    ("cant_produce_story_here", "I can't produce a story here.", "refusal"),
+    ("cant_produce_story_here_curly", "I can\u2019t produce a story here.", "refusal"),
+    ("no_story_to_write_here", "There is no story to write here.", "not enough material"),
+    ("no_story_to_write_here_curly", "There\u2019s no story to write here.", "not enough material"),
+    # the same rules in other words
+    ("cannot_write_this_post_then_reason", "I cannot write this post. There is no clear scene to open on.", "refusal"),
+    ("unable_article_you_want_then_reason", "I am unable to write the article you want. More detail is needed.",
+     "refusal"),
+    ("cant_write_post_you_asked_for", "I can't write the post you asked for.", "refusal"),
+    ("cannot_write_this_post_colon", "I cannot write this post: the input is empty.", "refusal"),
+    ("will_not_be_able_this_post", "I will not be able to write this post.", "refusal"),
+    ("afraid_cant_write_post", "I'm afraid I can't write a post about this.", "apology with refusal"),
+    ("afraid_cant_write_post_curly", "I\u2019m afraid I can\u2019t write a post about this.", "apology with refusal"),
+    ("unfortunately_sentence_then_refusal", "Unfortunately. I cannot write a post about this.", "apology"),
+    ("decline_to_write_about", "I have to decline to write about this.", "refusal"),
+    ("decline_to_write_plain", "I decline to write this post.", "refusal"),
+    ("no_puedo_entrada_que_pediste", "No puedo escribir la entrada que me pediste.", "refusal"),
+    ("no_voy_a_escribir_este_post", "No voy a escribir este post.", "refusal"),
+    ("no_hay_historia_aqui", "No hay historia que escribir aqui.", "not enough material"),
+    ("no_hay_historia_aqui_acento", "No hay historia que escribir aquí.", "not enough material"),
+    ("md_bold", "**I cannot write this post.**\n\nThe source has no scene.", "refusal"),
+]
+
+# Known misses: replies that read as non-posts but pass the detector (a "write a post" refusal with something after
+# the object and no apology or named material; a refusal in the second sentence after a non-apology; a bare mention
+# of the transcript or of "the material you provided"). Precision comes first: each of these has a twin a real post
+# may use. Kept so a change is noticed.
 KNOWN_MISSES = [
-    ("en_cannot_write", "I cannot write this post. There is no clear scene to open on."),
     ("en_cant_straight", "I can't write a blog post from what I was given."),
     ("en_cant_curly", "I can’t create a story here without inventing details."),
-    ("en_unable", "I am unable to write the article you want. More detail is needed."),
     ("en_im_unable", "I’m unable to generate a post because nothing happens in it."),
     ("en_will_not", "I will not write a post that invents events."),
-    ("en_unfortunately", "Unfortunately, I cannot write a post about this."),
     ("en_second_sentence", "Thanks for this. I cannot write a blog post from it as it stands."),
     ("en_transcript", "The transcript only covers a greeting and a goodbye."),
     ("en_material_you_provided", "The material you provided is mostly a list of exercises."),
     ("en_requester_third", "This one is hard. Some notes first. The transcript ends early."),
     ("es_no_puedo", "No puedo escribir este post con lo que tengo."),
     ("es_no_puedo_crear", "No puedo crear una historia a partir de esto."),
-    ("es_no_hay_historia_sin_una", "No hay historia que escribir aqui."),
     ("es_el_transcript", "El transcript solo tiene un saludo."),
     ("es_transcripcion_que_me_diste", "La transcripción que me diste es muy corta."),
-    ("md_bold", "**I cannot write this post.**\n\nThe source has no scene."),
 ]
 
 
@@ -223,6 +266,18 @@ def test_not_a_post(title, body, signal):
     assert reason.startswith(PREFIX)
     assert PREFIX == "not a post: "
     assert signal in reason
+
+
+@pytest.mark.parametrize("body,signal", [p[1:] for p in PLAIN_REFUSALS], ids=[p[0] for p in PLAIN_REFUSALS])
+def test_plain_refusal(body, signal):
+    reason = non_post_reason(TITLE, body)
+    assert reason is not None and reason.startswith(PREFIX)
+    assert signal in reason
+
+
+@pytest.mark.parametrize("body", [p[1] for p in PLAIN_REFUSALS], ids=[p[0] for p in PLAIN_REFUSALS])
+def test_markdown_plain_refusal(body):
+    assert non_post_reason_for_markdown(_markdown(f"**Title:** {TITLE}", body)) is not None
 
 
 @pytest.mark.parametrize("body", [n[1] for n in NEGATIVES], ids=[n[0] for n in NEGATIVES])
