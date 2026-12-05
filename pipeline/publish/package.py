@@ -147,7 +147,9 @@ def non_post_errors(fields: dict) -> list[str]:
     title, body = fields.get("title"), fields.get("body")
     if not (isinstance(title, str) and isinstance(body, str)):
         return []
-    reason = non_post_reason(title, split_post(body).body)  # split_post drops a WordPress body's date stamp
+    # The title header put back lets split_post drop the rest of a WordPress body's header (Shape, stamp, video
+    # line: split_post reads Shape only after a title); a blog body has no header and comes out unchanged.
+    reason = non_post_reason(title, split_post(f"**Title:** {' '.join(title.split())}\n{body}").body)
     field = "title" if reason and reason.endswith("empty title") else "body"
     return [f"{field}: {reason}; this is not a blog post, nothing is published"] if reason else []
 

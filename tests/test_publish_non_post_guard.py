@@ -22,14 +22,16 @@ POST = "The hill does not care how you feel. I cannot run today, and that is fin
 REFUSALS = pytest.mark.parametrize("body", [REFUSAL_EN, REFUSAL_ES], ids=["en", "es"])
 
 
-def _pkg(tmp_path, body, target="blog"):
-    if target == "blog":
-        fields = {"title": "A synthetic title", "slug": "t", "date": "2026-11-18", "body": body, "excerpt": "",
-                  "tags": [], "youtube_url": ""}
-        return package.write(tmp_path, package.new_package("blog", "manual", fields, specs.BLOG))
-    fields = {"title": "A synthetic title", "body": f"*11/18/26*\n\n{body}", "excerpt": "", "tags": [],
-              "categories": [], "status": "draft", "youtube_url": ""}
-    return package.write(tmp_path, package.new_package("wordpress", "manual", fields, specs.WORDPRESS))
+def _pkg(tmp_path, body):
+    fields = {"title": "A synthetic title", "slug": "t", "date": "2026-11-18", "body": body, "excerpt": "",
+              "tags": [], "youtube_url": ""}
+    return package.write(tmp_path, package.new_package("blog", "manual", fields, specs.BLOG))
+
+
+def _writer_post(body: str) -> str:
+    """The writer's whole template (since PR #164), as blog_post.md holds it."""
+    return ("**Title:** A synthetic title\n**Shape:** reflection\n\n*11/18/26*\n\n*[YOUTUBE_SHORT_URL]*\n\n"
+            f"{body}\n**Excerpt:** A synthetic excerpt.\n")
 
 
 # --- package creation ---------------------------------------------------------------------------------------
@@ -37,7 +39,7 @@ def _pkg(tmp_path, body, target="blog"):
 @pytest.fixture
 def blog_manual(tmp_path, monkeypatch):
     cfg = json.loads(publishing_config.CONFIG_PATH.read_text())
-    cfg["blog"]["mode"], cfg["wordpress"]["mode"] = "manual", "off"
+    cfg["blog"]["mode"], cfg["wordpress"]["mode"] = "manual", "manual"  # manual: no WordPress API call
     path = tmp_path / "publishing.json"
     path.write_text(json.dumps(cfg))
     monkeypatch.setattr(publishing_config, "CONFIG_PATH", path)
@@ -48,7 +50,7 @@ def _node(tmp_path, body) -> Path:
     rd = tmp_path / "node" / "langgraph"
     rd.mkdir(parents=True)
     node_wordpress_draft({"run_dir": str(rd), "blog_post_title": "A synthetic title",
-                          "blog_post_text": f"**Title:** A synthetic title\n\n*11/18/26*\n\n{body}",
+                          "blog_post_text": _writer_post(body),
                           "video_date": "2026-11-18", "featured_image_path": "", "youtube_url": ""})
     return rd
 
@@ -80,21 +82,35 @@ def test_youtube_fields_are_not_checked():
 
 
 @REFUSALS
-@pytest.mark.parametrize("target", ["blog", "wordpress"])
-def test_run_target_refuses_a_refusal_before_the_adapter(tmp_path, monkeypatch, target, body):
+def test_run_target_refuses_a_blog_refusal_before_the_adapter(tmp_path, monkeypatch, body):
     called = []
-    monkeypatch.setitem(publish.TARGETS, target, lambda rd, p: called.append(1) or {})
-    _pkg(tmp_path, body, target)
-    done = run_target(tmp_path, target)
+    monkeypatch.setitem(publish.TARGETS, "blog", lambda rd, p: called.append(1) or {})
+    _pkg(tmp_path, body)
+    done = run_target(tmp_path, "blog")
     assert done["status"] == "failed" and done["result"] is None
     assert done["error"].startswith("ValueError: body: not a post: ")
-    assert called == [] and not package.lock_path(tmp_path, target).exists()
+    assert called == [] and not package.lock_path(tmp_path, "blog").exists()
 
 
-@pytest.mark.parametrize("target", ["blog", "wordpress"])
-def test_run_target_still_publishes_a_real_post(tmp_path, monkeypatch, target):
-    monkeypatch.setitem(publish.TARGETS, target, lambda rd, p: {"id": "1", "url": "https://blog.test/x/"})
-    _pkg(tmp_path, POST, target)
-    done = run_target(tmp_path, target)
+def test_run_target_still_publishes_a_real_blog_post(tmp_path, monkeypatch):
+    monkeypatch.setitem(publish.TARGETS, "blog", lambda rd, p: {"id": "1", "url": "https://blog.test/x/"})
+    _pkg(tmp_path, POST)
+    assert run_target(tmp_path, "blog")["status"] == "published"
+
+
+@REFUSALS
+def test_run_target_refuses_the_wordpress_package_the_node_builds(tmp_path, blog_manual, monkeypatch, body):
+    """The node's WordPress body keeps the Shape, stamp and video lines: the check must see past them."""
+    called = []
+    monkeypatch.setitem(publish.TARGETS, "wordpress", lambda rd, p: called.append(1) or {})
+    rd = _node(tmp_path, body)
+    assert package.read(rd, "wordpress")["fields"]["body"].startswith("**Shape:** reflection")
+    done = run_target(rd, "wordpress")
+    assert done["status"] == "failed" and done["error"].startswith("ValueError: body: not a post: apology with ")
+    assert called == [] and not package.lock_path(rd, "wordpress").exists()
+
+
+def test_run_target_still_publishes_the_wordpress_package_of_a_real_post(tmp_path, blog_manual, monkeypatch):
+    monkeypatch.setitem(publish.TARGETS, "wordpress", lambda rd, p: {"id": "1", "url": "https://wp.test/x/"})
+    done = run_target(_node(tmp_path, POST), "wordpress")
     assert done["status"] == "published" and done["error"] is None
-
