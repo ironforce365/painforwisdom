@@ -38,6 +38,9 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
   and after the streaming change, PR #165). Not fixed.
 - **Research call durations against the 600 s LLM deadline.** Not measured beyond the run logs (36-49 s
   seen); a long web_search session near the deadline would be cut and retried.
+- **Non-post guard on prod (decisions 2026-12-04, PR #168-#170).** Not shipped yet; never exercised
+  against a real writer refusal on prod. Posts already published were not re-checked with
+  `non_post_reason`, and the six old done/PASS refusal runs were not reprocessed.
 - **The ship's Telegram notify from a worktree.** Known to fail for lack of `.env` (kn-6d80c7ef); no
   later ship records it working.
 
