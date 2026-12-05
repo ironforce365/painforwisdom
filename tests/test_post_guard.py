@@ -623,9 +623,13 @@ def test_request_opening_its_own_sentence_stays_strong(opening):
                                      "Sorry: could you provide more details?",
                                      "Lo siento: ¿podrias darme mas detalles?",
                                      "Unfortunately: could you provide more details?",
+                                     "I am sorry, but before I can write this: could you share more details about the run?",
+                                     "Lo siento, antes de escribir: podrias darme mas detalles?",
+                                     "Lo siento, antes de escribir: ¿podrias darme mas detalles?",
                                      "My physio, last week: could you share the transcript?"])
 def test_request_after_apology_or_naming_material_stays_strong(opening):
-    """Review of PR #182: a clause before the colon that is an apology is not quoted speech, and a request naming
+    """Review of PR #182: an apology anywhere before the colon in the same sentence means the request is not quoted
+    speech, and a request naming
     the requester's material (transcript, prompt, instructions) is the writer's: both flag in a finished post."""
     assert non_post_reason(TITLE, opening) is not None
     assert non_post_reason(TITLE, f"{opening} {FULL_BODY}") is not None

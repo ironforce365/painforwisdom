@@ -160,6 +160,11 @@ _APOLOGY = re.compile(
 # STRONG ("Sorry, I can't write this post."); a refusal that flags only through any apology stays AMBIGUOUS ("Sorry,
 # I can't write a cheerful post this week." may open a finished post).
 _SOFT_APOLOGY = re.compile(r"^unfortunately\b|^(?:i'm|i am|im) afraid\b")
+# An apology word anywhere in the clauses before a request in the same sentence: the request is the writer's, not
+# quoted speech ("I am sorry, but before I can write this: could you share more details?").
+_APOLOGY_WORD = re.compile(
+    r"\b(?:sorry|apologi[sz]e|apologies|unfortunately|afraid|lo siento|lamento|disculpa(?:me)?|perdon(?:a|ame)?)\b"
+)
 _LEAD_IN = re.compile(
     r"^(?:regrettably|however|honestly|lamentablemente|desafortunadamente"
     r"|but|pero|que|that|decirte que|informarte que|tengo que decirte que)\b"
@@ -397,7 +402,8 @@ def _opener_reason(sentence: str, apology_before: int = _NO_APOLOGY,
     elif _ASK_MATERIAL.match(s):
         why = "asks for more material"
         # Quoted or reported after a colon: AMBIGUOUS, the opening of a finished post passes. Not with an apology
-        # in or right before the clause ("Sorry: could you provide more details?") and not when the request names
+        # in the clause or anywhere before it in the sentence ("Sorry: could you provide more details?", "I am sorry,
+        # but before I can write this: could you share more details?", ``_reported``) and not when the request names
         # the requester's material ("...: could you share the transcript?"): those stay STRONG.
         weak_ask = reported and apology == _NO_APOLOGY and not _REQUESTER_NOUN.search(s)
     elif refusal := (_REFUSE_EN.match(s) or _REFUSE_ES.match(s)):
@@ -533,6 +539,13 @@ def _finished_post(title: str, body: str, after: list[str]) -> bool:
     return len(_WORD.findall(" ".join(after))) >= FINISHED_BODY_WORDS
 
 
+def _reported(clauses: list[tuple[str, int]], i: int) -> bool:
+    """Clause ``i`` follows a ":" or ";" in its sentence (quoted or reported speech) and no earlier clause of that
+    sentence holds an apology."""
+    before = [c for c, k in clauses[:i] if k == clauses[i][1]]
+    return bool(before) and not any(_APOLOGY_WORD.search(c) for c in before)
+
+
 def non_post_reason(title: str | None, body: str | None) -> str | None:
     """None if ``title``/``body`` read as a real post, else "not a post: <why>".
 
@@ -549,7 +562,7 @@ def non_post_reason(title: str | None, body: str | None) -> str | None:
     clauses = _clauses(sentences)
     for i, (clause, k) in enumerate(clauses[:2]):
         found = _opener_reason(clause, apology_before=_bare_apology(clauses[i - 1][0]) if i else _NO_APOLOGY,
-                               reported=i > 0 and clauses[i - 1][1] == k)
+                               reported=_reported(clauses, i))
         if found is None:
             continue
         why, ambiguous = found
