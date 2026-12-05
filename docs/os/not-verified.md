@@ -48,7 +48,8 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
   escribir esta entrada.", "There is no story to write here."), any refusal that flags only through its apology
   ("Sorry, I can't write a cheerful post this week.", "Lo siento, no puedo escribir una entrada alegre hoy."), and
   a request for material quoted after a colon or semicolon ("My physio, last week: could you give me more details
-  about where it hurts?"). They flag alone or with a short reason (also after a colon or semicolon, or behind a
+  about where it hurts?") with no apology and no transcript, prompt or instructions named ("Sorry: could you
+  provide more details?" stays STRONG). They flag alone or with a short reason (also after a colon or semicolon, or behind a
   label such as "Note:"), and pass as the opening of a finished post (decisions 2026-12-05).
   Known false positive classes (constructed cases only; other classes may exist): an AMBIGUOUS opening of a post
   with fewer than 60 words after its sentence ("I can't write this story: it isn't over yet." alone) or whose
@@ -59,7 +60,7 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
   clauses. These pass `non_post_reason`: any AMBIGUOUS signal under a Title header followed by 60+ words,
   including a refusal with a Shape line and 200+ words of explanation that opens "I can't write this post." and
   carries no strong cue, an apology with a "write a post" refusal that names no material ("Note: I am sorry, but
-  I cannot write a blog post from this."), and a request for material after a colon; "Status: no post could be
+  I cannot write a blog post from this."), and such a request for material after a colon; "Status: no post could be
   written."; "No voy a escribir esta historia."; a "write a post" refusal with words after the object and no
   apology or named material ("I can't write a blog post from what I was given", "I can't create a story here
   without inventing details", "No puedo escribir este post con lo que tengo"); a will-not refusal with a reason

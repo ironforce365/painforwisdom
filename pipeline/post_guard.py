@@ -20,8 +20,9 @@ bare own-text refusal without a real apology ("I cannot write this post.", "I mu
 "There is no story to write here."), any refusal that flags only through its apology, soft or real ("Sorry, I
 can't write a cheerful post this week.", "Lo siento, no puedo escribir una entrada alegre hoy.", "Unfortunately,
 I cannot write a post about this."), and a request for material quoted or reported after a ":" or ";" in its
-sentence ("My physio, last week: could you give me more details about where it hurts?"). AMBIGUOUS signals
-count only when the text is not a finished post, that is when there is no Title
+sentence ("My physio, last week: could you give me more details about where it hurts?") with no apology and
+no transcript, prompt or instructions named ("Sorry: could you provide more details?" and "I am sorry; could you
+share the transcript?" stay STRONG). AMBIGUOUS signals count only when the text is not a finished post, that is when there is no Title
 header or fewer than ``FINISHED_BODY_WORDS`` (60) words follow the whole sentence holding the match ("I can't
 write this post. Not yet. Every time I start, my hands shake." opening a full post passes). A sentence ends at
 ".", "!", "?", "…" or a line break, never at ":" or ";". The rules read clauses: the first two clauses (sentences
@@ -62,7 +63,8 @@ as the opening of a finished post). Signals:
   - a request whose object is material ("could you provide more details", "Podrias compartir la
     transcripcion"), so "Could you give yourself another moment" does not flag; AMBIGUOUS when it follows a ":"
     or ";" in its sentence (quoted or reported speech: "Mi fisio, la semana pasada: ¿podrias darme mas
-    detalles?"), STRONG when it opens its sentence;
+    detalles?") with no apology and no transcript, prompt or instructions named; STRONG otherwise, and when it
+    opens its sentence;
   - "Post not written".
   English and Spanish, straight or curly apostrophes, Spanish with or without accents.
 - the first three clauses address the requester rather than the reader, in phrases a post to readers does not
@@ -85,7 +87,8 @@ historia.", the twin of the author's "No voy a escribir la historia. Voy a corre
 signal under a Title header followed by 60 or more words, which reads as a finished post: a bare refusal with a
 long explanation (also with a Shape line and 200+ words: "I can't write this post." and no STRONG cue), an
 apology with a "write a post" refusal that names no material ("Note: I am sorry, but I cannot write a blog post
-from this."), and a request for material after a colon or semicolon.
+from this."), and a request for material after a colon or semicolon with no apology and no transcript,
+prompt or instructions named.
 
 Known false positive classes (the tests cover the constructed cases in ``tests/test_post_guard.py``, not every
 real post, so other classes may exist): an AMBIGUOUS opening of a post with fewer than 60 words after its sentence
@@ -381,7 +384,7 @@ def _opener_reason(sentence: str, apology_before: int = _NO_APOLOGY,
     why = None
     weak = False  # a signal that flags only after an apology
     bare = False  # a signal that flags with no apology, but only as AMBIGUOUS
-    weak_ask = False  # a request for material in reported speech: AMBIGUOUS whatever the apology
+    weak_ask = False  # a request for material in reported speech, no apology, no requester noun: AMBIGUOUS
     if _ASSISTANT.match(s):
         why = "assistant self-reference"
     elif _NOT_WRITTEN.match(s):
@@ -393,7 +396,10 @@ def _opener_reason(sentence: str, apology_before: int = _NO_APOLOGY,
         bare = not weak
     elif _ASK_MATERIAL.match(s):
         why = "asks for more material"
-        weak_ask = reported  # quoted or reported after a colon: AMBIGUOUS, the opening of a finished post passes
+        # Quoted or reported after a colon: AMBIGUOUS, the opening of a finished post passes. Not with an apology
+        # in or right before the clause ("Sorry: could you provide more details?") and not when the request names
+        # the requester's material ("...: could you share the transcript?"): those stay STRONG.
+        weak_ask = reported and apology == _NO_APOLOGY and not _REQUESTER_NOUN.search(s)
     elif refusal := (_REFUSE_EN.match(s) or _REFUSE_ES.match(s)):
         clause = _clause(s)
         if _REQUESTER_NOUN.search(clause):

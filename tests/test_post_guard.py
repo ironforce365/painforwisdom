@@ -617,3 +617,16 @@ def test_request_opening_its_own_sentence_stays_strong(opening):
     assert non_post_reason(TITLE, opening) is not None
     assert non_post_reason(TITLE, f"{opening} {FULL_BODY}") is not None
     assert non_post_reason_for_markdown(_writer_post(f"{opening} {FULL_BODY}")) is not None
+
+
+@pytest.mark.parametrize("opening", ["I am sorry; could you share the transcript?",
+                                     "Sorry: could you provide more details?",
+                                     "Lo siento: ¿podrias darme mas detalles?",
+                                     "Unfortunately: could you provide more details?",
+                                     "My physio, last week: could you share the transcript?"])
+def test_request_after_apology_or_naming_material_stays_strong(opening):
+    """Review of PR #182: a clause before the colon that is an apology is not quoted speech, and a request naming
+    the requester's material (transcript, prompt, instructions) is the writer's: both flag in a finished post."""
+    assert non_post_reason(TITLE, opening) is not None
+    assert non_post_reason(TITLE, f"{opening} {FULL_BODY}") is not None
+    assert non_post_reason_for_markdown(_writer_post(f"{opening} {FULL_BODY}")) is not None
