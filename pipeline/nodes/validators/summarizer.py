@@ -18,11 +18,14 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
+from pipeline import post_override
+from pipeline.nodes.validators.branch_wordpress import POST_CHECK
 from pipeline.runtime import append_metric, run_telemetry_path
 from pipeline.state import State
 from pipeline.telegram import send as telegram_send
 
 EXPECTED_BRANCHES = {"research", "wordpress", "youtube"}
+REASON_LIMIT = 160  # characters of a non-post reason the summary and the notification show; the record keeps all
 
 
 def _aggregate_verdict(state: State) -> Tuple[str, List[str]]:
@@ -77,6 +80,25 @@ def _image_line(state: State) -> str:
     return "Featured image:              — (none)"
 
 
+def _override_note(state: State) -> str:
+    """The note of a non-post override bv_wordpress honoured (python -m pipeline.post_override), empty without one.
+
+    bv_wordpress honoured it when the "blog_post.md is a post" finding passes with a detail (it passes with none
+    otherwise). Shown from the run's record with each reason capped at ``REASON_LIMIT``; the finding detail (full
+    note, in audit_report.md) when the record cannot be read."""
+    for f in state.get("branch_findings_wordpress", []) or []:
+        if f.get("name") == POST_CHECK and f.get("ok") and f.get("detail"):
+            record = post_override.load(Path(state["run_dir"])) if state.get("run_dir") else None
+            return post_override.note(record, REASON_LIMIT) if record else str(f["detail"])
+    return ""
+
+
+def _finding_detail(f: Dict[str, Any]) -> str:
+    """A failed finding's detail for the notification: a non-post reason capped at ``REASON_LIMIT``."""
+    detail = str(f.get("detail", ""))
+    return post_override.clip(detail, REASON_LIMIT) if f.get("name") == POST_CHECK else detail
+
+
 def _render_pipeline_summary(state: State, verdict: str) -> str:
     quality = state.get("content_quality", "?")
     csv_rows = "?"
@@ -88,14 +110,18 @@ def _render_pipeline_summary(state: State, verdict: str) -> str:
             pass
     icon = {"PASS": "🎉", "PARTIAL": "⚠️", "FAIL": "❌"}.get(verdict, "❓")
     declined = state.get("writer_declined")
+    override = "" if declined else _override_note(state)
     if declined:
         writer_line = f"Stage 3 — blog writer:       ⏭ declined ({state.get('writer_decline_reason', '')})"
         notion_line = "Stage 4 — notion blog post:  ⏭ skipped (writer declined)"
     else:
         writer_line = f"Stage 3 — blog writer:       ✓ blog_post.md ({state.get('blog_post_title','?')!r})"
+        if override:
+            writer_line += f" — {override}"
         notion_line = f"Stage 4 — notion blog post:  ✓ {state.get('notion_blog_url','-')}"
+    flag = " (override)" if override else ""  # a non-post override (python -m pipeline.post_override); verdict as is
     lines = [
-        f"{icon} Pipeline {verdict} — {Path(state.get('transcript_path','')).stem}",
+        f"{icon} Pipeline {verdict}{flag} — {Path(state.get('transcript_path','')).stem}",
         f"RUN ID: {state.get('run_id','')}",
         "",
         f"Stage 1 — extraction:        ✓ extraction_report.md — {quality}",
@@ -185,7 +211,7 @@ def node_summarizer(state: State) -> Dict[str, Any]:
     failed = [f for f in findings if not f["ok"]]
     if failed:
         summary_text += "\n\n⚠️ Audit findings:\n" + "\n".join(
-            f"  ✗ {f['name']} — {f['detail']}" for f in failed
+            f"  ✗ {f['name']} — {_finding_detail(f)}" for f in failed
         )
 
     delivered, send_err = _send_summary_with_retry(summary_text)
