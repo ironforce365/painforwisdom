@@ -6,7 +6,7 @@ import json
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, List, Tuple
 
 START_USAGE = {"input_tokens": 50, "output_tokens": 1, "cache_read_input_tokens": 30, "cache_creation_input_tokens": 4}
 WEB_USAGE = {"input_tokens": 9000, "output_tokens": 70, "cache_read_input_tokens": 30, "cache_creation_input_tokens": 4,
@@ -64,6 +64,41 @@ def _web_stream() -> bytes:
     return out + _end("end_turn", WEB_USAGE)
 
 
+# Every request body received, in order (the pause_turn tests read the continuation).
+REQUESTS: List[Dict[str, Any]] = []
+
+
+def _search_blocks(i: int, n: int) -> bytes:
+    """A server_tool_use (input streamed as input_json_delta) and its web_search_tool_result."""
+    tool_id = f"srvtoolu_p{n}"
+    out = _block_start(i, {"type": "server_tool_use", "id": tool_id, "name": "web_search", "input": {}})
+    out += _ev("content_block_delta", {"type": "content_block_delta", "index": i,
+                                       "delta": {"type": "input_json_delta", "partial_json": "{\"query\": "}})
+    out += _ev("content_block_delta", {"type": "content_block_delta", "index": i,
+                                       "delta": {"type": "input_json_delta", "partial_json": f"\"q{n}\"}}"}})
+    out += _block_stop(i)
+    result = {"type": "web_search_tool_result", "tool_use_id": tool_id,
+              "content": [{"type": "web_search_result", "url": f"https://example.com/{n}", "title": "t",
+                           "encrypted_content": "e", "page_age": None}]}
+    return out + _block_start(i + 1, result) + _block_stop(i + 1)
+
+
+def _pause_usage(searches: int) -> Dict[str, Any]:
+    return {"input_tokens": 1000, "output_tokens": 20, "cache_read_input_tokens": 30,
+            "cache_creation_input_tokens": 4, "server_tool_use": {"web_search_requests": searches}}
+
+
+def _pause_stream(scenario: str, assistant: Any) -> bytes:
+    """PAUSE1: pauses once, then the continuation ends the turn. PAUSEALWAYS: never ends.
+    `assistant` is the trailing assistant turn sent back (None on the first request)."""
+    done = 0 if assistant is None else json.dumps(assistant).count('"server_tool_use"')
+    if scenario == "PAUSE1" and done:
+        out = _start() + _search_blocks(0, done) + _text_block(2, "Found https://example.com.")
+        return out + _end("end_turn", _pause_usage(1))
+    out = _start() + (_text_block(0, "Let me search. ") if not done else _text_block(0, "More. "))
+    return out + _search_blocks(1, done) + _end("pause_turn", _pause_usage(1))
+
+
 class _Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -72,8 +107,18 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        REQUESTS.append(body)
+        first_user = next(m for m in body["messages"] if m["role"] == "user")["content"]
+        last = body["messages"][-1]
+        assistant = last["content"] if last["role"] == "assistant" else None
         user = body["messages"][-1]["content"]
         user = user if isinstance(user, str) else json.dumps(user)
+        first_user = first_user if isinstance(first_user, str) else json.dumps(first_user)
+        if body.get("stream") and ("PAUSE1" in first_user or "PAUSEALWAYS" in first_user):
+            self._sse_headers()
+            self.wfile.write(_pause_stream("PAUSE1" if "PAUSE1" in first_user else "PAUSEALWAYS", assistant))
+            self.wfile.flush()
+            return None
         if not body.get("stream"):
             return self._nonstream(user)
         self.send_response(200)
@@ -84,6 +129,12 @@ class _Handler(BaseHTTPRequestHandler):
             self._stream(user)
         except (BrokenPipeError, ConnectionResetError):
             pass
+
+    def _sse_headers(self) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Connection", "close")
+        self.end_headers()
 
     def _stream(self, user: str) -> None:
         w = self.wfile
