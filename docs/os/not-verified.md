@@ -41,10 +41,18 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
 - **Non-post guard on prod (decisions 2026-12-04, PR #168-#170).** Not shipped yet; never exercised
   against a real writer refusal on prod. Posts already published were not re-checked with
   `non_post_reason`, and the six old done/PASS refusal runs were not reprocessed.
-- **Known gap: the non-post guard misses most refusals by design.** Recall is low by construction
-  (precision first): reworded refusals, a thin-input note followed by a post, JSON or code-fenced refusals
-  and third-person descriptions pass `non_post_reason`. A structural no-post signal from the writer is a
-  separate follow-up, not built.
+- **Known gap: the non-post guard misses many refusals by design.** Recall is low by construction
+  (precision first). Plain refusals flag ("I cannot write this post.", "I won't write the blog post.",
+  "Unfortunately, I cannot write a post about this.", "I must decline to write this post.", "No puedo
+  escribir esta entrada.", "There is no story to write here."), but these pass `non_post_reason`: a "write a
+  post" refusal with words after the object and no apology or named material ("I can't write a blog post
+  from what I was given", "I can't create a story here without inventing details", "No puedo escribir este
+  post con lo que tengo"); a will-not refusal with a reason ("I will not write a post that invents events");
+  a refusal in the second sentence after a non-apology ("Thanks for this. I cannot write a blog post from
+  it"); a bare mention of the transcript or of the requester's material ("The transcript only covers a
+  greeting"); reworded refusals, a thin-input note followed by a post, JSON or code-fenced refusals and
+  third-person descriptions. The list is `KNOWN_MISSES` in `tests/test_post_guard.py`. A structural no-post
+  signal from the writer is a separate follow-up, not built.
 - **The ship's Telegram notify from a worktree.** Known to fail for lack of `.env` (kn-6d80c7ef); no
   later ship records it working.
 
