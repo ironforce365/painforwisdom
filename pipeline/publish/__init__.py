@@ -51,7 +51,8 @@ def run_target(run_dir: Path, target: str) -> dict[str, Any]:
         try:
             if target not in TARGETS:
                 raise ValueError(f"no adapter for target {target!r}")
-            markers = _package.marker_errors(package.get("fields") or {})
+            fields = package.get("fields") or {}
+            markers = _package.marker_errors(fields) + _package.non_post_errors(fields)
             if markers:
                 raise ValueError("; ".join(markers))
             result = TARGETS[target](run_dir, package)

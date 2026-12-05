@@ -88,7 +88,12 @@ def _blog_package(state: State, run_dir: Path, title: str, post_md: str) -> None
                              tags=_tags(state, []), youtube_url=state.get("youtube_url", ""),
                              date=state.get("video_date", "")[:10], notion_blog_page_id=state.get("notion_blog_page_id", ""),
                              image=Path(fip) if fip and Path(fip).is_file() else None)
-    written = publish_package.write(run_dir, publish_package.kept_on_replay(existing, fresh))
+    kept = publish_package.kept_on_replay(existing, fresh)
+    refused = publish_package.non_post_errors(kept["fields"])
+    if refused:  # a writer refusal is never a blog package: nothing to review, nothing to publish
+        print(f"[wordpress-draft] blog package refused: {'; '.join(refused)}")
+        return
+    written = publish_package.write(run_dir, kept)
     if written["mode"] == "auto":
         done = run_target(run_dir, "blog")
         print(f"[wordpress-draft] blog {done['status']} {(done['result'] or {}).get('url') or done['error']}")

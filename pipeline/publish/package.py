@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlparse
 
+from pipeline.post_guard import non_post_reason
+from pipeline.publish.post_text import split_post
 from pipeline.publish.specs import field_spec  # noqa: F401 - historical home
 
 NODE_DIRS = {"wordpress": "wordpress-draft", "youtube": "youtube-upload", "blog": "blog-publish"}
@@ -137,6 +139,19 @@ def marker_errors(fields: dict) -> list[str]:
     """Fields holding the writer's `[[link:<slug>]]` marker: nothing resolves it, so it would publish as raw text."""
     return [f"{name}: contains an unresolved {LINK_MARKER}...]] marker; rewrite that sentence before publishing"
             for name, value in fields.items() if isinstance(value, str) and LINK_MARKER in value]
+
+
+def non_post_errors(fields: dict) -> list[str]:
+    """A package whose `title` and `body` are not a post (a writer refusal or a meta reply to the requester):
+    it must never be published. Packages without both fields (YouTube) are not checked."""
+    title, body = fields.get("title"), fields.get("body")
+    if not (isinstance(title, str) and isinstance(body, str)):
+        return []
+    # The title header put back lets split_post drop the rest of a WordPress body's header (Shape, stamp, video
+    # line: split_post reads Shape only after a title); a blog body has no header and comes out unchanged.
+    reason = non_post_reason(title, split_post(f"**Title:** {' '.join(title.split())}\n{body}").body)
+    field = "title" if reason and reason.endswith("empty title") else "body"
+    return [f"{field}: {reason}; this is not a blog post, nothing is published"] if reason else []
 
 
 def validate_fields(package: dict, fields: dict, required: bool = True) -> list[str]:
