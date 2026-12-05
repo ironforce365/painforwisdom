@@ -68,12 +68,6 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
   requester's material ("The transcript only covers a greeting"); reworded refusals, a thin-input note followed
   by a post, JSON or code-fenced refusals and third-person descriptions. The list is `KNOWN_MISSES` in
   `tests/test_post_guard.py`. A structural no-post signal from the writer is a separate follow-up, not built.
-- **Known minor gap: the console publish confirm checks only the fields it is sent.** `pipeline/ui/publish.py:confirm`
-  runs `package.validate_fields(pkg, fields)` on the request's fields, not on the package fields merged with them,
-  and `non_post_errors` checks only when both `title` and `body` are there. A confirm that omits `title` or `body`
-  passes that check even when the package body is a refusal. `run_target` still refuses it before the adapter (it checks
-  the written package), so nothing is published; the operator sees the refusal as a failed publish instead of at
-  the confirm. Not fixed.
 - **The ship's Telegram notify from a worktree.** Known to fail for lack of `.env` (kn-6d80c7ef); no
   later ship records it working.
 
