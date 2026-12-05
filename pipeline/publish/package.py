@@ -157,7 +157,8 @@ def non_post_errors(fields: dict) -> list[str]:
 def validate_fields(package: dict, fields: dict, required: bool = True) -> list[str]:
     """One `<field>: <problem>` string per bad field; empty means valid. A `tags` max counts total characters.
 
-    `required=False` is a save: types and max only, a draft may be incomplete.
+    `required=False` is a save: types and max only, a draft may be incomplete. `required=True` (Publish) also
+    runs `run_target`'s refusals (`marker_errors`, `non_post_errors`), so the confirm shows them before Publish.
     """
     specs = package["field_specs"]
     errors = [f"{name}: unknown field" for name in fields if name not in specs]
@@ -167,5 +168,7 @@ def validate_fields(package: dict, fields: dict, required: bool = True) -> list[
         elif required and spec.get("required"):
             errors.append(f"{name}: required")
     if required:
-        errors += marker_errors(fields)
+        # A field already reported (an empty title is `title: required`) is not reported again as a non-post.
+        bad = {e.split(":", 1)[0] for e in errors}
+        errors += marker_errors(fields) + [e for e in non_post_errors(fields) if e.split(":", 1)[0] not in bad]
     return errors

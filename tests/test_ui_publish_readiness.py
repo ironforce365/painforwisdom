@@ -41,7 +41,13 @@ def test_weak_run_refuses_publish_until_acknowledged(processed):
     assert r.json() == {"detail": "unacknowledged warnings", "warnings": warnings}
     assert json.loads((processed / RUN / "langgraph" / "blog-publish" / "package.json").read_text())["status"] == "pending"
 
+    # This run's body is the writer's refusal: acknowledged warnings still do not publish it (validate_fields).
     r = client.post(f"/api/runs/{RUN}/publish/blog", json={"fields": fields, "acknowledge_warnings": True})
+    assert r.status_code == 400
+    assert [d.split(": ", 2)[:2] for d in r.json()["detail"]] == [["body", "not a post"]]
+
+    real = {**fields, "body": "The hill does not care how you feel. Keep walking.\n"}
+    r = client.post(f"/api/runs/{RUN}/publish/blog", json={"fields": real, "acknowledge_warnings": True})
     assert r.status_code == 202, r.text
     assert r.json()["status"] == "publishing"
 
