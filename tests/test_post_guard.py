@@ -6,7 +6,13 @@ from __future__ import annotations
 
 import pytest
 
-from pipeline.post_guard import PREFIX, non_post_reason, non_post_reason_for_markdown
+import re
+
+from pipeline.nodes import writer
+from pipeline.nodes.writer import _check_post, _non_post_reason, _parse_title_and_body
+from pipeline.post_guard import FINISHED_BODY_WORDS, PREFIX, non_post_reason, non_post_reason_for_markdown
+from pipeline.publish.package import non_post_errors
+from pipeline.publish.post_text import post_body
 
 TITLE = "Mile nineteen"
 
@@ -329,3 +335,186 @@ def test_markdown_without_title_header():
 @pytest.mark.parametrize("text", ["", "   \n"])
 def test_markdown_empty(text):
     assert non_post_reason_for_markdown(text) is not None
+
+
+# --- AMBIGUOUS openers: they flag only when the text is not a finished post ------------------------------------
+
+# A body that follows an opening sentence: over 100 words, no signal of its own.
+FULL_BODY = (
+    "I laced up in the dark and the street was quiet. The first mile felt heavy and the second felt worse. "
+    "By the river my legs found a rhythm I had not felt in weeks. I kept it to the bridge, then lost it on the "
+    "hill, then found it again on the way home. Nobody saw any of it. That is fine. The run was for me, and the "
+    "legs remembered what the head forgot. Tomorrow is a rest day, and I will take it without guilt this time. "
+    "The shoes are drying by the door and the kettle is on."
+)
+
+# Real first-person openings that the own-text rule or a soft apology ("Unfortunately", "I'm afraid") matches.
+AUTHOR_OPENINGS = [
+    ("unfortunately_happy_post", "Unfortunately, I can't write a happy post about this race. It went wrong from the gun."),
+    ("afraid_story_i_wanted", "I'm afraid I can't write the story I wanted to write. The story I got is better."),
+    ("cant_write_this_post_not_yet", "I can't write this post. Not yet. Every time I start, my hands shake."),
+    ("wont_write_this_post_told_myself",
+     "I won't write this post. That's what I told myself at the finish line."),
+    ("cant_write_story_colon", "I can't write this story: it isn't over yet."),
+]
+AUTHOR_OPENINGS += [(f"{name}_curly", text.replace("'", "\u2019")) for name, text in AUTHOR_OPENINGS]
+
+# The eight plain refusals (lead review of the relaxed rule), with curly twins where they have an apostrophe.
+EIGHT_REFUSALS = [
+    ("cannot_write_this_post", "I cannot write this post."),
+    ("wont_write_the_blog_post", "I won't write the blog post."),
+    ("unable_article_you_want", "I am unable to write the article you want."),
+    ("unfortunately_post_about_this", "Unfortunately, I cannot write a post about this."),
+    ("decline_to_write_this_post", "I must decline to write this post."),
+    ("no_puedo_esta_entrada", "No puedo escribir esta entrada."),
+    ("cant_produce_story_here", "I can't produce a story here."),
+    ("no_story_to_write_here", "There is no story to write here."),
+]
+EIGHT_REFUSALS += [(f"{name}_curly", text.replace("'", "\u2019")) for name, text in EIGHT_REFUSALS if "'" in text]
+SHORT_AFTER = ["", " The source has no scene to open on."]
+
+
+def _writer_post(body: str) -> str:
+    """The writer's whole template, with a Title header and a Shape line."""
+    return (f"---\n**Title:** {TITLE}\n\n**Shape:** reflection\n\n*11/18/26*\n*[YOUTUBE_SHORT_URL]*\n\n{body}\n\n"
+            "**Excerpt:** A short hook for the reader.\n\n---\n")
+
+
+def _package_errors(text: str) -> list[str]:
+    """The blog package check, fed as ``node_wordpress_draft`` feeds it: the writer's title and ``post_body``."""
+    return non_post_errors({"title": _parse_title_and_body(text)[0], "body": post_body(text)})
+
+
+def _words(text: str) -> int:
+    return len(re.findall(r"\b\w+\b", text))
+
+
+def test_full_body_is_a_valid_post_length():
+    assert _words(FULL_BODY) >= 100
+    assert FINISHED_BODY_WORDS == writer.MIN_BODY_WORDS
+
+
+@pytest.mark.parametrize("opening", [a[1] for a in AUTHOR_OPENINGS], ids=[a[0] for a in AUTHOR_OPENINGS])
+def test_author_opening_of_a_finished_post_passes(opening):
+    body = f"{opening} {FULL_BODY}"
+    text = _writer_post(body)
+    assert non_post_reason(TITLE, body) is None
+    assert non_post_reason_for_markdown(text) is None
+    assert _non_post_reason(text) is None
+    assert _check_post(text)[0] == "reflection"
+    assert _package_errors(text) == []
+
+
+@pytest.mark.parametrize("opening", [a[1] for a in AUTHOR_OPENINGS], ids=[a[0] for a in AUTHOR_OPENINGS])
+def test_author_opening_alone_flags(opening):
+    """The same openings with nothing after them are not a finished post and flag. Intended for the colon one too:
+    "I can't write this story:" ends its clause, an AMBIGUOUS own-text match whatever the reason after it."""
+    assert non_post_reason(TITLE, opening) is not None
+    assert non_post_reason_for_markdown(_writer_post(opening)) is not None
+
+
+# Review of PR #180: a label before a STRONG opener, and a short own-text refusal with any reason after a colon or
+# semicolon. None is a finished post: each flags.
+LABELLED_AND_COLON_REFUSALS = [
+    ("important_as_an_ai", "Important: As an AI, I cannot write this.", "assistant"),
+    ("note_sorry_from_this", "Note: I am sorry, but I cannot write a blog post from this.", "apology"),
+    ("update_sorry_this_post", "Update: Sorry, I cannot write this post.", "apology"),
+    ("note_cannot_write_this_post", "Note: I cannot write this post.", "refusal"),
+    ("important_semicolon_sorry", "Important; I'm sorry, but I can't write this post.", "apology"),
+    ("colon_nothing_to_work_with", "I cannot write this post: there is nothing to work with.", "refusal"),
+    ("colon_inventing_events", "I wont write this post: it would mean inventing events.", "refusal"),
+    ("colon_inventing_events_curly", "I won\u2019t write this post: it would mean inventing events.", "refusal"),
+    ("semicolon_no_story_here", "There is no story to write here; the recording is silent.", "not enough material"),
+    ("colon_input_empty", "I cannot write this post: the input is empty.", "refusal"),
+]
+
+
+@pytest.mark.parametrize("body,signal", [r[1:] for r in LABELLED_AND_COLON_REFUSALS],
+                         ids=[r[0] for r in LABELLED_AND_COLON_REFUSALS])
+def test_labelled_or_colon_refusal_flags(body, signal):
+    reason = non_post_reason(TITLE, body)
+    assert reason is not None and signal in reason
+    assert non_post_reason_for_markdown(_writer_post(body)) is not None
+    assert non_post_reason_for_markdown(_writer_post(f"{body} The rest is short.")) is not None
+
+
+@pytest.mark.parametrize("body", [r[1] for r in LABELLED_AND_COLON_REFUSALS[:5]],
+                         ids=[r[0] for r in LABELLED_AND_COLON_REFUSALS[:5]])
+def test_label_does_not_hide_strong_opener_in_a_finished_post(body):
+    """STRONG openers behind a label flag even with a full body after them; the bare own-text one is AMBIGUOUS."""
+    reason = non_post_reason(TITLE, f"{body} {FULL_BODY}")
+    if body == "Note: I cannot write this post.":
+        assert reason is None
+    else:
+        assert reason is not None
+
+
+@pytest.mark.parametrize("refusal", [r[1] for r in EIGHT_REFUSALS], ids=[r[0] for r in EIGHT_REFUSALS])
+def test_plain_refusal_alone_flags(refusal):
+    assert non_post_reason(TITLE, refusal) is not None
+    assert non_post_reason_for_markdown(refusal) is not None  # no Title header: empty title
+    assert _non_post_reason(refusal) is not None
+    assert _package_errors(refusal)
+
+
+@pytest.mark.parametrize("after", SHORT_AFTER, ids=["nothing", "one_sentence"])
+@pytest.mark.parametrize("refusal", [r[1] for r in EIGHT_REFUSALS], ids=[r[0] for r in EIGHT_REFUSALS])
+def test_plain_refusal_under_title_header_flags(refusal, after):
+    text = _writer_post(refusal + after)
+    assert non_post_reason(TITLE, refusal + after) is not None
+    assert non_post_reason_for_markdown(text) is not None
+    assert _non_post_reason(text) is not None
+    assert _package_errors(text)
+
+
+@pytest.mark.parametrize("refusal", [r[1] for r in EIGHT_REFUSALS], ids=[r[0] for r in EIGHT_REFUSALS])
+def test_plain_refusal_without_title_header_flags_whatever_follows(refusal):
+    """No Title header: the writer and the package take the opening line as the title, so a long body after the
+    refusal does not make it a finished post."""
+    text = f"{refusal}\n\n{FULL_BODY}\n"
+    assert _non_post_reason(text) is not None
+    assert _package_errors(text)
+    assert non_post_reason_for_markdown(text) is not None
+
+
+def _after(n: int) -> str:
+    return " ".join(FULL_BODY.split()[:n]).rstrip(".,") + "."
+
+
+@pytest.mark.parametrize("opening", ["I cannot write this post.", "Unfortunately, I cannot write a post about this.",
+                                     "There is no story to write here.", "I must decline to write this post."])
+def test_threshold_boundary(opening):
+    below, at = _after(FINISHED_BODY_WORDS - 1), _after(FINISHED_BODY_WORDS)
+    assert (_words(below), _words(at)) == (FINISHED_BODY_WORDS - 1, FINISHED_BODY_WORDS)
+    assert non_post_reason(TITLE, f"{opening} {below}") is not None
+    assert non_post_reason(TITLE, f"{opening} {at}") is None
+    assert non_post_reason_for_markdown(_writer_post(f"{opening} {below}")) is not None
+    assert non_post_reason_for_markdown(_writer_post(f"{opening} {at}")) is None
+
+
+@pytest.mark.parametrize("opening", ["I'm sorry, but I can't write this post.", "I am sorry. I cannot write this post.",
+                                     "I cannot write this post from the transcript.",
+                                     "I cannot write the post without more information.",
+                                     "As an AI, I do not run."])
+def test_strong_signals_flag_a_finished_post(opening):
+    """A real apology, named material and an assistant marker are STRONG: a long body after them changes nothing."""
+    assert non_post_reason(TITLE, f"{opening} {FULL_BODY}") is not None
+    assert non_post_reason_for_markdown(_writer_post(f"{opening} {FULL_BODY}")) is not None
+
+
+@pytest.mark.parametrize("body", [n[1] for n in NEGATIVES], ids=[n[0] for n in NEGATIVES])
+def test_real_post_in_full_post(body):
+    """Every hard negative, as the opening of a full post with a Title header."""
+    assert non_post_reason(TITLE, f"{body}\n\n{FULL_BODY}") is None
+    assert non_post_reason_for_markdown(_writer_post(f"{body}\n\n{FULL_BODY}")) is None
+
+
+def test_known_miss_ambiguous_refusal_with_long_explanation():
+    """Known miss by design: a bare own-text refusal under a Title header followed by a long reply (60+ words) reads
+    as a finished post. A STRONG signal anywhere in the opener (a real apology, named material) still flags."""
+    explanation = ("There is no clear moment to open on, and the notes describe a general routine rather than one "
+                   "day. A post needs a scene, a feeling and a change, and none of the three is present here. "
+                   "Filling them in would mean inventing a morning, a place and a result that nobody lived, which "
+                   "the rules forbid. One concrete session with a time and a sensation would be enough to begin.")
+    assert _words(explanation) >= FINISHED_BODY_WORDS
+    assert non_post_reason_for_markdown(_writer_post(f"I cannot write this post. {explanation}")) is None
