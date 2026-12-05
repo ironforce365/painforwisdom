@@ -88,13 +88,31 @@ def _pause_usage(searches: int) -> Dict[str, Any]:
             "cache_creation_input_tokens": 4, "server_tool_use": {"web_search_requests": searches}}
 
 
+# Pause scenarios, matched in this order against the first user message.
+PAUSE_SCENARIOS = ("PAUSE429", "PAUSEWS", "PAUSEBADJSON", "PAUSE1", "PAUSEALWAYS")
+# Scenarios that already answered their one 429 (PAUSE429); tests clear it.
+RATE_LIMITED: set = set()
+
+
 def _pause_stream(scenario: str, assistant: Any) -> bytes:
     """PAUSE1: pauses once, then the continuation ends the turn. PAUSEALWAYS: never ends.
+    PAUSE429: PAUSE1 whose first continuation gets a 429 (sent by the handler).
+    PAUSEWS: PAUSE1 whose paused reply holds a whitespace-only text block before the search.
+    PAUSEBADJSON: pauses with a server_tool_use whose streamed input is not whole JSON.
     `assistant` is the trailing assistant turn sent back (None on the first request)."""
     done = 0 if assistant is None else json.dumps(assistant).count('"server_tool_use"')
-    if scenario == "PAUSE1" and done:
+    if scenario == "PAUSEBADJSON":
+        out = _start() + _block_start(0, {"type": "server_tool_use", "id": "srvtoolu_bad", "name": "web_search",
+                                          "input": {}})
+        out += _ev("content_block_delta", {"type": "content_block_delta", "index": 0,
+                                           "delta": {"type": "input_json_delta", "partial_json": "{\"query\": "}})
+        return out + _block_stop(0) + _end("pause_turn", _pause_usage(0))
+    if scenario in ("PAUSE1", "PAUSE429", "PAUSEWS") and done:
         out = _start() + _search_blocks(0, done) + _text_block(2, "Found https://example.com.")
         return out + _end("end_turn", _pause_usage(1))
+    if scenario == "PAUSEWS":
+        out = _start() + _text_block(0, "Let me search.") + _text_block(1, "\n\n")
+        return out + _search_blocks(2, done) + _end("pause_turn", _pause_usage(1))
     out = _start() + (_text_block(0, "Let me search. ") if not done else _text_block(0, "More. "))
     return out + _search_blocks(1, done) + _end("pause_turn", _pause_usage(1))
 
@@ -114,9 +132,13 @@ class _Handler(BaseHTTPRequestHandler):
         user = body["messages"][-1]["content"]
         user = user if isinstance(user, str) else json.dumps(user)
         first_user = first_user if isinstance(first_user, str) else json.dumps(first_user)
-        if body.get("stream") and ("PAUSE1" in first_user or "PAUSEALWAYS" in first_user):
+        scenario = next((sc for sc in PAUSE_SCENARIOS if sc in first_user), None)
+        if body.get("stream") and scenario == "PAUSE429" and assistant is not None and scenario not in RATE_LIMITED:
+            RATE_LIMITED.add(scenario)
+            return self._json(429, {"type": "error", "error": {"type": "rate_limit_error", "message": "Slow down"}})
+        if body.get("stream") and scenario:
             self._sse_headers()
-            self.wfile.write(_pause_stream("PAUSE1" if "PAUSE1" in first_user else "PAUSEALWAYS", assistant))
+            self.wfile.write(_pause_stream(scenario, assistant))
             self.wfile.flush()
             return None
         if not body.get("stream"):
@@ -129,6 +151,14 @@ class _Handler(BaseHTTPRequestHandler):
             self._stream(user)
         except (BrokenPipeError, ConnectionResetError):
             pass
+
+    def _json(self, status: int, payload: Dict[str, Any]) -> None:
+        data = json.dumps(payload).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
 
     def _sse_headers(self) -> None:
         self.send_response(200)

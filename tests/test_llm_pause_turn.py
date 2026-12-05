@@ -40,6 +40,7 @@ def _api_key_mode(monkeypatch, base_url):
     monkeypatch.setenv("ANTHROPIC_API_BASE", base_url)
     monkeypatch.setattr(llm, "read_oauth_token", lambda: None)
     fake_anthropic.REQUESTS.clear()
+    fake_anthropic.RATE_LIMITED.clear()
 
 
 def _call(scenario: str, **kw):
@@ -105,8 +106,16 @@ def test_turn_still_paused_at_the_bound_fails(tmp_path):
     sent = fake_anthropic.REQUESTS[-1]["messages"][-1]["content"]
     assert [b.get("id") for b in sent if b["type"] == "server_tool_use"] == \
         [f"srvtoolu_p{n}" for n in range(llm.MAX_PAUSE_CONTINUATIONS)]
+    # The 4 paused requests were complete and billed: the error record carries their usage.
+    one, _ = _one_request("PAUSEALWAYS")
+    one_usage, one_cost = llm._extract_usage(one), litellm.completion_cost(completion_response=one)
+    n = 1 + llm.MAX_PAUSE_CONTINUATIONS
     events = [json.loads(ln) for ln in (tmp_path / "usage.jsonl").read_text().splitlines()]
     assert [e["event"] for e in events] == ["start", "error"] and "pause_turn" in events[-1]["error"]
+    err = events[-1]
+    assert {k: err[k] for k in one_usage} == {k: n * v for k, v in one_usage.items()}
+    assert one_cost > 0 and err["cost_usd"] == pytest.approx(n * one_cost)
+    assert err["web_search_requests"] == n and err["completed_requests"] == n
 
 
 def test_normal_web_search_end_is_exactly_one_request():
@@ -148,3 +157,59 @@ def test_web_search_fails_closed_when_the_provider_events_cannot_be_read(monkeyp
     # Without web_search a call cannot pause: it behaves as before, without the new keys.
     result = _call("plain")
     assert result["text"] == "Hello world." and "provider_stop_reason" not in result
+
+
+def test_rate_limit_on_a_continuation_keeps_the_billed_first_request(monkeypatch, tmp_path):
+    # Request 1 pauses (billed), its continuation gets a 429; call_llm backs off and starts the
+    # turn over: request 3 pauses, request 4 ends it. All three completed requests were billed.
+    monkeypatch.setattr(llm.time, "sleep", lambda _: None)
+    one, _ = _one_request("PAUSEALWAYS")  # same usage as each completed PAUSE429 request
+    one_usage, one_cost = llm._extract_usage(one), litellm.completion_cost(completion_response=one)
+    fake_anthropic.REQUESTS.clear()
+
+    with usage.bind(str(tmp_path), "research", 1):
+        result = llm.call_llm(MODEL, "sys", "PAUSE429", max_tokens=100, max_retries=1, web_search=True)
+
+    assert len(fake_anthropic.REQUESTS) == 4 and result["attempts"] == 2
+    assert result["text"] == "Let me search. Found https://example.com."
+    assert result["provider_stop_reason"] == "end_turn" and result["continuations"] == 1
+    # The result covers the whole call: the discarded attempt's billed request included.
+    assert {k: result[k] for k in one_usage} == {k: 3 * v for k, v in one_usage.items()}
+    assert result["cost_usd"] == pytest.approx(3 * one_cost) and result["web_search_requests"] == 3
+    # usage.jsonl: each record only its own attempt, so the log sums to the same total.
+    events = [json.loads(ln) for ln in (tmp_path / "usage.jsonl").read_text().splitlines()]
+    assert [e["event"] for e in events] == ["start", "error", "start", "end"]
+    err, end = events[1], events[3]
+    assert "RateLimitError" in err["error"] and err["completed_requests"] == 1
+    assert {k: err[k] for k in one_usage} == one_usage and err["cost_usd"] == pytest.approx(one_cost)
+    assert {k: end[k] for k in one_usage} == {k: 2 * v for k, v in one_usage.items()}
+    assert end["cost_usd"] == pytest.approx(2 * one_cost)
+
+
+def test_whitespace_only_text_block_is_not_sent_back_empty():
+    # litellm rstrips every text block of a final assistant turn; "\n\n" would go out as an
+    # empty text block, which the API rejects with a 400 (not retried).
+    result = _call("PAUSEWS", web_search=True)
+    assert len(fake_anthropic.REQUESTS) == 2 and result["provider_stop_reason"] == "end_turn"
+    sent = fake_anthropic.REQUESTS[1]["messages"][-1]["content"]  # the body litellm built
+    assert [b["type"] for b in sent] == ["text", "server_tool_use", "web_search_tool_result"]
+    assert all(b["text"].strip() for b in sent if b["type"] == "text")
+
+
+def test_unreadable_tool_input_fails_like_a_cut_stream(tmp_path):
+    with usage.bind(str(tmp_path), "research", 1), pytest.raises(llm.IncompleteStreamError) as info:
+        _call("PAUSEBADJSON", web_search=True)
+    assert "server_tool_use" in str(info.value) and pgraph._is_transient(info.value)
+    assert len(fake_anthropic.REQUESTS) == 1  # no continuation sent with a broken input
+    err = [json.loads(ln) for ln in (tmp_path / "usage.jsonl").read_text().splitlines()][-1]
+    assert err["event"] == "error" and err["completed_requests"] == 1
+
+
+@pytest.mark.parametrize("partial", ["", "   ", "{\"query\": ", "[1]"])
+def test_content_blocks_rejects_a_tool_input_that_is_not_a_json_object(partial):
+    events = [{"type": "content_block_start", "index": 0,
+               "content_block": {"type": "server_tool_use", "id": "srvtoolu_x", "name": "web_search", "input": {}}},
+              {"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": partial}},
+              {"type": "content_block_stop", "index": 0}]
+    with pytest.raises(llm.IncompleteStreamError):
+        llm._content_blocks(events)

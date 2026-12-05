@@ -32,6 +32,9 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
   Check: Retry run `2026-12-03_164608_ui` after the ship; kb_curator passes in ~75-100 s.
 - **Tokens spent by an LLM stream that failed midway.** `usage.jsonl` records how far it got
   (`stream_chunks`, `stream_chars`) but not its tokens, so console totals undercount retried attempts.
+  Exception: requests a failed attempt had already completed (a paused turn at the bound, the first
+  request before a 429 on its continuation) are logged on the `error` record with their tokens, cost and
+  `completed_requests`; the console's live view sums only `end` records, so it still misses them.
   The early-EOF, error-event and deadline paths are tested only against a local fake server.
 - **web_search `pause_turn` is continued, then failed (decisions 2026-12-05).** `call_llm` reads the
   provider's own stop reason from the raw events litellm's chunk parser receives (litellm maps
@@ -41,6 +44,9 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
   continuations (8 web searches). Not known how often research pauses in prod, nor whether a real
   continuation request is accepted as built (citations are dropped from the text blocks sent back).
   Check: `[research] llm stop=... continuations=N` in the run log; N > 0 on a run that then passes.
+  Known, unchanged: the text of the paused reply and of its continuations is joined with no separator;
+  each continuation resends all earlier web_search results, so input tokens grow with every continuation
+  (up to 4 requests per attempt, and the node retries up to 3 attempts).
 - **Research call durations against the 600 s LLM deadline.** Measured from the dev checkout's run logs
   (no `usage.jsonl` there, so stage time, which adds the URL checks): 20 research stages, 2026-05-08 to
   2026-05-17 on `claude-sonnet-4-6`, min 62 s, median 77 s, max 101 s; plus one sandbox dry run on
