@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 from pipeline.nodes.validators.shared import check, verdict_from
+from pipeline.post_guard import non_post_reason_for_markdown
 from pipeline.state import State
 
 
@@ -30,6 +31,11 @@ def _audit(state: State) -> List[Dict[str, Any]]:
 
     bp = state.get("blog_post_path", "")
     findings.append(check("blog_post.md exists", bool(bp) and Path(bp).is_file(), str(bp)))
+    if bp and Path(bp).is_file():
+        # The writer rejects a non-post already (writer._check_post); this catches a blog_post.md that reached
+        # the branch another way (a run resumed past the writer, an edited file), so it never ends PASS.
+        reason = non_post_reason_for_markdown(Path(bp).read_text(errors="replace"))
+        findings.append(check("blog_post.md is a post", reason is None, reason or ""))
 
     bu = state.get("notion_blog_url", "")
     findings.append(check("Notion blog page URL recorded", bool(bu), str(bu)))
