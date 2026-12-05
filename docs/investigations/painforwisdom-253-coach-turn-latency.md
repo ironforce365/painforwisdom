@@ -213,7 +213,8 @@ appendix, so anyone can recreate them. To reproduce:
    Read: compose = max(doctrine, memory) = 1.0 s (parallel). Agent after compose. Gate = judge + N rewrites in
    series (1 + N s); guard in parallel. \*`TestClient` waits for `BackgroundTasks`, so it adds the 2.0 s mem0
    write. A second script (appendix A.2) serves the same app on a real uvicorn on 127.0.0.1 with
-   `httpx`: `/turn` 5010-5040 ms, `/turn/stream` 5006-5012 ms. So over real HTTP the mem0 write is off the
+   `httpx`. First run (the original script): `/turn` 5010-5040 ms, `/turn/stream` 5006-5012 ms. Rerun of
+   the appendix code: `/turn` 5006-5012 ms, `/turn/stream` 5006-5014 ms. So over real HTTP the mem0 write is off the
    reply path. The fake counted one mem0 write per `/turn` with `channel: "test"` and none on `/turn/stream`.
 3. **Retrieval benchmark** (appendix A.3). Synthetic corpus of 500 and 3000 chunks of random training
    words (no vault content), indexed with `MockEmbedding(1536)`. Then the real
@@ -228,7 +229,7 @@ appendix, so anyone can recreate them. To reproduce:
    brief of 200 or 400 tokens survived against a 40-token passage; after 470 tokens it was cut.
 
 The appendix code was rerun as printed, from a fresh directory, before this revision. Run B gave the same
-medians as the table above, A.2 gave 5006-5012 ms on both endpoints, and A.4 gave the token counts above.
+medians as the table above, A.2 gave `/turn` 5006-5012 ms and `/turn/stream` 5006-5014 ms (the rerun numbers in step 2), and A.4 gave the token counts above.
 
 The existing coach tests pass in the same venv:
 `PYTHONPATH=services/coach CUDA_VISIBLE_DEVICES= python -m pytest services/coach/tests -q` → 465 passed,
@@ -476,7 +477,7 @@ through, a gate error passes the whole draft through ungated, and with the gate 
    unchanged. Acceptance: the rewrite-quality comparison and the judge calibration hold. Verify the timing
    with the harness of appendix A.1, with the fake judge answering a `question` per verdict. 6 demotions
    should go from 13.0 s to ~7.0 s on `/turn` (TestClient) and from 11.0 s to ~5.0 s on `/turn/stream`, with
-   1 s fakes and 1 `claude -p` call instead of 8. If the calibration fails, option 5 (concurrent rewrites,
+   1 s fakes and 2 `claude -p` calls (judge + guard) instead of 8 (judge + 6 rewrites + guard). If the calibration fails, option 5 (concurrent rewrites,
    side effects in loop order) is the fallback, with its fail-open risk stated in the order.
 2. **Agent loop: overlap CLI start with compose (after checking the prod SDK version, §3 b), correct the
    `search_vault` description, `tools=[]`, `agent_roundtrips` on `/turn`.** One work order in
