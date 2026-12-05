@@ -15,7 +15,7 @@ lie, the last 5k hurt", "No puedo correr hoy"), so a refusal verb alone never fl
 - missing or whitespace-only title or body;
 - a status label instead of a post: the title, or a markdown heading or bold line opening the body, reads
   "No post generated", "Cannot draft", "Cannot write post", "Post not drafted", "Not written", "No se genero el
-  post" (whole heading only, optionally with a reason about the input after a colon);
+  post" (whole heading only, optionally with a reason saying the input is missing after a colon or dash);
 - an assistant opener in the first two sentences of the body, after lead-ins such as "Unfortunately," or an
   apology (reported as "apology with ..."; an apology alone never flags). The opener must name a text or the
   requester's material, never a bare generic verb:
@@ -23,7 +23,8 @@ lie, the last 5k hurt", "No puedo correr hoy"), so a refusal verb alone never fl
     could not write this post for a year") whose clause writes a text
     ("write a post", "create a story from the transcript", "fulfill this request") or names the transcript,
     prompt or instructions. A "write a post" clause that names no material of the requester ("from the
-    transcript", "without more information", "this request") flags only after an apology: "I can't write a post
+    transcript", "without more information", "fulfill this request") flags only after an apology, in the same
+    sentence or as a bare sentence right before ("I am sorry. I cannot write this post."): "I can't write a post
     about Sunday yet" and "No voy a escribir un post largo hoy" are the author. Not flagged: "I could not
     generate anything on the climb", "I will not write this race off", "I can't write the story of that day
     without my brother" (without + no missing material); will-not refusals need a post noun; "a post that lies
@@ -246,10 +247,18 @@ def _strip_lead_ins(sentence: str) -> tuple[str, bool]:
     return s, apology
 
 
-def _opener_reason(sentence: str) -> str | None:
+def _bare_apology(sentence: str) -> bool:
+    """A sentence that is only an apology ("I am sorry.", "Lo siento."): it counts for the refusal right after it.
+    "Sorry for the late post this week." is not bare and does not."""
+    s, apology = _strip_lead_ins(sentence)
+    return apology and not s
+
+
+def _opener_reason(sentence: str, apology_before: bool = False) -> str | None:
     s, apology = _strip_lead_ins(sentence)
     if not s:
         return None
+    apology = apology or apology_before
     why = None
     weak = False  # a signal that flags only after an apology
     if _ASSISTANT.match(s):
@@ -317,11 +326,23 @@ _HEADING_BARE = (
     r"|not (?:generated|written|drafted)|no (?:generad|escrit|redactad)[oa]"
     r"|no se (?:pudo |puede )?(?:generar|escribir|redactar|genero|escribio|redacto)"
 )
-# After a separator a heading may give the reason, if it is about the input: "No post generated: input missing".
-_HEADING_REASON = re.compile(
-    rf"\b(?:missing|empty|no input|input|inputs|transcript|transcription|source|{_MATERIAL_NOUN[3:-1]}|falta|faltan"
-    r"|vacio|vacia|entrada|fuente|transcripcion|material)\b"
+# After a separator a heading may give the reason, if it says the input is missing: both an input noun and a
+# missing word ("No post generated: input missing", "Not written - the transcript was empty"). A material word
+# alone is not enough: "**Not written**: the details of mile nine" is the author.
+_INPUT_NOUN = re.compile(
+    r"\b(?:input|inputs|transcript|transcription|source|sources|material|materials|entrada|entradas|fuente|fuentes"
+    r"|transcripcion|grabacion)\b"
 )
+_MISSING_WORD = re.compile(
+    r"\b(?:missing|empty|absent|lacking|lacks|insufficient|no|none|not enough|falta|faltan|vacio|vacia|ausente"
+    r"|ausentes|insuficiente|sin|ningun|ninguna)\b"
+)
+
+
+def _input_missing(reason: str) -> bool:
+    return bool(_INPUT_NOUN.search(reason) and _MISSING_WORD.search(reason))
+
+
 _STATUS = re.compile(rf"(?:{_HEADING_POST}|{_HEADING_BARE})(?:(?: ?[:(\-–—] ?)(?P<rest>.*))?")
 _STATUS_TITLE = re.compile(rf"(?:{_HEADING_POST})(?:(?: ?[:(\-–—] ?)(?P<rest>.*))?")
 _MD_HEADING = re.compile(r"^ {0,3}#{1,6}\s+(.+?)[\s#]*$")
@@ -338,7 +359,7 @@ def _plain(text: str) -> str:
 
 def _status_heading(text: str, pattern: re.Pattern[str], any_reason: bool = False) -> bool:
     m = pattern.fullmatch(_plain(text))
-    return bool(m) and (any_reason or not m.group("rest") or bool(_HEADING_REASON.search(m.group("rest"))))
+    return bool(m) and (any_reason or not m.group("rest") or _input_missing(m.group("rest")))
 
 
 def _heading_reason(title: str, body: str) -> str | None:
@@ -373,8 +394,10 @@ def non_post_reason(title: str | None, body: str | None) -> str | None:
     why = _heading_reason(title, body)
     if why:
         return PREFIX + why
+    previous = ""
     for sentence in _sentences(body, 2):
-        why = _opener_reason(sentence)
+        why = _opener_reason(sentence, apology_before=bool(previous) and _bare_apology(previous))
+        previous = sentence
         if why:
             return f"{PREFIX}{why} at the start of the body ({sentence[:80]!r})"
     for sentence in _sentences(body, 3):

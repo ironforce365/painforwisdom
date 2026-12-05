@@ -82,6 +82,10 @@ POSITIVES = [
     ("en_sorry_cannot_write_this_post", TITLE, "Sorry, I cannot write this post. There is no clear scene.", "apology"),
     ("en_sorry_no_story", TITLE, "I'm sorry, but there is no story to write here.", "apology"),
     ("es_lo_siento_no_hay_historia", TITLE, "Lo siento, no hay historia que escribir aqui.", "apology"),
+    # an apology standing as its own sentence right before the refusal (review 2 of PR #173)
+    ("en_sorry_sentence_then_refusal", TITLE, "I am sorry. I cannot write this post.", "apology"),
+    ("en_apologize_sentence_then_refusal", TITLE, "I apologize. I cannot write a post about this.", "apology"),
+    ("es_lo_siento_sentence_then_refusal", TITLE, "Lo siento. No puedo escribir este post.", "apology"),
     # status headings (review of the non-post guard PR): a label instead of a post
     ("hd_no_post_generated", TITLE, "**No post generated**", "status heading"),
     ("hd_no_post_generated_missing_input", TITLE,
@@ -176,6 +180,10 @@ NEGATIVES = [
     ("bold_not_written_colon_outside", "**Not written**: the hill at mile nine. I found it anyway."),
     ("bold_not_written_dash_outside", "**Not written** - the hill at mile nine. I found it anyway."),
     ("bold_not_written_colon_inside", "**Not written:** the hill at mile nine. I found it anyway."),
+    # review 2 of PR #173: a material word after a status-like label is not a missing-input reason
+    ("bold_not_written_details", "**Not written**: the details of mile nine stayed with me. I ran on."),
+    ("md_not_written_content", "## Not written: the content of my head\n\nI ran it out instead."),
+    ("sorry_late_post_then_short_post", "Sorry for the late post this week. I can't write a long post today."),
     ("cannot_write_post_task_of_healing", "I cannot write a post about the task of healing. It has no end."),
     ("bold_heading_post", "**Mile nineteen**\n\n" + SHORT_POST_EN),
     ("short_post_en", SHORT_POST_EN),
@@ -228,7 +236,8 @@ def test_known_miss(body):
 
 
 @pytest.mark.parametrize("title", ["Not written", "The story not written", "Can't write this story",
-                                   "Cannot draft a plan for pain"])
+                                   "Cannot draft a plan for pain",
+                                   "Output not generated: the context of a bad race"])
 def test_real_title_like_status(title):
     assert non_post_reason(title, SHORT_POST_EN) is None
 
