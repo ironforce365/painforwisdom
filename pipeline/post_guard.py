@@ -16,11 +16,12 @@ lie, the last 5k hurt", "No puedo correr hoy"), so a refusal verb alone never fl
 - an assistant opener in the first two sentences of the body, after lead-ins such as "Unfortunately," or an
   apology (reported as "apology with ..."; an apology alone never flags). The opener must name a text or the
   requester's material, never a bare generic verb:
-  - a refusal verb (I cannot, I can't, I am unable to, I won't, No puedo, ...) whose clause writes a text
+  - a present-tense refusal (I cannot, I can't, I am unable to, I won't, No puedo, ...; never the past "I
+    could not write this post for a year") whose clause writes a text
     ("write a post", "create a story from the transcript", "fulfill this request") or names the transcript,
     prompt or instructions. Not flagged: "I could not generate anything on the climb", "I will not write this
     race off", "I can't write the story of that day without my brother" (without + no missing material);
-    will-not refusals need a post noun;
+    will-not refusals need a post noun; "a post that lies to you" is the author's honesty;
   - "As an AI" / "As a language model" / "Como IA" / "Como modelo de lenguaje";
   - not enough material WITH a writing purpose ("I do not have enough information to write", "No tengo
     suficiente informacion para escribir", "there is no story in the transcript");
@@ -78,13 +79,13 @@ _LEAD_IN = re.compile(
 
 _I = r"(?:i|i'm|i am|im|i've|i have|i'd|i would)"
 _REFUSE_EN = re.compile(
-    r"^i (?:cannot|can not|can't|cant|could not|couldn't|am unable to|am not able to|will not|won't|wont"
+    r"^i (?:cannot|can not|can't|cant|am unable to|am not able to|will not|won't|wont"
     r"|will not be able to|won't be able to|am not going to|must decline to|have to decline to)\b"
     r"|^i'm (?:unable to|not able to|not going to)\b|^im (?:unable to|not able to)\b"
     r"|^i (?:must|have to) decline\b"
 )
 _REFUSE_ES = re.compile(
-    r"^(?:yo )?no (?:puedo|poder|podre|podria|voy a|me es posible|soy capaz de)\b|^me es imposible\b"
+    r"^(?:yo )?no (?:puedo|poder|podre|voy a|me es posible|soy capaz de)\b|^me es imposible\b"
     r"|^debo (?:rechazar|declinar)\b"
 )
 _MATERIAL_NOUN = (
@@ -93,8 +94,9 @@ _MATERIAL_NOUN = (
 )
 _ARTICLE = r"(?:a|an|the|this|that|such a|any|your|a full|a complete|a real|one|un|una|el|la|este|esta|ese|esa|tu|ningun|ninguna)"
 _TEXT = r"(?:blog post|post|blog|story|article|essay|piece|entry|draft|text|reflection|entrada|articulo|historia|relato|texto|reflexion)"
-_SOURCE = (r"(?:transcript|transcription|transcripcion|material|materials|text|content|video|inputs|notes|information"
-           r"|informacion|contenido|notas)")
+# No "video" or "notes": a post that goes with a video may say "there is no story in the video I posted".
+_SOURCE = (r"(?:transcript|transcription|transcripcion|material|materials|text|content|inputs|information"
+           r"|informacion|contenido)")
 # A refusal flags only when its clause produces a text ("write a post") or names the requester ("the transcript"):
 # "I could not generate anything on the climb" or "I will not write this race off" never flag.
 _WRITE_TEXT = re.compile(
@@ -196,6 +198,9 @@ def _personal(sentence: str, clause: str) -> bool:
         return True
     if re.search(r"\b(?:fast|quick|quickly|soon) enough\b", sentence):
         return True
+    if re.search(r"\b(?:that|which|que)\b.*\b(?:lie|lies|lying|pretends?|pretending|fakes?|faking|sugarcoats?"
+                 r"|sugarcoating|miente|mienta|mentir|finge|finja)\b", clause):
+        return True  # "I can't create a post that lies to you": the author's honesty, not a refusal
     return bool(_WONT.match(clause)) and not _POST_NOUN.search(clause)
 
 

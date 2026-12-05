@@ -143,6 +143,13 @@ NEGATIVES = [
     ("post_fast_enough", "I cannot write this post fast enough, I am still buzzing. What a race."),
     ("share_this_post", "Please share this post with a runner who needs it. Then go run."),
     ("no_story_in_numbers", "There is no story in the numbers. The story is in the legs."),
+    # second review of PR #168: past tense, the author's honesty, a post that goes with a video
+    ("could_not_write_for_a_year", "I could not write this post for a year. The race broke something in me."),
+    ("couldnt_write_straight", "I couldn't write a blog post after Boston. It took months."),
+    ("couldnt_write_curly", "I couldn\u2019t write a blog post after Boston. It took months."),
+    ("cant_create_post_that_lies", "I cant create a post that lies to you. So here is the truth about mile 19."),
+    ("no_story_in_video", "There is no story in the video I posted, just pain. Here is what it hid."),
+    ("no_story_in_notes", "There is no story in the notes I kept that week. Only splits."),
     ("short_post_en", SHORT_POST_EN),
     ("short_post_es", SHORT_POST_ES),
     ("very_short_post_en", "Rain, five miles, a wet sock. Nobody saw it. It still counted."),
