@@ -70,11 +70,29 @@ def test_node_still_builds_a_real_post(tmp_path, blog_manual):
 
 # --- run_target (the CLI's and the console's publisher) -----------------------------------------------------
 
-@REFUSALS
-def test_console_validation_leaves_the_refusal_to_run_target(tmp_path, body):
-    """validate_fields (the console's confirm) does not run the check: run_target refuses, as tested below."""
-    pkg = _pkg(tmp_path, body)
+# --- validate_fields (the console's Publish confirm and the CLI) --------------------------------------------
+
+AI_REFUSAL = "As an AI language model, I am sorry, but I cannot write this post.\n"
+
+
+def test_publish_validation_reports_a_refusal(tmp_path):
+    """The confirm shows the refusal before Publish, as it shows a [[link:...]] marker."""
+    pkg = _pkg(tmp_path, AI_REFUSAL)
+    errors = package.validate_fields(pkg, pkg["fields"])
+    assert errors == package.non_post_errors(pkg["fields"])
+    assert len(errors) == 1 and errors[0].startswith("body: not a post: ")
+    assert errors[0].endswith("; this is not a blog post, nothing is published")
+
+
+def test_publish_validation_passes_a_real_post(tmp_path):
+    pkg = _pkg(tmp_path, POST)
     assert package.validate_fields(pkg, pkg["fields"]) == []
+
+
+def test_saving_a_draft_with_a_refusal_is_allowed(tmp_path):
+    """A save (required=False) skips the check, as it skips the marker check."""
+    pkg = _pkg(tmp_path, AI_REFUSAL)
+    assert package.validate_fields(pkg, pkg["fields"], required=False) == []
 
 
 def test_youtube_fields_are_not_checked():
