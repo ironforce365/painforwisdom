@@ -4,8 +4,9 @@ Loads the writer agent prompt, supplies the extraction report + transcript
 context, and asks Sonnet for the full blog post in Gonzalo's voice.
 The writer picks a post shape (story, reflection, lesson, technical) and names
 it on a ``**Shape:**`` line, which is removed before blog_post.md is written.
-Body length is checked against per-shape limits (SHAPE_LIMITS); a missing shape
-or an out-of-range length raises WriterOutputError and keeps the raw output.
+Body length is checked against per-shape limits (SHAPE_LIMITS); output that reads
+as a refusal rather than a post (pipeline.post_guard), a missing shape or an
+out-of-range length raises WriterOutputError and keeps the raw output.
 """
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ from pipeline.runtime import (
     load_agent_prompt,
     run_telemetry_path,
 )
+from pipeline.post_guard import non_post_reason
 from pipeline.state import State
 from pipeline.publish.post_text import SHAPE_LINE, post_excerpt, split_post
 
@@ -187,15 +189,30 @@ def _body_word_count(text: str) -> int:
     return len(re.findall(r"\b\w+\b", split_post(text).body))
 
 
+def _non_post_reason(text: str) -> str | None:
+    """``pipeline.post_guard.non_post_reason`` for raw writer output: the body proper from ``split_post``, the
+    title the node would use (header title, else the first line), so a headerless refusal is reported as the
+    refusal it is rather than as a missing title."""
+    post = split_post(text)
+    return non_post_reason(post.title or _parse_title_and_body(text)[0], post.body)
+
+
 def _check_post(text: str) -> tuple[str, int]:
-    """(shape, body words) of a writer post; WriterOutputError if the shape is missing, the length is off
-    or a ``[[link:`` marker is present."""
+    """(shape, body words) of a writer post; WriterOutputError if a ``[[link:`` marker is present, the output
+    reads as a refusal or a reply to the requester rather than a post (``pipeline.post_guard``), the shape is
+    missing or the length is off."""
     if LINK_MARKER in text:
         # Fail, not repair: the marker sits inside a sentence about an earlier post ("I wrote about
         # this in [[link:x]]"); cutting it out deterministically leaves a broken or false sentence.
         raise WriterOutputError(
             f"writer: output contains a {LINK_MARKER}...]] marker; nothing resolves it and the prompt forbids "
             "mentioning earlier posts. Retry the writer."
+        )
+    # Before the shape and length checks: a refusal dressed as a post must name the refusal, not a word count.
+    reason = _non_post_reason(text)
+    if reason:
+        raise WriterOutputError(
+            f"writer: output is {reason}; it is neither a post nor a {DECLINE_MARKER} decline. Retry the writer."
         )
     shape = _parse_shape(text)
     if shape is None:

@@ -143,7 +143,8 @@ class BvWordpressTest(unittest.TestCase):
 
     def test_manual_wordpress_is_not_a_failure(self):
         with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as fh:
-            fh.write("# blog\n")
+            # A title with a body: bv_wordpress fails a blog_post.md that is not a post (empty body included).
+            fh.write("# blog\n\nThe first mile was stiff and the second loosened.\n")
             bp = fh.name
         with patch("pipeline.nodes.validators.branch_wordpress.fetch_page_blocks", return_value=[{"x": 1}]):
             out = node_bv_wordpress({
