@@ -24,7 +24,8 @@ from langgraph.graph import END, START, StateGraph  # noqa: E402
 import pipeline.publish as publish  # noqa: E402
 from pipeline import graph as pgraph  # noqa: E402
 from pipeline import post_override, publishing_config, retry, run  # noqa: E402
-from pipeline.nodes.validators.branch_wordpress import node_bv_wordpress  # noqa: E402
+from pipeline.nodes.validators import summarizer  # noqa: E402
+from pipeline.nodes.validators.branch_wordpress import POST_CHECK, node_bv_wordpress  # noqa: E402
 from pipeline.nodes.validators.summarizer import node_summarizer  # noqa: E402
 from pipeline.nodes.wordpress_draft import node_wordpress_draft  # noqa: E402
 from pipeline.nodes.writer import WriterOutputError, node_writer  # noqa: E402
@@ -284,10 +285,8 @@ def test_bv_wordpress_without_a_record_still_fails(tmp_path):
 
 # --- run summary and notification ------------------------------------------------------------------------------
 
-def _summarize(rd: Path, sent: list) -> str:
-    """bv_wordpress (real) on the run, the other branches passing, then the summarizer (Telegram stubbed)."""
-    bv = _bv(rd)
-    state = {
+def _summary_state(rd: Path, wp_findings: list, wp_verdict: str) -> dict:
+    return {
         "run_id": "rid", "run_dir": str(rd), "transcript_path": "/x/transcript_2026-11-18.txt",
         "video_date": "2026-11-18", "content_quality": "Strong", "vault_entry_slug": "mile-nineteen",
         "blog_post_title": "mile nineteen", "blog_post_path": str(rd / post_override.BLOG_POST),
@@ -297,11 +296,19 @@ def _summarize(rd: Path, sent: list) -> str:
         "branch_validations_done": ["research", "wordpress", "youtube"],
         "pre_findings": [], "pre_verdict": "PASS", "branch_findings_research": [], "branch_verdict_research": "PASS",
         "branch_findings_youtube": [], "branch_verdict_youtube": "PASS",
-        "branch_findings_wordpress": bv["branch_findings_wordpress"],
-        "branch_verdict_wordpress": bv["branch_verdict_wordpress"],
+        "branch_findings_wordpress": wp_findings, "branch_verdict_wordpress": wp_verdict,
     }
+
+
+def _run_summarizer(state: dict, sent: list) -> dict:
     with patch("pipeline.nodes.validators.summarizer.telegram_send", side_effect=lambda text: sent.append(text) or 0):
-        out = node_summarizer(state)
+        return node_summarizer(state)
+
+
+def _summarize(rd: Path, sent: list) -> str:
+    """bv_wordpress (real) on the run, the other branches passing, then the summarizer (Telegram stubbed)."""
+    bv = _bv(rd)
+    out = _run_summarizer(_summary_state(rd, bv["branch_findings_wordpress"], bv["branch_verdict_wordpress"]), sent)
     assert out["validator_verdict"] == "PASS"
     return Path(out["pipeline_summary_path"]).read_text()
 
@@ -333,6 +340,93 @@ def test_a_run_without_an_override_has_the_same_summary_as_before(tmp_path):
     expected = "Stage 3 — blog writer:       ✓ blog_post.md ('mile nineteen')"
     assert _writer_line(summary) == expected and _writer_line(sent[0]) == expected
     assert "overridden" not in summary and "overridden" not in sent[0]
+
+
+def test_the_headline_marks_an_override(tmp_path):
+    rd = _rejected_run(tmp_path)
+    assert _override(rd, "--by", "operator") == 0
+    sent: list = []
+    summary = _summarize(rd, sent)
+    headline = "🎉 Pipeline PASS (override) — transcript_2026-11-18"
+    assert summary.splitlines()[0] == headline and sent[0].splitlines()[0] == headline
+
+
+def test_the_headline_without_an_override_is_unchanged(tmp_path):
+    rd = tmp_path / "rd"
+    (rd / "painforwisdom-writer").mkdir(parents=True)
+    (rd / post_override.BLOG_POST).write_text(_post(POST_BODY))
+    sent: list = []
+    summary = _summarize(rd, sent)
+    headline = "🎉 Pipeline PASS — transcript_2026-11-18"
+    assert summary.splitlines()[0] == headline and sent[0].splitlines()[0] == headline
+
+
+LONG_REASON = "synthetic false positive: " + "the opener quotes a chatbot and the rest is the post, " * 6
+
+
+def test_a_long_override_reason_is_capped_in_the_summary_and_the_notification(tmp_path):
+    rd = _rejected_run(tmp_path)
+    assert post_override.main(["--run-dir", str(rd), "--reason", LONG_REASON, "--by", "operator"]) == 0
+    sent: list = []
+    summary = _summarize(rd, sent)
+    record = post_override.load(rd)
+    full = " ".join(LONG_REASON.split())
+    assert record["reason"] == full and len(full) > summarizer.REASON_LIMIT  # the record keeps it all
+    capped = full[: summarizer.REASON_LIMIT - 1].rstrip() + "…"
+    for text in (summary, sent[0]):
+        line = _writer_line(text)
+        assert line.endswith(f"; reason: {capped}") and full not in line
+    audit = (rd / "validator" / "audit_report.md").read_text()
+    assert f"reason: {full}" in audit  # the run record keeps the full reason
+
+
+def _failed_post_check(rd: Path, detail: str, sent: list) -> dict:
+    findings = [{"name": POST_CHECK, "ok": False, "detail": detail, "severity": "core"}]
+    out = _run_summarizer(_summary_state(rd, findings, "FAIL"), sent)
+    assert out["validator_verdict"] == "FAIL"
+    return out
+
+
+def test_a_long_non_post_reason_is_capped_in_the_notification(tmp_path):
+    rd = tmp_path / "rd"
+    rd.mkdir()
+    detail = "not a post: refusal at the start of the body (" + repr("i cannot write this " * 12) + ")"
+    assert len(detail) > summarizer.REASON_LIMIT
+    sent: list = []
+    _failed_post_check(rd, detail, sent)
+    capped = detail[: summarizer.REASON_LIMIT - 1].rstrip() + "…"
+    assert f"  ✗ {POST_CHECK} — {capped}" in sent[0].splitlines() and detail not in sent[0]
+    assert len(capped) == summarizer.REASON_LIMIT
+    assert detail in (rd / "validator" / "audit_report.md").read_text()  # the run record keeps it all
+
+
+def test_a_short_non_post_reason_is_shown_unchanged(tmp_path):
+    rd = tmp_path / "rd"
+    rd.mkdir()
+    detail = "not a post: empty body"
+    sent: list = []
+    _failed_post_check(rd, detail, sent)
+    assert f"  ✗ {POST_CHECK} — {detail}" in sent[0].splitlines()
+
+
+def test_a_short_override_reason_is_shown_unchanged(tmp_path):
+    rd = _rejected_run(tmp_path)
+    assert _override(rd, "--by", "operator") == 0
+    sent: list = []
+    line = _writer_line(_summarize(rd, sent))
+    record = post_override.load(rd)
+    assert line.endswith(f"{record['detector_reason']}; reason: {REASON}") and "…" not in line
+
+
+@pytest.mark.parametrize("text, limit, expected", [
+    pytest.param("short", 160, "short", id="fits"),
+    pytest.param("x" * 160, 160, "x" * 160, id="exactly_the_limit"),
+    pytest.param("x" * 161, 160, "x" * 159 + "…", id="one_over"),
+    pytest.param("ab cd", 4, "ab…", id="no_space_before_the_ellipsis"),
+    pytest.param("x" * 500, None, "x" * 500, id="no_limit"),
+])
+def test_clip(text, limit, expected):
+    assert post_override.clip(text, limit) == expected
 
 
 # --- package build, validate_fields, run_target ------------------------------------------------------------------

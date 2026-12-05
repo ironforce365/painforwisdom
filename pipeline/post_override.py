@@ -104,10 +104,21 @@ def accepted_output(run_dir: Path) -> Optional[str]:
     return text if sha256(text) == record.get("accepted_sha256") else None
 
 
-def note(record: dict) -> str:
+def clip(text: str, limit: Optional[int] = None) -> str:
+    """``text`` cut to ``limit`` characters, the last one an ellipsis; unchanged when it fits or without a limit."""
+    if limit is None or len(text) <= limit:
+        return text
+    return text[: max(limit - 1, 0)].rstrip() + "…"
+
+
+def note(record: dict, limit: Optional[int] = None) -> str:
+    """The one-line override note. ``limit`` caps the detector reason and the operator's reason each (``clip``),
+    for the run summary and its notification; the record keeps both in full."""
+    detector_reason = clip(str(record.get("detector_reason") or "?"), limit)
+    reason = clip(str(record.get("reason") or "?"), limit)
     return (f"non-post guard overridden by {record.get('accepted_by') or '?'} at {record.get('accepted_at') or '?'} "
             f"({RECORD}, sha256 {str(record.get('accepted_sha256') or '')[:12]}): "
-            f"{record.get('detector_reason') or '?'}; reason: {record.get('reason') or '?'}")
+            f"{detector_reason}; reason: {reason}")
 
 
 def _views(raw: str) -> tuple[str, str, list[str]]:
