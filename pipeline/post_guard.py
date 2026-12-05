@@ -13,27 +13,38 @@ blocks a real post. The author writes first person about running and pain ("I ca
 lie, the last 5k hurt", "No puedo correr hoy"), so a refusal verb alone never flags. Signals:
 
 - missing or whitespace-only title or body;
+- a status label instead of a post: the title, or a markdown heading or bold line opening the body, reads
+  "No post generated", "Cannot draft", "Cannot write post", "Post not drafted", "Not written", "No se genero el
+  post" (whole heading only, optionally with a reason about the input after a colon);
 - an assistant opener in the first two sentences of the body, after lead-ins such as "Unfortunately," or an
   apology (reported as "apology with ..."; an apology alone never flags). The opener must name a text or the
   requester's material, never a bare generic verb:
   - a present-tense refusal (I cannot, I can't, I am unable to, I won't, No puedo, ...; never the past "I
     could not write this post for a year") whose clause writes a text
     ("write a post", "create a story from the transcript", "fulfill this request") or names the transcript,
-    prompt or instructions. Not flagged: "I could not generate anything on the climb", "I will not write this
-    race off", "I can't write the story of that day without my brother" (without + no missing material);
-    will-not refusals need a post noun; "a post that lies to you" is the author's honesty;
+    prompt or instructions. A "write a post" clause that names no material of the requester ("from the
+    transcript", "without more information", "this request") flags only after an apology: "I can't write a post
+    about Sunday yet" and "No voy a escribir un post largo hoy" are the author. Not flagged: "I could not
+    generate anything on the climb", "I will not write this race off", "I can't write the story of that day
+    without my brother" (without + no missing material); will-not refusals need a post noun; "a post that lies
+    to you" is the author's honesty;
   - "As an AI" / "As a language model" / "Como IA" / "Como modelo de lenguaje";
   - not enough material WITH a writing purpose ("I do not have enough information to write", "No tengo
-    suficiente informacion para escribir", "there is no story in the transcript");
+    suficiente informacion para escribir", "there is no story in the transcript"); a generic purpose ("to
+    start", "to continue") only at the end of the sentence, so "I need more information to start trusting my
+    legs" does not flag; "there is no story to write" only after an apology;
   - a request whose object is material ("could you provide more details", "Podrias compartir la
     transcripcion"), so "Could you give yourself another moment" does not flag;
   - "Post not written".
   English and Spanish, straight or curly apostrophes, Spanish with or without accents.
 - the first three sentences address the requester rather than the reader, in phrases a post to readers does not
-  use: the transcript, "the prompt says", "your instructions", "the user wants", "you asked for a post",
-  "the material you provided", "el transcript", "la transcripcion que me diste", the extraction report, the
-  style rules. Not flagged: "You asked me last week how I came back", "the user manual", "the prompt for the
-  workout".
+  use: "the prompt says", "your instructions", "the user wants", "you asked for a post", "the provided
+  material", "the video transcript", the extraction report, the style rules. Not flagged: "You asked me last
+  week how I came back", "the user manual", "the prompt for the workout", a bare "transcript" ("I read the
+  transcript of my coach's talk"), "the video you shared".
+
+Recall is low by construction (precision first): reworded refusals, a thin-input note followed by a post, JSON
+or code-fenced refusals and third-person descriptions pass. Known misses are listed in ``tests/test_post_guard.py``.
 
 Length is not a signal: real posts of 60 to 190 body words are valid (``SHAPE_LIMITS`` in
 ``pipeline/nodes/writer.py``), and a short reflection looks like a long refusal by word count. A bare "the
@@ -110,6 +121,16 @@ _WRITE_TEXT = re.compile(
     rf"(?:{_ARTICLE} )?{_SOURCE}\b"
     r"|\b(?:cumplir con|ayudarte con) (?:esta|tu|la) (?:solicitud|peticion|tarea)\b"
 )
+# The requester's material named next to a refusal: "from the transcript", "based on this material", "without more
+# information", "this request". A "write a post" refusal without it reads like the author ("I can't write a post
+# about Sunday yet", "No voy a escribir un post largo hoy") and flags only after an apology.
+_MATERIAL_REF = re.compile(
+    rf"\b(?:from|based on|out of|with|a partir de|basad[oa] en|con) (?:{_ARTICLE} )?(?:provided |given |supplied )?"
+    rf"{_SOURCE}\b"
+    r"|\b(?:without|sin) (?:any |more |enough |sufficient |additional |further |mas |suficiente |ningun[oa]? )"
+    rf"(?:{_SOURCE}|{_MATERIAL_NOUN})\b"
+    r"|\b(?:this|that|your|the|esta|tu|la) (?:request|task|solicitud|peticion|tarea)\b"
+)
 _REQUESTER_NOUN = re.compile(
     r"\b(?:transcript|transcripts|transcription|transcripcion|transcripciones|prompt|instructions|instrucciones"
     r"|inputs)\b"
@@ -122,12 +143,17 @@ _ASSISTANT = re.compile(
 )
 # "Not enough material" flags only with a writing purpose after it ("... to write", "... for a post"):
 # "I need more information from my body than my watch gives me" does not.
+# A generic verb ("start", "continue", "seguir") counts only when it ends the sentence: "I need more details
+# before I can start." flags, "I need more information to start trusting my legs" does not.
+_END = r"(?: (?:on|with|from|con))?(?: (?:it|this|that|here|esto|eso|aqui))?[ .!?;:…]*$"
 _PURPOSE = (
-    rf"(?: \w+){{0,3}} (?:to (?:write|draft|tell (?:it|this|the story)|create|produce|compose|continue|proceed|go on"
-    rf"|work with|build|start|turn)\b|for {_ARTICLE}(?: \w+)? {_TEXT}\b|(?:before|until) i (?:can )?"
-    rf"(?:write|start|continue|begin|proceed)\b"
-    rf"|para (?:escribir|redactar|crear|contar la historia|continuar|seguir|empezar)\b|para {_ARTICLE}(?: \w+)? {_TEXT}\b"
-    rf"|antes de (?:escribir|redactar|empezar|continuar)\b)"
+    rf"(?: \w+){{0,3}} (?:to (?:write|draft|tell (?:it|this|the story)|create|produce|compose)\b"
+    rf"|to (?:continue|proceed|go on|work|build|start|turn|begin){_END}"
+    rf"|for {_ARTICLE}(?: \w+)? {_TEXT}\b|(?:before|until) i (?:can )?write\b"
+    rf"|(?:before|until) i (?:can )?(?:start|continue|begin|proceed){_END}"
+    rf"|para (?:escribir|redactar|crear|contar la historia)\b|para (?:continuar|seguir|empezar){_END}"
+    rf"|para {_ARTICLE}(?: \w+)? {_TEXT}\b"
+    rf"|antes de (?:escribir|redactar)\b|antes de (?:empezar|continuar){_END})"
 )
 _NOT_ENOUGH = re.compile(
     rf"^{_I} (?:do not|don't|dont|did not|didn't) have (?:enough|sufficient|any) {_MATERIAL_NOUN}{_PURPOSE}"
@@ -136,13 +162,17 @@ _NOT_ENOUGH = re.compile(
     rf"|^there(?: is|'s| isn't)(?: not)? (?:enough|sufficient|no) {_MATERIAL_NOUN}{_PURPOSE}"
     r"|^there(?: is|'s| isn't)(?: not)? enough (?:here )?to (?:write|build|make) (?:a|an|the|this|one)\b"
     rf"|^there(?: is|'s) no (?:story|narrative|post)(?: here)? (?:in|from|within) (?:{_ARTICLE} )?{_SOURCE}\b"
-    r"|^there(?: is|'s) no (?:story|narrative|post)(?: here)? (?:to write|that i can (?:write|use|turn))\b"
     rf"|^(?:yo )?no tengo (?:suficientes?|la suficiente|el suficiente|bastantes?|ninguna?) {_MATERIAL_NOUN}{_PURPOSE}"
     rf"|^(?:yo )?no tengo {_MATERIAL_NOUN} (?:suficientes?|bastantes?){_PURPOSE}"
     rf"|^necesito (?:mas|algo mas de|un poco mas de) {_MATERIAL_NOUN}{_PURPOSE}"
     rf"|^no hay (?:suficientes?|bastantes?) {_MATERIAL_NOUN}{_PURPOSE}"
     r"|^no hay (?:suficiente|bastante|material suficiente) (?:para (?:escribir|crear|redactar))\b"
     rf"|^no hay (?:una |ninguna )?historia (?:en|dentro de) (?:{_ARTICLE} )?{_SOURCE}\b"
+)
+# "No story to write" with no material named reads like the author ("There is no story to write about today"):
+# it flags only after an apology, like a "write a post" refusal that names no material.
+_NO_STORY = re.compile(
+    r"^there(?: is|'s) no (?:story|narrative|post)(?: here)? (?:to write|that i can (?:write|use|turn))\b"
     r"|^no hay (?:una |ninguna )?historia (?:que escribir|para escribir)\b"
 )
 # A request for material: the asked-for object follows the verb directly, so "Could you give yourself another
@@ -220,19 +250,24 @@ def _opener_reason(sentence: str) -> str | None:
     if not s:
         return None
     why = None
+    weak = False  # a signal that flags only after an apology
     if _ASSISTANT.match(s):
         why = "assistant self-reference"
     elif _NOT_WRITTEN.match(s):
         why = "says the post was not written"
     elif _NOT_ENOUGH.match(s):
         why = "says there is not enough material"
+    elif _NO_STORY.match(s):
+        why, weak = "says there is not enough material", True
     elif _ASK_MATERIAL.match(s):
         why = "asks for more material"
     elif _REFUSE_EN.match(s) or _REFUSE_ES.match(s):
         clause = _clause(s)
-        if _REQUESTER_NOUN.search(clause) or (_WRITE_TEXT.search(clause) and not _personal(s, clause)):
+        if _REQUESTER_NOUN.search(clause):
             why = "refusal to write"
-    if why is None:
+        elif _WRITE_TEXT.search(clause) and not _personal(s, clause):
+            why, weak = "refusal to write", not _MATERIAL_REF.search(s)
+    if why is None or (weak and not apology):
         return None
     return f"apology with {why}" if apology else why
 
@@ -242,8 +277,7 @@ def _opener_reason(sentence: str) -> str | None:
 # Each phrase names the requester's material or request in words a post to readers does not use: "You asked me
 # last week how I came back", "the user manual" and "the prompt for the workout was simple" do not flag.
 _REQUESTER = re.compile(
-    r"\btranscripts?\b|\btranscription\b|\btranscripcion(?:es)?\b"
-    r"|\byour prompt\b|\bthe prompt (?:says|asks|mentions|requires|wants|requests|describes|only|does not|doesn't"
+    r"\byour prompt\b|\bthe prompt (?:says|asks|mentions|requires|wants|requests|describes|only|does not|doesn't"
     r"|is asking)\b|\b(?:tu|el) prompt (?:dice|pide|menciona|solo)\b"
     rf"|\b(?:your|this|the) request (?:for|to write) (?:{_ARTICLE} )?(?:\w+ )?{_TEXT}\b"
     rf"|\b(?:tu|esta|la) (?:solicitud|peticion) de (?:{_ARTICLE} )?(?:\w+ )?{_TEXT}\b"
@@ -253,13 +287,64 @@ _REQUESTER = re.compile(
     rf"|\byou (?:asked|requested)(?: me)? (?:for|to write) (?:{_ARTICLE} )?(?:\w+ )?{_TEXT}\b"
     rf"|\bme (?:pediste|has pedido|pides) (?:que escriba|que escribiera|{_ARTICLE})(?: \w+)? {_TEXT}\b"
     r"|\bthe (?:provided|supplied|given) (?:video|material|text|content|transcript|information|notes|input)\b"
-    r"|\bthe (?:material|materials|text|content|video|information|notes|clip|recording|input|inputs|details) "
-    r"(?:that )?you(?:'ve| have)? (?:provided|shared|sent|gave|given|supplied)\b"
     r"|\bthe video(?:'s)? transcript\b|\bthe extraction report\b|\bthe inputs\b"
-    r"|\b(?:el|la|los|las) (?:material|texto|contenido|video|informacion|notas|datos|detalles|grabacion) que me "
-    r"(?:diste|pasaste|enviaste|compartiste|proporcionaste|has dado|has pasado|has enviado)\b"
     r"|\b(?:el|tu) informe de extraccion\b"
 )
+
+
+# --- status headings -----------------------------------------------------------------------------------------
+
+# A status label instead of a post: "**No post generated**", "## Cannot draft", "**Post not drafted:** missing
+# input". Read only as a whole heading (a markdown heading or a bold line at the start of the body), never inside
+# a sentence. Phrases naming a post also flag as the title (a "# No post generated" line becomes the title).
+# No "story" or "historia": "The story not written" can be a real title or section heading.
+_TEXT_NOUN = r"(?:blog post|post|draft|article|output|articulo|texto|borrador)"
+_DONE = r"(?:generated|written|drafted|created|produced)"
+# Status phrases that name the post: flag as the title too.
+_HEADING_POST = (
+    rf"no {_TEXT_NOUN}(?: was)? {_DONE}"
+    rf"|(?:the )?{_TEXT_NOUN} (?:not|was not|wasn't|could not be|couldn't be|cannot be|can't be) {_DONE}"
+    rf"|(?:el )?{_TEXT_NOUN} no (?:generad|escrit|redactad)o"
+    rf"|ningun {_TEXT_NOUN} (?:generado|escrito|redactado)"
+    r"|no se (?:pudo |puede )?(?:generar|escribir|redactar|genero|escribio|redacto)"
+    rf"(?: (?:el|un|este|ningun))? {_TEXT_NOUN}"
+)
+# Heading only ("Cannot write post" could be a title a person writes: "Can't write this story").
+_HEADING_BARE = (
+    rf"(?:cannot|can not|can't|cant|could not|couldn't|unable to) (?:write|draft|generate|create|produce)"
+    rf"(?: (?:a|the|this))?(?: {_TEXT_NOUN})?"
+    r"|not (?:generated|written|drafted)|no (?:generad|escrit|redactad)[oa]"
+    r"|no se (?:pudo |puede )?(?:generar|escribir|redactar|genero|escribio|redacto)"
+)
+# After a separator a heading may give the reason, if it is about the input: "No post generated: input missing".
+_HEADING_REASON = re.compile(
+    rf"\b(?:missing|empty|no input|input|inputs|transcript|transcription|source|{_MATERIAL_NOUN[3:-1]}|falta|faltan"
+    r"|vacio|vacia|entrada|fuente|transcripcion|material)\b"
+)
+_STATUS = re.compile(rf"(?:{_HEADING_POST}|{_HEADING_BARE})(?:(?: ?[:(\-–—] ?)(?P<rest>.*))?")
+_STATUS_TITLE = re.compile(rf"(?:{_HEADING_POST})(?:(?: ?[:(\-–—] ?)(?P<rest>.*))?")
+_MD_HEADING = re.compile(r"^ {0,3}#{1,6}\s+(.+?)[\s#]*$")
+# A bold label is a heading when it stands alone on its line or ends with a stop or colon ("**No post generated.**
+# The input was empty."), not when a sentence runs on after it ("**Not written** yet, this plan").
+_BOLD_START = re.compile(r"^\s*(\*\*|__)(.+?)\1\s*(?:$|(?<=[.:]\*\*)|(?<=[.:]__)|(?=[.:—–-]))")
+
+
+def _status_heading(text: str, pattern: re.Pattern[str]) -> bool:
+    plain = " ".join(_norm(text).split()).strip(" .!")
+    m = pattern.fullmatch(plain)
+    return bool(m) and (not m.group("rest") or bool(_HEADING_REASON.search(m.group("rest"))))
+
+
+def _heading_reason(title: str, body: str) -> str | None:
+    """A status label as the title or as the heading that opens the body."""
+    if _status_heading(title, _STATUS_TITLE):
+        return f"status heading instead of a post (title {title.strip()[:80]!r})"
+    first = next((ln for ln in body.splitlines() if ln.strip()), "")
+    m = _MD_HEADING.match(first) or _BOLD_START.match(first)
+    heading = (m.group(1) if m.re is _MD_HEADING else m.group(2)) if m else ""
+    if heading and _status_heading(heading, _STATUS):
+        return f"status heading instead of a post ({heading.strip()[:80]!r})"
+    return None
 
 
 def non_post_reason(title: str | None, body: str | None) -> str | None:
@@ -268,6 +353,9 @@ def non_post_reason(title: str | None, body: str | None) -> str | None:
         return PREFIX + "empty title"
     if body is None or not body.strip():
         return PREFIX + "empty body"
+    why = _heading_reason(title, body)
+    if why:
+        return PREFIX + why
     for sentence in _sentences(body, 2):
         why = _opener_reason(sentence)
         if why:
