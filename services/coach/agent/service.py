@@ -539,9 +539,18 @@ async def _walk_stream(
 
 def _retrieve_doctrine_timed(text: str):
     # The perf line carries chunks=<n> and, when retrieval failed (it never
-    # raises, it degrades to no doctrine), error=<ExceptionClass>.
+    # raises, it degrades to no doctrine), error=<ExceptionClass>. The call itself
+    # sits inside the try: a retrieval function that rejects the stats= argument,
+    # or raises despite its contract, must degrade the turn to no doctrine, never
+    # crash it.
     with perf_step("doctrine_retrieve") as fields:
-        return retrieve_doctrine_for_turn(text, stats=fields)
+        try:
+            return retrieve_doctrine_for_turn(text, stats=fields)
+        except Exception as exc:  # noqa: BLE001 - degrade, never break the turn
+            fields["chunks"] = 0
+            fields["error"] = type(exc).__name__
+            log.exception("doctrine retrieval raised; proceeding without doctrine")
+            return "", [], ""
 
 
 def _read_memory_timed(user_id: str, text: str):
