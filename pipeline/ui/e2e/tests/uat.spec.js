@@ -2,6 +2,7 @@
 // Every step is what a user does in the browser. The one setup: the fake runner's scenario is added to the POST the
 // Start button sends, since a real run has no scenario. Nothing here calls the API to act.
 import { test, expect, freshServerState } from '../fixtures.js';
+import { graphSettled } from '../graph-settled.js';
 
 const TXT = 'transcript_2026-10-30.txt';
 const VIDEO = 'PXL_20261030_070000000.mp4';
@@ -52,6 +53,30 @@ async function openOutput(page, section) {
   await expect(id(page, `output-section-${section}`)).toBeVisible();
 }
 
+/**
+ * Every package read the page starts from now on, up to and including the Output view's own refresh (the one that
+ * also reads the artifacts), answered. After Prepare the page re-reads the run, and the Output view then re-reads its
+ * packages; a read started before a save but answered after it rebuilds the form from the older package.
+ */
+function packageReads(page, run) {
+  const base = `/api/runs/${run}`;
+  return new Promise((resolve) => {
+    const reads = [];
+    let refreshing = false;
+    const seen = (r) => {
+      if (r.method() !== 'GET') return;
+      if (r.url().endsWith(`${base}/artifacts`)) refreshing = true;
+      if (!r.url().endsWith(`${base}/publish`)) return;
+      reads.push(r.response().then((res) => res?.finished()));
+      if (refreshing) {
+        page.off('request', seen);
+        resolve(Promise.all(reads));
+      }
+    };
+    page.on('request', seen);
+  });
+}
+
 async function publishes(page, run, target) {
   await id(page, `publish-${target}`).click();
   const link = id(page, `published-${target}`);
@@ -78,9 +103,11 @@ test.describe('approval to publish', () => {
     await id(page, 'view-tab-output').click();
     await expect(id(page, 'summary-verdict')).toHaveAttribute('data-value', 'PASS');
     await id(page, 'output-nav-youtube').click();
+    const prepared = packageReads(page, run);
     await id(page, 'prepare-youtube').click();
     const title = id(page, 'field-youtube-title');
     await expect(id(page, 'status-youtube')).toHaveText('pending');
+    await prepared; // the form shows first; edit once the reads Prepare set off are in
     await title.fill('Edited in place');
     await id(page, 'save-youtube').click();
     await expect(id(page, 'publish-notice-youtube')).toHaveText('Saved');
@@ -247,6 +274,7 @@ for (const [width, height] of [[1280, 720], [3440, 1440]]) {
       const writer = id(page, 'node-writer');
       await expect(writer).toHaveAttribute('data-state', 'done');
       await expect.poll(zoom).toBeGreaterThan(0);
+      await graphSettled(page);
       const fitted = await zoom();
 
       await id(page, 'dag-zoom-in').click();
