@@ -103,6 +103,18 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
   Also not verified on prod: that the fix (sync retriever) ends the every-second-retrieval failure there;
   proven only against a local fake embeddings endpoint. Check after the coach ship:
   `docker logs coach-coach-agent 2>&1 | grep 'step=doctrine_retrieve' | grep -c 'error='` stays 0.
+- **/turn/stream stage lines and thinking text on prod (decisions 2026-12-05, task t-7b9091da).** Not shipped
+  yet; proven only with fakes in tests. Unproven on prod: (1) that a real external client and the
+  Telegram bot see `{"stage": ...}` lines within a few seconds and every 15 s through generation and
+  the gate (a proxy that buffers the response would hide them); (2) that `--thinking-display
+  summarized` makes `claude-sonnet-5` at effort `medium` send thinking text through the SDK stream at
+  all: the CLI flag handling is read from the bundled CLI 2.1.332, the model's answer to it is not,
+  and adaptive thinking may skip thinking on a turn; whether summarized display slows the first
+  answer token is not measured; (3) that the Telegram bot behaves well now that keep-alives reset its
+  240 s read timeout during the gate (a turn whose gate runs long now waits for the coach's own
+  limits instead of showing "Still with you"). Check after the coach ship, on the sandbox profile, with
+  a `channel: "test"` turn: `curl -N` the endpoint and time the lines; count turns with at least one
+  `thinking` line. The retrieval fix (entry above) is still unverified on prod as well.
 - **Turn latency under 30 s** (PR #87 title). Last recorded measurement: 81 s cold / ~69 s warm,
   2026-07-04, before that PR (kn-91eb26ee).
 - **Which model the live agent container runs.** The code pins `claude-sonnet-5`, effort `medium`, since

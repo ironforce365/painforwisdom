@@ -69,6 +69,44 @@ container off (checked with throwaway containers, docker 29.3). If the host ever
 has no docker0 bridge at that address, set `COACH_AGENT_BRIDGE_IP` in
 `.env.coach`, or the agent container will fail to bind.
 
+## Turn protocol: `POST /turn/stream`
+
+Same body as `POST /turn`: `{"user_id", "text", "language_code"?, "channel"?}` (`channel: "test"`
+writes no inbox entry and no memory). The reply is NDJSON (`application/x-ndjson`), one JSON
+object per line (`agent/service.py:turn_stream`):
+
+| Line | When |
+|---|---|
+| `{"stage": "retrieving"}` | First line of every non-crisis turn, sent before any retrieval work. |
+| `{"stage": "generating"}` | Retrieval is done and the model starts. |
+| `{"stage": "checking"}` | The grounding gate or the topic guard starts. Only when one of them is on (`COACH_GROUNDING_GATE`, `COACH_TOPIC_GUARD`). |
+| `{"stage": "<same name>"}` again | Keep-alive: while generating or checking runs and no other line was sent for 15 s (`STAGE_KEEPALIVE_S`). Never while retrieving. |
+| `{"thinking": "<text>"}` | Zero or more, live, while the model reasons (unless `COACH_STREAM_RATIONALE` is off). Summarized reasoning, not gated: never show or store it as the answer. A turn may have none at all (the model decides whether to think). |
+| `{"delta": "<text>"}` | The answer. With gate or guard on: one delta, after the gate. With both off: token by token as generated. With `COACH_DEBUG` on, a last delta `"\n\n— kb sources: ..."`. |
+| `{"done": true, "crisis": <bool>}` | Always last. After a failure it carries `"error": "api_unreachable"` or `"budget_exceeded"`, after one canned delta. |
+
+Stage lines only report progress: they carry no text, never belong to the answer, and come in
+the order retrieving, generating, checking. A client should ignore keys it does not know. A
+crisis turn is one canned delta plus `{"done": true, "crisis": true}`, with no stage lines.
+Because keep-alives arrive during the gate, a per-read client timeout no longer fires while the
+coach is still working; the coach's own limits end the turn (`COACH_STREAM_BUDGET_S` for
+retrieval plus generation, `COACH_LLM_TIMEOUT_S` per gate or guard call).
+
+Example (gate and guard on, the model sent no thinking text; from a test run with fakes and the
+keep-alive shortened to 1 s):
+
+```
+ 0.02s  {"stage": "retrieving"}
+ 0.53s  {"stage": "generating"}
+ 1.54s  {"stage": "generating"}
+ 2.55s  {"stage": "generating"}
+ 3.04s  {"stage": "checking"}
+ 4.04s  {"stage": "checking"}
+ 5.05s  {"stage": "checking"}
+ 5.54s  {"delta": "Keep the easy days easy."}
+ 5.54s  {"done": true, "crisis": false}
+```
+
 ## Cron sidecars
 
 See `crontab.example`. Install with `crontab crontab.example` on the host or wire via systemd timers.
