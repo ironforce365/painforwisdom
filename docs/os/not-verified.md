@@ -107,6 +107,13 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
 - **The other project's console connector with the token.** It calls the agent API, which needs
   `COACH_API_TOKEN` since v0.1.18 (PR #158); not exercised with the token.
 - **The live coach env file is mode 664.** It holds the API token; tighten it and record the check.
+- **Judge-written demotion questions (decisions 2026-12-05).** The saving of about 6.5 s per demoted claim
+  is an estimate (one cold `claude -p` measured 2026-07-04); only the call count and the 1 s fake timings
+  were measured. Not known whether the grounding gate (`COACH_GROUNDING_GATE`) is on in production at all.
+  Not run: the judge calibration before and after the prompt change, and the judge-vs-rewriter question
+  comparison on the calibration corpus; how often the real judge writes a usable question is unknown.
+  Check after a ship: `perf step=gate_judge` lines, `rewrites=` against `demoted=`; `kind=rewrite`
+  `llm_subprocess` lines per turn.
 
 ## Docs known stale (code is the truth)
 

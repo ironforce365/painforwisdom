@@ -115,3 +115,32 @@ def test_turn_endpoint_gates_when_flag_on(monkeypatch, tmp_path):
     r = TestClient(svc.app).post("/turn", json={"user_id": "1", "text": "hi"})
     assert r.status_code == 200
     assert r.json()["reply"] == "Were you punishing yourself?"
+
+
+def test_malformed_judge_question_does_not_fail_open(monkeypatch, tmp_path):
+    """End to end through maybe_gate with the real judge parser: a question with
+    unescaped quotes and braces must not cost the verdicts (no ungated reply),
+    and an unusable question falls back to one rewrite for that claim only."""
+    import json
+
+    import eval.grounding.judge as gj
+
+    monkeypatch.setenv("COACH_GROUNDING_GATE", "1")
+    monkeypatch.setenv("COACH_GROUNDING_CORPUS_DIR", str(tmp_path / "corpus"))
+    reply = json.dumps({"verdicts": [
+        {"claim_id": "c1", "derived_type": "fact", "grounded": False, "grounded_by": [],
+         "contradicts": False, "rationale": "no memory"},
+        {"claim_id": "c2", "derived_type": "fact", "grounded": False, "grounded_by": [],
+         "contradicts": False, "rationale": "no memory"},
+    ]}) + '\nQUESTIONS:\nc1: Was "lap 3" {really} your fastest?\nc2: You ran "fast\n'
+    monkeypatch.setattr(gj, "call_llm", lambda **kw: reply)
+    rewrites = []
+    monkeypatch.setattr(integ, "demote_to_question",
+                        lambda c, s: rewrites.append(c.id) or "Did lap 4 feel faster?")
+    out = integ.maybe_gate(
+        "[[claim id=c1 type=fact cite=M1]] Lap 3 was your fastest.\n"
+        "[[claim id=c2 type=fact cite=M1]] Lap 4 was faster.",
+        sources=[], user_id="u", thread_id="t", persist=False,
+    )
+    assert out == 'Was "lap 3" {really} your fastest?\nDid lap 4 feel faster?'
+    assert rewrites == ["c2"]
