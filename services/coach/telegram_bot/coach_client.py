@@ -21,6 +21,23 @@ from telegram_bot import metrics
 # used to cross the old 180s and read as "Still with you".
 DEFAULT_TIMEOUT = httpx.Timeout(connect=10.0, read=240.0, write=10.0, pool=10.0)
 
+# Wall-clock limit on a whole streamed turn. /turn/stream now sends {"stage": ...}
+# lines, repeated every 15s as keep-alives while the coach generates or checks.
+# Each line resets the per-read timeout above, so on its own that timeout no
+# longer bounds a turn. This limit restores the old user-visible behaviour: past
+# 240s from the start of the turn, whatever lines arrive, the turn ends as a read
+# timeout ("Still with you"). Enforced by stream_turn (per line) and by its
+# caller in bot.py (strict deadline, independent of lines).
+TURN_LIMIT_S = 240.0
+
+
+class TurnTimeout(httpx.ReadTimeout):
+    """The whole streamed turn ran past its wall-clock limit. A ReadTimeout
+    subclass, so every caller treats it exactly like a read timeout."""
+
+    def __init__(self, limit_s: float):
+        super().__init__(f"coach turn exceeded the {limit_s:g}s wall-clock limit")
+
 # User-facing replies for the two failure classes the bot must tell apart.
 TIMEOUT_REPLY = "Still with you — this one's taking longer than usual. Give me a moment and resend if you don't hear back."
 DOWN_REPLY = "Coach is down. Try again in a minute."
@@ -48,8 +65,9 @@ def auth_headers(token: str | None = None) -> dict[str, str]:
 
 class CoachClient:
     def __init__(self, base_url: str, timeout: httpx.Timeout | float | None = None,
-                 token: str | None = None):
+                 token: str | None = None, turn_limit_s: float = TURN_LIMIT_S):
         self.timeout = DEFAULT_TIMEOUT if timeout is None else timeout
+        self.turn_limit_s = turn_limit_s
         # Token defaults to COACH_API_TOKEN; sent on every request.
         self._client = httpx.Client(base_url=base_url, timeout=self.timeout,
                                     headers=auth_headers(token))
@@ -119,7 +137,11 @@ class CoachClient:
         - a bare `<str>` for an answer chunk (`{"delta": ...}`)
 
         Bare-str answers keep the pre-existing contract (and every test stub that
-        yields plain strings) valid; the thinking tuples are additive.
+        yields plain strings) valid; the thinking tuples are additive. Any other
+        line (`{"stage": ...}` progress and keep-alives) is skipped.
+
+        Once `turn_limit_s` has passed since the turn started, the next line read
+        (keep-alive or not) raises TurnTimeout (a ReadTimeout) instead.
 
         No single ~56s request is held open beyond the read deadline because chunks
         flush incrementally; iteration ends at `done`.
@@ -137,6 +159,8 @@ class CoachClient:
             ) as r:
                 r.raise_for_status()
                 for line in r.iter_lines():
+                    if time.monotonic() - start >= self.turn_limit_s:
+                        raise TurnTimeout(self.turn_limit_s)
                     if not line.strip():
                         continue
                     obj = json.loads(line)

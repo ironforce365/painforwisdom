@@ -22,7 +22,9 @@ from telegram.ext import (
 
 from telegram_bot import i18n
 from telegram_bot.allowlist import Allowlist
-from telegram_bot.coach_client import CoachClient, coach_error_reply
+from telegram_bot.coach_client import (
+    TURN_LIMIT_S, CoachClient, TurnTimeout, coach_error_reply,
+)
 from telegram_bot.conversation_log import ConversationLog
 from telegram_bot.outreach import (
     OutreachConfig,
@@ -55,6 +57,10 @@ _PLACEHOLDER_TEXT = "…"
 # then gives way to the progressively-edited reply message.
 _TYPING_INTERVAL_SECONDS = 4.0
 
+# Wall-clock limit on the whole streamed turn (coach_client.TURN_LIMIT_S). Read at
+# call time so tests can shorten it.
+_TURN_LIMIT_S = TURN_LIMIT_S
+
 
 async def _keep_typing(bot, chat_id, interval: float = _TYPING_INTERVAL_SECONDS) -> None:
     """Continuously send the TYPING chat action until cancelled."""
@@ -83,7 +89,13 @@ async def _stream_reply(coach, user, msg, ctx, text: str, convo=None, outreach=N
     The blocking stream_turn() iterator is drained one chunk at a time off the
     event loop via asyncio.to_thread so the bot stays responsive. A typing
     indicator covers the gap until the first chunk (thinking or answer) arrives.
+
+    The whole turn has a wall-clock deadline of ``_TURN_LIMIT_S``, counted from
+    the call and independent of any line the coach sends (keep-alives reset only
+    the per-read timeout). On expiry the turn ends as a read timeout: same
+    message, same cleanup, nothing stored.
     """
+    deadline = time.monotonic() + _TURN_LIMIT_S
     typing = asyncio.create_task(_keep_typing(ctx.bot, msg.chat_id))
 
     async def _stop_typing() -> None:
@@ -137,7 +149,17 @@ async def _stream_reply(coach, user, msg, ctx, text: str, convo=None, outreach=N
     try:
         it = await asyncio.to_thread(coach.stream_turn, str(user.id), text, lang)
         while True:
-            chunk = await asyncio.to_thread(next, it, sentinel)
+            remaining = deadline - time.monotonic()
+            try:
+                if remaining <= 0:
+                    raise asyncio.TimeoutError
+                chunk = await asyncio.wait_for(
+                    asyncio.to_thread(next, it, sentinel), timeout=remaining
+                )
+            except asyncio.TimeoutError:
+                # The worker thread may still be blocked on a read; stream_turn
+                # ends itself on its next line (its own limit) or read timeout.
+                raise TurnTimeout(_TURN_LIMIT_S) from None
             if chunk is sentinel:
                 break
             await _stop_typing()  # first chunk → indicator gives way to the story
