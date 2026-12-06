@@ -47,6 +47,13 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
   Known, unchanged: the text of the paused reply and of its continuations is joined with no separator;
   each continuation resends all earlier web_search results, so input tokens grow with every continuation
   (up to 4 requests per attempt, and the node retries up to 3 attempts).
+- **Known gap, not fixed: a `server_tool_use` block with no streamed input in a paused reply.** A block that
+  starts with `input: {}` and receives no `input_json_delta` is sent back in the continuation as is (`input: {}`).
+  The real API's reaction to that continuation is unknown; only the fake server has seen it.
+- **Known gap, not fixed: billed tokens on `error` records are not counted everywhere.** `call_llm` puts the
+  usage of the requests a failed attempt completed on its `usage.jsonl` `error` record, but `pipeline/v2/ab.py`
+  sums only `end` records, and node attempts that fail without a `runs.jsonl` row leave those tokens out of the
+  run's totals.
 - **Research call durations against the 600 s LLM deadline.** Measured from the dev checkout's run logs
   (no `usage.jsonl` there, so stage time, which adds the URL checks): 20 research stages, 2026-05-08 to
   2026-05-17 on `claude-sonnet-4-6`, min 62 s, median 77 s, max 101 s; plus one sandbox dry run on

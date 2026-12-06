@@ -263,7 +263,8 @@ def _content_blocks(events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             elif dtype == "input_json_delta":
                 partial_json[i] = partial_json.get(i, "") + (delta.get("partial_json") or "")
             elif dtype == "citations_delta" and delta.get("citation") is not None:
-                block.setdefault("citations", []).append(delta["citation"])
+                # A text block may start with "citations": null.
+                block["citations"] = (block.get("citations") or []) + [delta["citation"]]
             elif dtype == "thinking_delta":
                 block["thinking"] = block.get("thinking", "") + delta.get("thinking", "")
             elif dtype == "signature_delta":
@@ -493,7 +494,9 @@ def call_llm(
                 resp = _stream_completion(kwargs, progress, deadline_at, events)
                 responses.append(resp)
                 done.append(_account(resp, billing_mode, model))
-                read_events = read_events and bool(events)
+                # Only a seen message_delta (the provider's stop reason) proves the events were
+                # read; without it a paused turn would look finished.
+                read_events = read_events and any(ev.get("type") == "message_delta" for ev in events)
                 provider_stop = _provider_stop_reason(events) if events else None
                 if provider_stop != "pause_turn":
                     break
@@ -505,6 +508,11 @@ def call_llm(
                 # (server_tool_use / web_search_tool_result blocks included) back as the
                 # assistant turn, same tools, and let the model go on.
                 assistant_blocks = assistant_blocks + _content_blocks(events)
+                if not assistant_blocks:
+                    # Nothing to send back (no blocks, or whitespace-only text): litellm drops an
+                    # empty assistant turn, so a continuation would resend the original request.
+                    raise IncompleteStreamError(
+                        "LLM turn paused (pause_turn) with no assistant content to continue from (reply cut)")
                 if assistant_blocks and assistant_blocks[-1].get("type") == "text":
                     # The API rejects a final assistant turn that ends in whitespace.
                     assistant_blocks[-1]["text"] = assistant_blocks[-1].get("text", "").rstrip()
