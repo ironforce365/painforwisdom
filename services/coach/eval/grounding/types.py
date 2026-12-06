@@ -55,6 +55,11 @@ class Verdict:
     # source-typed rule: a fact must be entailed by a MEMORY source, not doctrine.
     # Empty when the judge predates source typing → decide() falls back to legacy.
     grounded_by: list[str] = field(default_factory=list)
+    # The question the gate puts to the user if this claim is demoted, written by
+    # the judge in the same call (it sees every claim; the rewriter sees only the
+    # claim text). None when the judge gave none; the gate then calls the rewriter.
+    # Never read by decide().
+    question: Optional[str] = None
 
 
 @dataclass

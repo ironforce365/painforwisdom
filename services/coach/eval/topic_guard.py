@@ -64,7 +64,7 @@ def guard_enabled() -> bool:
 def classify_topic(reply: str) -> TopicVerdict:
     """Classify a drafted reply. Fail-safe: any error/garbled output → clean."""
     try:
-        raw = call_llm(system=_SYSTEM, user=reply)
+        raw = call_llm(system=_SYSTEM, user=reply, kind="guard")
         data = json.loads(_extract_json(raw))
         return TopicVerdict(
             on_topic=bool(data.get("on_topic", True)),
