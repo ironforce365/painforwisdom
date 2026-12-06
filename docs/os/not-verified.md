@@ -94,6 +94,15 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
 
 ## Coach
 
+- **Owner decision open: what a coach turn does when doctrine retrieval fails** (decisions 2026-12-05).
+  Today it answers without doctrine and nobody sees it in the reply: `retrieve_doctrine_for_turn` logs the
+  exception and returns nothing, the prompt has no `<doctrine>` block, the grounding gate gets no D1 source,
+  the turn's doctrine slugs are empty (debug footer and inbox), and a failing `search_vault` tool call
+  returns an empty list to the model. Not changed by the fix; the alternative is to fail the turn or tell
+  the user. The failure is now visible as `perf step=doctrine_retrieve ... chunks=0 error=<Class>`.
+  Also not verified on prod: that the fix (sync retriever) ends the every-second-retrieval failure there;
+  proven only against a local fake embeddings endpoint. Check after the coach ship:
+  `docker logs coach-coach-agent 2>&1 | grep 'step=doctrine_retrieve' | grep -c 'error='` stays 0.
 - **Turn latency under 30 s** (PR #87 title). Last recorded measurement: 81 s cold / ~69 s warm,
   2026-07-04, before that PR (kn-91eb26ee).
 - **Which model the live agent container runs.** The code pins `claude-sonnet-5`, effort `medium`, since

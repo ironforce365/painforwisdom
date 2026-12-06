@@ -207,18 +207,30 @@ def format_doctrine_context(results: list[dict]) -> str:
     )
 
 
-def retrieve_doctrine_for_turn(text: str) -> tuple[str, list[str], str]:
+def retrieve_doctrine_for_turn(
+    text: str, *, stats: dict | None = None
+) -> tuple[str, list[str], str]:
     """Retrieve distilled doctrine for a turn → (block, slugs, joined_text).
 
     ``joined_text`` is the concatenated principle text for the grounding judge's
     D1 source. Never raises: a failure (e.g. no doctrine index yet) degrades to
     empty, and the system prompt handles "nothing relevant".
+
+    ``stats``, when given, receives ``chunks`` (number of retrieved chunks) and,
+    on a swallowed failure, ``error`` (the exception class name). The caller puts
+    them on the ``doctrine_retrieve`` perf line, so a failed retrieval is visible
+    there instead of only as a traceback. Numbers and class names only.
     """
+    if stats is None:
+        stats = {}
+    stats["chunks"] = 0
     try:
         nodes = _get_doctrine_retriever().retrieve(text)
-    except Exception:
+    except Exception as exc:
+        stats["error"] = type(exc).__name__
         log.exception("doctrine pre-retrieval failed; proceeding without doctrine")
         return "", [], ""
+    stats["chunks"] = len(nodes)
     results = [_node_to_dict(n) for n in nodes]
     slugs = [r["source"] for r in results if r.get("source")]
     texts = [(r.get("text") or "").strip() for r in results]

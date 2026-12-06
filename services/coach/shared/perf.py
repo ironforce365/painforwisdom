@@ -47,19 +47,25 @@ def perf_step(step: str, **fields):
     A sync context manager is intentional: it brackets `async with`/`await`
     bodies fine (the elapsed wall-clock includes awaited time), and stays usable
     from synchronous call sites like the gate's subprocess judge.
+
+    Yields the ``fields`` dict so the body can add outcome fields known only at
+    the end, e.g. ``chunks=<n>`` and ``error=<ExceptionClass>`` for a step that
+    swallows its own failure (doctrine_retrieve). Values must be numbers or class
+    names, never message content. An exception escaping the body sets ``error``
+    to its class name, overriding a body-set one.
     """
     t0 = time.monotonic()
     err = ""
     try:
-        yield
+        yield fields
     except BaseException as exc:  # record the failure, then re-raise unchanged
         err = type(exc).__name__
         raise
     finally:
         ms = int((time.monotonic() - t0) * 1000)
-        extra = "".join(f" {k}={v}" for k, v in fields.items())
         if err:
-            extra += f" error={err}"
+            fields["error"] = err
+        extra = "".join(f" {k}={v}" for k, v in fields.items())
         try:
             _LOG.info("perf step=%s ms=%d%s", step, ms, extra)
         except Exception:  # logging must never break the wrapped operation

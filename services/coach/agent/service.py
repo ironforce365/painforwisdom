@@ -435,8 +435,10 @@ async def _walk_stream(
 
 
 def _retrieve_doctrine_timed(text: str):
-    with perf_step("doctrine_retrieve"):
-        return retrieve_doctrine_for_turn(text)
+    # The perf line carries chunks=<n> and, when retrieval failed (it never
+    # raises, it degrades to no doctrine), error=<ExceptionClass>.
+    with perf_step("doctrine_retrieve") as fields:
+        return retrieve_doctrine_for_turn(text, stats=fields)
 
 
 def _read_memory_timed(user_id: str, text: str):
