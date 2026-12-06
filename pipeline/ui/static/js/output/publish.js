@@ -237,6 +237,7 @@ function buildForm(first, env) {
     env.changed();
   };
   const act = (request, done) => {
+    env.writing(); // package reads already on their way may be answered after this write: the view drops them
     busy = true;
     notice.textContent = '';
     if (request.publishing) going(true); // before the answer: the request itself can take a moment
@@ -350,6 +351,7 @@ function prepareEls(env, target, prep) {
   const prepare = button(`Prepare the ${targetLabel(target)} package`, { class: 'btn primary', 'data-testid': `prepare-${target}` }, 'pen');
   prepare.addEventListener('click', () => {
     prepare.disabled = true;
+    env.writing();
     env.api.preparePackage(env.runId, target).then(() => {
       env.runChanged();
       return env.reloadPublish();
