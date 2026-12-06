@@ -12,6 +12,7 @@ monkeypatch seam (defaults to the subscription ``claude -p`` seam).
 from __future__ import annotations
 
 import json
+from functools import partial
 from typing import Callable
 
 from eval.llm import call_llm
@@ -48,7 +49,7 @@ def detect(
     user_text: str,
     open_items: list[dict],
     *,
-    llm_fn: Callable = call_llm,
+    llm_fn: Callable = partial(call_llm, kind="detect"),
     model: str = "claude-sonnet-4-6",
 ) -> list[dict]:
     """Classify a user reply against open validations.

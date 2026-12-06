@@ -39,12 +39,23 @@ def _effort() -> str | None:
     return v if v in _EFFORTS else None
 
 
+_KINDS = {"judge", "rewrite", "guard", "detect"}
+
+
+def _kind(kind: str) -> str:
+    """A fixed label for the perf line, never free text."""
+    return kind if kind in _KINDS else "other"
+
+
 class LLMError(RuntimeError):
     """Raised when the claude CLI call fails or returns an API error."""
 
 
-def call_llm(*, system: str, user: str, model: str = DEFAULT_MODEL) -> str:
+def call_llm(*, system: str, user: str, model: str = DEFAULT_MODEL, kind: str = "other") -> str:
     """Call ``claude -p`` headless and return the model's text output.
+
+    ``kind`` only labels the perf line (judge|rewrite|guard|detect; anything
+    else is ``other``) so the per-call cost can be told apart in the logs.
 
     The CLI has no separate system-prompt flag in ``-p`` mode, so we frame the
     system instructions ahead of the user content in a single prompt.
@@ -57,8 +68,8 @@ def call_llm(*, system: str, user: str, model: str = DEFAULT_MODEL) -> str:
     try:
         # The single most diagnostic number for turn latency: each call is a full
         # `claude -p` CLI cold-start. Timing it tells us per-call cost AND how many
-        # LLM calls a turn fires (judge = 1; + 1 per demoted claim).
-        with perf_step("llm_subprocess", model=model):
+        # LLM calls a turn fires (judge = 1; + 1 per fallback rewrite).
+        with perf_step("llm_subprocess", model=model, kind=_kind(kind)):
             proc = subprocess.run(cmd, capture_output=True, text=True, timeout=_timeout_s())
     except (FileNotFoundError, subprocess.TimeoutExpired) as e:
         raise LLMError(f"claude CLI call failed: {e}") from e

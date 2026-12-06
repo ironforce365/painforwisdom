@@ -75,3 +75,245 @@ def test_gate_missing_verdict_fails_safe_to_demote(tmp_path):
     )
     assert "Is that right?" in result.message
     assert "Some fact." not in result.message
+
+
+# ---- judge-written demotion questions, rewriter only as fallback ----------
+
+import logging  # noqa: E402
+
+import pytest  # noqa: E402
+
+from eval.grounding.gate import MAX_QUESTION_CHARS  # noqa: E402
+from eval.grounding.types import Action  # noqa: E402
+from shared.perf import perf_step  # noqa: E402
+
+_MEM = [Source(id="M1", tier=1, kind="memory", text="ran six laps")]
+
+
+def _draft(n):
+    return "\n".join(
+        [f"[[claim id=c{i} type=fact cite=M1]] You ran lap {i} faster." for i in range(1, n + 1)]
+        + ["What did the last kilometre feel like?"]
+    )
+
+
+def _ungrounded(n, question=None):
+    return [
+        Verdict(f"c{i}", ClaimType.FACT, grounded=False, contradicts=False, rationale="none",
+                question=question(i) if callable(question) else question)
+        for i in range(1, n + 1)
+    ]
+
+
+class _Rewriter:
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, claim, sources):
+        self.calls.append(claim.id)
+        return f"Rewritten {claim.id}?"
+
+
+def test_demoted_claim_with_judge_question_makes_no_rewrite_call(tmp_path):
+    rw = _Rewriter()
+    corpus = RegressionCorpus(tmp_path / "c")
+    result = run_gate(
+        _draft(3), _MEM, temperature=5,
+        judge_fn=lambda c, s: _ungrounded(3, lambda i: f"Was lap {i} faster than the rest?"),
+        rewrite_fn=rw, corpus=corpus,
+    )
+    assert rw.calls == []
+    assert [d.action for d in result.decisions] == [Action.DEMOTE] * 3
+    assert [d.question for d in result.decisions] == [f"Was lap {i} faster than the rest?" for i in (1, 2, 3)]
+    assert "Was lap 2 faster than the rest?" in result.message
+    assert "You ran lap 2 faster." not in result.message
+    # the corpus records the question actually put to the user
+    assert [r["demoted_question"] for r in corpus.load(signal="catch")] == [
+        f"Was lap {i} faster than the rest?" for i in (1, 2, 3)]
+
+
+@pytest.mark.parametrize("bad", [
+    None,                                   # missing
+    "",                                     # empty
+    "   ",                                  # blank
+    "Was it " + "x" * MAX_QUESTION_CHARS + "?",  # over-long
+    "You ran fast.",                        # not a question
+    "Was it fast? Or slow?",                # two questions
+    "Was it fast?\nReally?",                # two lines
+    "Was it [[claim id=c1]] fast?",         # protocol leak
+    42,                                     # not a string
+])
+def test_unusable_judge_question_falls_back_to_exactly_one_rewrite(tmp_path, bad):
+    rw = _Rewriter()
+    verdicts = _ungrounded(2)
+    verdicts[0].question = bad
+    verdicts[1].question = "Was lap 2 your quickest?"
+    result = run_gate(_draft(2), _MEM, temperature=5, judge_fn=lambda c, s: verdicts,
+                      rewrite_fn=rw, corpus=RegressionCorpus(tmp_path / "c"))
+    assert rw.calls == ["c1"]
+    assert [d.question for d in result.decisions] == ["Rewritten c1?", "Was lap 2 your quickest?"]
+
+
+def test_judge_question_normalised_like_the_rewriter(tmp_path):
+    rw = _Rewriter()
+    result = run_gate(_draft(1), _MEM, temperature=5,
+                      judge_fn=lambda c, s: _ungrounded(1, '  "Was lap 1 faster?"  '),
+                      rewrite_fn=rw)
+    assert rw.calls == [] and result.decisions[0].question == "Was lap 1 faster?"
+
+
+def test_question_at_max_length_is_used(tmp_path):
+    q = "W" * (MAX_QUESTION_CHARS - 1) + "?"
+    rw = _Rewriter()
+    result = run_gate(_draft(1), _MEM, temperature=5, judge_fn=lambda c, s: _ungrounded(1, q),
+                      rewrite_fn=rw)
+    assert rw.calls == [] and result.decisions[0].question == q
+
+
+def test_no_verdict_fail_safe_still_rewrites_even_with_other_questions(tmp_path):
+    rw = _Rewriter()
+    verdicts = _ungrounded(2, "Was that lap faster?")[1:]   # judge dropped c1
+    result = run_gate(_draft(2), _MEM, temperature=5, judge_fn=lambda c, s: verdicts,
+                      rewrite_fn=rw)
+    assert rw.calls == ["c1"]
+    assert [(d.claim_id, d.action, d.question) for d in result.decisions] == [
+        ("c1", Action.DEMOTE, "Rewritten c1?"), ("c2", Action.DEMOTE, "Was that lap faster?")]
+
+
+def test_asserted_and_stated_claims_ignore_the_question(tmp_path):
+    draft = ("[[claim id=c1 type=fact cite=M1]] You ran six laps.\n"
+             "[[claim id=c2 type=interpretation conf=8]] This reads like a test.")
+    verdicts = [
+        Verdict("c1", ClaimType.FACT, True, False, "", grounded_by=["M1"], question="Six laps?"),
+        Verdict("c2", ClaimType.INTERPRETATION, False, False, "", question="A test?"),
+    ]
+    rw = _Rewriter()
+    result = run_gate(draft, _MEM, temperature=6, judge_fn=lambda c, s: verdicts, rewrite_fn=rw)
+    assert rw.calls == []
+    assert [d.action for d in result.decisions] == [Action.ASSERT, Action.STATE_AS_READ]
+    assert [d.question for d in result.decisions] == [None, None]
+    assert "Six laps?" not in result.message and "A test?" not in result.message
+
+
+def _mixed_verdicts(with_questions):
+    q = (lambda s: s) if with_questions else (lambda s: None)
+    return [
+        Verdict("c1", ClaimType.FACT, True, False, "", grounded_by=["M1"], question=q("A?")),
+        Verdict("c2", ClaimType.FACT, False, False, "", question=q("B?")),
+        Verdict("c3", ClaimType.FACT, True, False, "", grounded_by=["D1"], question=q("C?")),
+        Verdict("c4", ClaimType.CONCEPTUAL, True, False, "", grounded_by=["D1"], question=q("D?")),
+        Verdict("c5", ClaimType.CONCEPTUAL, False, False, "", question=q("E?")),
+        Verdict("c6", ClaimType.INTERPRETATION, False, True, "", question=q("F?")),
+        Verdict("c7", ClaimType.INTERPRETATION, False, False, "", question=q("G?")),
+        Verdict("c8", ClaimType.INTERPRETATION, False, False, "", question=q("H?")),
+    ]
+
+
+def test_decisions_identical_with_and_without_judge_questions(tmp_path):
+    draft = "\n".join([
+        "[[claim id=c1 type=fact cite=M1]] a.", "[[claim id=c2 type=fact cite=M1]] b.",
+        "[[claim id=c3 type=fact cite=D1]] c.", "[[claim id=c4 type=conceptual cite=D1]] d.",
+        "[[claim id=c5 type=conceptual]] e.", "[[claim id=c6 type=interpretation conf=9]] f.",
+        "[[claim id=c7 type=interpretation conf=7]] g.", "[[claim id=c8 type=interpretation conf=3]] h.",
+    ])
+    sources = _MEM + [Source(id="D1", tier=2, kind="doctrine", text="principle")]
+    runs = {}
+    for wq in (False, True):
+        runs[wq] = run_gate(draft, sources, temperature=6,
+                            judge_fn=lambda c, s, wq=wq: _mixed_verdicts(wq),
+                            rewrite_fn=_Rewriter())
+    actions = [(d.claim_id, d.action) for d in runs[True].decisions]
+    assert actions == [(d.claim_id, d.action) for d in runs[False].decisions]
+    assert actions == [
+        ("c1", Action.ASSERT), ("c2", Action.DEMOTE), ("c3", Action.DEMOTE), ("c4", Action.ASSERT),
+        ("c5", Action.DEMOTE), ("c6", Action.DEMOTE), ("c7", Action.STATE_AS_READ),
+        ("c8", Action.DEMOTE),
+    ]
+
+
+def test_side_effects_keep_loop_order(tmp_path):
+    from eval.grounding.validations import PendingValidations
+
+    corpus = RegressionCorpus(tmp_path / "c")
+    vals = PendingValidations(tmp_path / "v")
+    draft = ("[[claim id=c1 type=fact cite=M1]] a.\n"
+             "[[claim id=c2 type=interpretation conf=8]] b.\n"
+             "[[claim id=c3 type=fact cite=M1]] c.")
+    verdicts = [
+        Verdict("c1", ClaimType.FACT, False, False, "", question="A?"),
+        Verdict("c2", ClaimType.INTERPRETATION, False, False, ""),
+        Verdict("c3", ClaimType.FACT, False, False, "", question=None),
+    ]
+    run_gate(draft, _MEM, temperature=6, judge_fn=lambda c, s: verdicts, rewrite_fn=_Rewriter(),
+             corpus=corpus, validations=vals, thread_id="t1")
+    assert [r["claim_id"] for r in corpus.load(signal="catch")] == ["c1", "c3"]
+    assert [(i["claim_id"], i["question"]) for i in vals.list_open("t1")] == [
+        ("c1", "A?"), ("c2", ""), ("c3", "Rewritten c3?")]
+
+
+# ---- perf: claims= demoted= rewrites= on the enclosing gate_judge line ----
+
+
+def _gate_line(fn):
+    records: list[logging.LogRecord] = []
+    handler = logging.Handler()
+    handler.emit = records.append  # type: ignore[method-assign]
+    log = logging.getLogger("coach.perf")
+    log.addHandler(handler)
+    try:
+        with perf_step("gate_judge"):
+            try:
+                fn()
+            except RuntimeError:
+                pass
+    finally:
+        log.removeHandler(handler)
+    lines = [r.getMessage() for r in records if "step=gate_judge" in r.getMessage()]
+    assert len(lines) == 1
+    return lines[0]
+
+
+def test_gate_line_carries_claim_demotion_and_rewrite_counts():
+    verdicts = _ungrounded(3, "Was it?")
+    verdicts[2].question = None                     # one fallback rewrite
+    verdicts.append(Verdict("c4", ClaimType.FACT, True, False, "", grounded_by=["M1"]))
+    draft = _draft(3) + "\n[[claim id=c4 type=fact cite=M1]] You ran six laps."
+    line = _gate_line(lambda: run_gate(draft, _MEM, temperature=5,
+                                       judge_fn=lambda c, s: verdicts, rewrite_fn=_Rewriter()))
+    assert line.endswith(" claims=4 demoted=3 rewrites=1")
+
+
+def test_gate_line_counts_with_no_claims():
+    line = _gate_line(lambda: run_gate("Plain reply.", _MEM, temperature=5,
+                                       judge_fn=lambda c, s: [], rewrite_fn=_Rewriter()))
+    assert line.endswith(" claims=0 demoted=0 rewrites=0")
+
+
+def test_gate_line_counts_when_the_gate_fails():
+    def boom(claims, sources):
+        raise RuntimeError("judge down")
+
+    line = _gate_line(lambda: run_gate(_draft(2), _MEM, temperature=5, judge_fn=boom,
+                                       rewrite_fn=_Rewriter()))
+    assert line.endswith(" claims=2 demoted=0 rewrites=0")
+
+
+def test_gate_line_counts_through_a_worker_thread():
+    # Production runs maybe_gate via asyncio.to_thread inside the gate_judge step.
+    import asyncio
+
+    async def turn():
+        with perf_step("gate_judge"):
+            await asyncio.to_thread(run_gate, _draft(2), _MEM, temperature=5,
+                                    judge_fn=lambda c, s: _ungrounded(2), rewrite_fn=_Rewriter())
+
+    records: list[logging.LogRecord] = []
+    handler = logging.Handler()
+    handler.emit = records.append  # type: ignore[method-assign]
+    logging.getLogger("coach.perf").addHandler(handler)
+    try:
+        asyncio.run(turn())
+    finally:
+        logging.getLogger("coach.perf").removeHandler(handler)
+    lines = [r.getMessage() for r in records if "step=gate_judge" in r.getMessage()]
+    assert len(lines) == 1 and lines[0].endswith(" claims=2 demoted=2 rewrites=2")
