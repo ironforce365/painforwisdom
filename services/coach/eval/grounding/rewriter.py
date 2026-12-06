@@ -15,5 +15,5 @@ _SYSTEM = (
 
 def demote_to_question(claim: Claim, sources: list[Source], *, model: str = "claude-sonnet-4-6") -> str:
     user = f'CLAIM: "{claim.text}"'
-    q = call_llm(system=_SYSTEM, user=user, model=model).strip().strip('"').strip()
+    q = call_llm(system=_SYSTEM, user=user, model=model, kind="rewrite").strip().strip('"').strip()
     return q if q.endswith("?") else q + "?"
