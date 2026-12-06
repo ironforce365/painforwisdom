@@ -203,3 +203,33 @@ def test_gate_off_line_has_no_gate_fields(monkeypatch):
         logging.getLogger("coach.perf").removeHandler(handler)
     line = [r.getMessage() for r in records if "step=gate_judge" in r.getMessage()][0]
     assert "failopen=" not in line and "claims=" not in line
+
+
+def test_colon_claim_id_question_never_reaches_the_prefix_claim(monkeypatch, tmp_path):
+    """End to end through maybe_gate with the real judge parser: with claim ids
+    c1:a and c1, the line "c1:a: ..." must not give c1 the question "a: ...";
+    c1:a goes to the rewriter, c1 keeps its own question."""
+    import json
+
+    import eval.grounding.judge as gj
+
+    monkeypatch.setenv("COACH_GROUNDING_GATE", "1")
+    monkeypatch.setenv("COACH_GROUNDING_CORPUS_DIR", str(tmp_path / "corpus"))
+    reply = json.dumps({"verdicts": [
+        {"claim_id": "c1:a", "derived_type": "fact", "grounded": False, "grounded_by": [],
+         "contradicts": False, "rationale": ""},
+        {"claim_id": "c1", "derived_type": "fact", "grounded": False, "grounded_by": [],
+         "contradicts": False, "rationale": ""},
+    ]}) + "\nQUESTIONS:\nc1:a: Did you quit your job in March?\nc1: Did you move to Madrid?\n"
+    monkeypatch.setattr(gj, "call_llm", lambda **kw: reply)
+    rewrites = []
+    monkeypatch.setattr(integ, "demote_to_question",
+                        lambda c, s: rewrites.append(c.id) or "When did you leave that job?")
+    out = integ.maybe_gate(
+        "[[claim id=c1:a type=fact cite=M1]] You quit your job in March.\n"
+        "[[claim id=c1 type=fact cite=M1]] You moved to Madrid.",
+        sources=[], user_id="u", thread_id="t", persist=False,
+    )
+    assert out == "When did you leave that job?\nDid you move to Madrid?"
+    assert "a: Did you" not in out
+    assert rewrites == ["c1:a"]

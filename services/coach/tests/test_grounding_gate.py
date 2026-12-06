@@ -375,7 +375,6 @@ def test_repeated_claim_id_never_takes_a_judge_question(tmp_path):
     "Does the source say you ran?",
     "What is the verdict on your run?",
     "Was that S1 lap hard?",
-    "Fast run?",                             # two words
 ])
 def test_question_that_talks_about_the_judging_falls_back(tmp_path, bad):
     rw = _Rewriter()
@@ -385,7 +384,8 @@ def test_question_that_talks_about_the_judging_falls_back(tmp_path, bad):
 
 
 @pytest.mark.parametrize("good", [
-    "Was it hard?",                          # three words, the minimum
+    "Was it hard?",
+    "Fast run?",                             # two words, the minimum since the 2026-12-06 review
     "Did the Monday session feel heavy?",
     "¿Te costó la última vuelta?",           # Spanish claim, Spanish question
     "Did three laps feel easier?",
@@ -421,3 +421,121 @@ def test_source_id_rule_also_rejects_a_road_name():
     from eval.grounding.gate import usable_question
 
     assert usable_question("Was the M25 detour planned?") is None
+
+
+# ---- follow-up review of PR #204: fewer needless rewrites, no looser leaks ---
+
+
+@pytest.mark.parametrize("raw, used", [
+    ("¿Qué sentiste?", "¿Qué sentiste?"),                     # two words
+    ("Fast run?", "Fast run?"),                               # two words
+    ("What helps you feel grounded right now?",
+     "What helps you feel grounded right now?"),              # "grounded" is a coaching word
+    ("**¿Te dolió mucho?**", "¿Te dolió mucho?"),             # bold stripped
+    ("“Was it hard?”", "Was it hard?"),             # curly double quotes stripped
+    ("‘Was it hard?’", "Was it hard?"),             # curly single quotes stripped
+    ("«¿Te dolió mucho?»", "¿Te dolió mucho?"),     # guillemets stripped
+    ("(Did you rest on Sunday?)", "Did you rest on Sunday?"),  # parentheses stripped
+    ('"**¿Te dolió mucho?**"', "¿Te dolió mucho?"),           # straight quotes, then one layer
+])
+def test_wrapped_and_short_questions_are_used(raw, used):
+    from eval.grounding.gate import usable_question
+
+    assert usable_question(raw) == used
+
+
+@pytest.mark.parametrize("bad", [
+    "?",                                     # no word
+    "N/A?",                                  # one token
+    "**?**",                                 # wrapped, still no word
+    "«N/A?»",                      # wrapped, still one token
+    "¿Sí?",                                  # one word
+    "Is m1 right that you are burned out?",  # lower-case source id
+    "Was that d3 rule hard on you?",         # lower-case doctrine id
+    "Did s1 say you ran?",                   # lower-case legacy id
+    "**Is the claim true?**",                # leak inside the stripped wrapper
+    "(Is M1 right about you?)",              # source id inside the stripped wrapper
+    "“Does the source say you ran?”",
+    "«What is the verdict on your run?»",
+    "**Are you <i>tired</i>?**",             # markup inside the stripped wrapper
+    "Are the claims about you true?",        # plural judging word
+    "Do the sources say you ran?",
+    "**“Was it hard?”**",          # two layers: only one is stripped
+])
+def test_short_or_leaking_questions_are_still_rejected(bad):
+    from eval.grounding.gate import usable_question
+
+    assert usable_question(bad) is None
+
+
+def test_grounded_fact_demoted_ignores_a_judge_question_written_anyway(tmp_path):
+    # The prompt asks for no line for a grounded fact. If the judge writes one
+    # anyway and decide demotes the fact (typed mode, doctrine only), the line is
+    # not shown: the rewriter writes the question, as decisions.md says.
+    draft = "[[claim id=c1 type=fact cite=D1]] You always fade in the last lap."
+    sources = _MEM + [Source(id="D1", tier=2, kind="doctrine", text="fatigue principle")]
+    verdicts = [Verdict("c1", ClaimType.FACT, True, False, "", grounded_by=["D1"],
+                        question="Do you fade in the last lap?")]
+    rw = _Rewriter()
+    result = run_gate(draft, sources, temperature=6, judge_fn=lambda c, s: verdicts, rewrite_fn=rw)
+    assert result.decisions[0].action is Action.DEMOTE
+    assert rw.calls == ["c1"]
+    assert result.decisions[0].question == "Rewritten c1?"
+    assert "Do you fade in the last lap?" not in result.message
+
+
+def test_grounded_conceptual_demoted_ignores_a_judge_question_written_anyway(tmp_path):
+    # Same rule for a grounded conceptual claim decide still demotes (typed mode,
+    # grounded=true but no grounded_by).
+    draft = "[[claim id=c1 type=conceptual cite=D1]] Fatigue shows first in form."
+    sources = _MEM + [Source(id="D1", tier=2, kind="doctrine", text="fatigue principle")]
+    verdicts = [Verdict("c1", ClaimType.CONCEPTUAL, True, False, "", grounded_by=[],
+                        question="Does your form go first when you tire?")]
+    rw = _Rewriter()
+    result = run_gate(draft, sources, temperature=6, judge_fn=lambda c, s: verdicts, rewrite_fn=rw)
+    assert result.decisions[0].action is Action.DEMOTE
+    assert rw.calls == ["c1"]
+
+
+@pytest.mark.parametrize("cid", ["c1:a", "c1|a", "c 1", "c1>", "c1é", ""])
+def test_unsafe_claim_id_never_takes_a_judge_question(monkeypatch, cid):
+    # Even if a verdict carries a question, a claim id with a character outside
+    # [A-Za-z0-9_.-] goes to the rewriter: its question line cannot be filed safely.
+    from eval.grounding.types import Claim
+
+    claim = Claim(id=cid, type=ClaimType.FACT, text="You quit your job in March.", cites=["M1"])
+    import eval.grounding.gate as gate_mod
+
+    verdicts = [Verdict(cid, ClaimType.FACT, False, False, "",
+                        question="Did you quit your job in March?")]
+    rw = _Rewriter()
+    monkeypatch.setattr(gate_mod, "segment", lambda draft: ([claim], ""))
+    result = run_gate("ignored", _MEM, temperature=5, judge_fn=lambda c, s: verdicts,
+                      rewrite_fn=rw)
+    assert rw.calls == [cid]
+    assert result.decisions[0].question == f"Rewritten {cid}?"
+
+
+def test_colon_claim_id_end_to_end_through_the_real_parser(monkeypatch):
+    # The review's draft: ids c1:a and c1. Before the fix, c1 took
+    # "a: Did you quit your job in March?". Now c1:a goes to the rewriter and c1
+    # takes its own question.
+    import json
+
+    import eval.grounding.judge as gj
+    from eval.grounding.judge import judge_claims
+
+    draft = ("[[claim id=c1:a type=fact cite=M1]] You quit your job in March.\n"
+             "[[claim id=c1 type=fact cite=M1]] You moved to Madrid.")
+    reply = json.dumps({"verdicts": [
+        {"claim_id": "c1:a", "derived_type": "fact", "grounded": False, "grounded_by": [],
+         "contradicts": False, "rationale": ""},
+        {"claim_id": "c1", "derived_type": "fact", "grounded": False, "grounded_by": [],
+         "contradicts": False, "rationale": ""},
+    ]}) + "\nQUESTIONS:\nc1:a: Did you quit your job in March?\nc1: Did you move to Madrid?\n"
+    monkeypatch.setattr(gj, "call_llm", lambda **kw: reply)
+    rw = _Rewriter()
+    result = run_gate(draft, _MEM, temperature=5, judge_fn=judge_claims, rewrite_fn=rw)
+    assert rw.calls == ["c1:a"]
+    assert [(d.claim_id, d.question) for d in result.decisions] == [
+        ("c1:a", "Rewritten c1:a?"), ("c1", "Did you move to Madrid?")]
