@@ -69,3 +69,63 @@ def test_stream_turn_sends_user_id_and_text():
     list(cc.stream_turn("42", "ping", "es"))
 
     assert captured == {"user_id": "42", "text": "ping", "language_code": "es"}
+
+
+@respx.mock
+def test_stream_turn_ignores_stage_lines():
+    """/turn/stream progress lines ({"stage": ...}, also repeated as keep-alive)
+    are not rationale and not answer: the reader skips them."""
+    body = _ndjson(
+        {"stage": "retrieving"},
+        {"stage": "generating"},
+        {"thinking": "Weighing it."},
+        {"stage": "generating"},
+        {"stage": "checking"},
+        {"stage": "checking"},
+        {"delta": "The answer."},
+        {"done": True, "crisis": False},
+    )
+    respx.post(f"{BASE}/turn/stream").mock(
+        return_value=httpx.Response(200, content=body)
+    )
+
+    items = list(CoachClient(BASE).stream_turn("1", "hi"))
+
+    assert items == [("thinking", "Weighing it."), "The answer."]
+
+
+def test_stream_turn_against_the_real_endpoint_skips_stages(monkeypatch, tmp_path):
+    """The bot's reader against the real /turn/stream (agent faked, gate on,
+    keep-alives forced): it yields the same items as before the stage lines."""
+    import asyncio
+
+    from fastapi.testclient import TestClient
+
+    import agent.service as svc
+
+    monkeypatch.setenv("COACH_INBOX_ROOT", str(tmp_path))
+    monkeypatch.setenv("COACH_DEBUG", "false")
+    monkeypatch.setenv("COACH_GROUNDING_GATE", "1")
+    monkeypatch.setenv("COACH_API_ALLOW_OPEN", "1")
+    monkeypatch.delenv("COACH_API_TOKEN", raising=False)
+    monkeypatch.setattr(svc, "STAGE_KEEPALIVE_S", 0.05)
+    monkeypatch.setattr(svc, "write_user_memory", lambda *a, **k: None)
+    monkeypatch.setattr(svc, "detect_validation_signals", lambda *a, **k: [])
+    monkeypatch.setattr(svc, "write_inbox_entry", lambda **k: None)
+
+    async def fake_stream(user_id, text):
+        yield ("stage", "generating")
+        yield ("thinking", "Weighing it.")
+        yield "Draft."
+
+    async def slow_gate(reply, **kw):
+        await asyncio.sleep(0.2)
+        return "Gated."
+
+    monkeypatch.setattr(svc, "_stream_agent", fake_stream)
+    monkeypatch.setattr(svc, "_gate_and_guard", slow_gate)
+
+    cc = CoachClient(BASE, token="")
+    cc._client = TestClient(svc.app, base_url=BASE)
+
+    assert list(cc.stream_turn("1", "hi")) == [("thinking", "Weighing it."), "Gated."]
