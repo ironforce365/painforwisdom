@@ -89,7 +89,8 @@ def _pause_usage(searches: int) -> Dict[str, Any]:
 
 
 # Pause scenarios, matched in this order against the first user message.
-PAUSE_SCENARIOS = ("PAUSE429", "PAUSEWS", "PAUSEBADJSON", "PAUSE1", "PAUSEALWAYS")
+PAUSE_SCENARIOS = ("PAUSE429", "PAUSEWS", "PAUSEBADJSON", "PAUSE1", "PAUSEALWAYS",
+                   "PAUSECITENULL", "PAUSENOCONTENT", "PAUSEBLANKONLY")
 # Scenarios that already answered their one 429 (PAUSE429); tests clear it.
 RATE_LIMITED: set = set()
 
@@ -101,6 +102,9 @@ def _pause_stream(scenario: str, assistant: Any) -> bytes:
     PAUSEBADJSON: pauses with a server_tool_use whose streamed input is not whole JSON.
     `assistant` is the trailing assistant turn sent back (None on the first request)."""
     done = 0 if assistant is None else json.dumps(assistant).count('"server_tool_use"')
+    extra = _extra_pause_stream(scenario, done)
+    if extra is not None:
+        return extra
     if scenario == "PAUSEBADJSON":
         out = _start() + _block_start(0, {"type": "server_tool_use", "id": "srvtoolu_bad", "name": "web_search",
                                           "input": {}})
@@ -115,6 +119,29 @@ def _pause_stream(scenario: str, assistant: Any) -> bytes:
         return out + _search_blocks(2, done) + _end("pause_turn", _pause_usage(1))
     out = _start() + (_text_block(0, "Let me search. ") if not done else _text_block(0, "More. "))
     return out + _search_blocks(1, done) + _end("pause_turn", _pause_usage(1))
+
+
+def _extra_pause_stream(scenario: str, done: int) -> Any:
+    """PAUSECITENULL: PAUSE1 whose paused text block starts with "citations": null and then
+    gets a citations_delta. PAUSENOCONTENT: pauses with no content block at all.
+    PAUSEBLANKONLY: pauses with only a whitespace-only text block. None for other scenarios."""
+    if scenario == "PAUSECITENULL" and done:
+        out = _start() + _search_blocks(0, done) + _text_block(2, "Found https://example.com.")
+        return out + _end("end_turn", _pause_usage(1))
+    if scenario == "PAUSECITENULL":
+        citation = {"type": "web_search_result_location", "url": "https://example.com/c", "title": "t",
+                    "encrypted_index": "e", "cited_text": "c"}
+        out = _start() + _block_start(0, {"type": "text", "text": "", "citations": None})
+        out += _text_delta(0, "Let me search. ")
+        out += _ev("content_block_delta", {"type": "content_block_delta", "index": 0,
+                                           "delta": {"type": "citations_delta", "citation": citation}})
+        out += _block_stop(0)
+        return out + _search_blocks(1, done) + _end("pause_turn", _pause_usage(1))
+    if scenario == "PAUSENOCONTENT":
+        return _start() + _end("pause_turn", _pause_usage(0))
+    if scenario == "PAUSEBLANKONLY":
+        return _start() + _text_block(0, "\n\n") + _end("pause_turn", _pause_usage(0))
+    return None
 
 
 class _Handler(BaseHTTPRequestHandler):
