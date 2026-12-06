@@ -28,7 +28,7 @@ def _composing_chat_factory(svc, reply: str):
 def _wire_retrieval(monkeypatch, svc):
     monkeypatch.setattr(
         svc, "retrieve_doctrine_for_turn",
-        lambda text: ("<doctrine>\nteaching material\nPain that quiets under load can mask damage.\n</doctrine>",
+        lambda text, **kw: ("<doctrine>\nteaching material\nPain that quiets under load can mask damage.\n</doctrine>",
                       ["body-literacy"], "Pain that quiets under load can mask damage."),
     )
     monkeypatch.setattr(

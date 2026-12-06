@@ -224,9 +224,24 @@ def _detach(coro, label: str) -> None:
 # thinking arrives token-by-token, a tag can split across chunks, so we hold back
 # any trailing unclosed "[[" / "<" until it completes.
 _CLAIM_TAG_RE = re.compile(r"\[\[[^\]]*\]\]")
-_PROTOCOL_TAG_RE = re.compile(
-    r"</?(?:doctrine|about_this_user|vault_context|user_id|proactive_outreach)\b[^>]*>"
+_PROTOCOL_TAG_NAMES = (
+    "doctrine", "about_this_user", "vault_context", "user_id", "proactive_outreach",
 )
+_PROTOCOL_TAG_RE = re.compile(
+    r"</?(?:" + "|".join(_PROTOCOL_TAG_NAMES) + r")\b[^>]*>"
+)
+_OPEN_TAG_HEAD_RE = re.compile(r"</?(\w*)")
+
+
+def _may_become_protocol_tag(tail: str) -> bool:
+    """True when ``tail`` (starts with "<", no ">" yet) can still complete into a
+    protocol tag. Plain reasoning such as "pace < 5:00" is not held back: holding
+    back every unclosed "<" would delay all later thinking to the end of stream."""
+    m = _OPEN_TAG_HEAD_RE.match(tail)
+    name, rest = m.group(1), tail[m.end():]
+    if not rest:
+        return any(n.startswith(name) for n in _PROTOCOL_TAG_NAMES)
+    return name in _PROTOCOL_TAG_NAMES
 
 
 def _strip_protocol(text: str) -> str:
@@ -245,10 +260,17 @@ class _RationaleSanitizer:
         # Hold back from the last unclosed "[[" or "<" so a tag split across
         # chunks is never emitted half-stripped.
         cut = len(self._buf)
-        for opener, closer in (("[[", "]]"), ("<", ">")):
-            i = self._buf.rfind(opener)
-            if i != -1 and self._buf.find(closer, i) == -1:
+        i = self._buf.rfind("[[")
+        if i != -1 and self._buf.find("]]", i) == -1:
+            cut = min(cut, i)
+        # Every "<" after the last ">" is unclosed; hold from the first one that
+        # can still become a protocol tag.
+        i = self._buf.find("<", self._buf.rfind(">") + 1)
+        while i != -1:
+            if _may_become_protocol_tag(self._buf[i:]):
                 cut = min(cut, i)
+                break
+            i = self._buf.find("<", i + 1)
         return cut
 
     def feed(self, chunk: str) -> str:
@@ -269,6 +291,87 @@ class _RationaleSanitizer:
 _stream_sources: contextvars.ContextVar[list[str]] = contextvars.ContextVar(
     "_stream_sources", default=[]
 )
+
+
+# /turn/stream progress lines: {"stage": "<name>"} when a stage starts, in this
+# order: retrieving, generating, checking (checking only when the grounding gate
+# or the topic guard will run). Thinking text is not a reliable progress signal
+# (the model may not think, or the CLI may withhold the text), so the stage lines
+# are what tells a client the turn is alive. While generating or checking runs
+# with nothing else sent for STAGE_KEEPALIVE_S seconds, the current stage line
+# is repeated as a keep-alive. Stage lines are never answer text.
+STAGE_RETRIEVING = "retrieving"
+STAGE_GENERATING = "generating"
+STAGE_CHECKING = "checking"
+_KEEPALIVE_STAGES = frozenset({STAGE_GENERATING, STAGE_CHECKING})
+STAGE_KEEPALIVE_S = 15.0  # module-level so tests can shorten it
+
+
+def _stage_line(name: str) -> str:
+    return json.dumps({"stage": name}) + "\n"
+
+
+class _StageState:
+    """The stage a /turn/stream turn is in; ``None`` outside a keep-alive stage
+    window (before the first stage, after the last one ended)."""
+
+    def __init__(self) -> None:
+        self.current: str | None = None
+        self.sent: list[str] = []
+
+    def start(self, name: str) -> str | None:
+        """Enter ``name``; return its line, or None if it was already sent."""
+        if name in self.sent:
+            return None
+        self.sent.append(name)
+        self.current = name
+        return _stage_line(name)
+
+
+async def _with_stage_keepalive(
+    lines: AsyncIterator[str], state: _StageState
+) -> AsyncIterator[str]:
+    """Pass ``lines`` through unchanged and, when none arrives for
+    STAGE_KEEPALIVE_S while ``state.current`` is generating or checking, send
+    that stage line again.
+
+    ``lines`` runs whole in one pump task, so its ContextVar sets and resets stay
+    in one context exactly as before. The pump waits until each line has been
+    taken and sent before producing the next, so back-pressure is unchanged."""
+    queue: asyncio.Queue = asyncio.Queue(maxsize=1)
+
+    async def _pump() -> None:
+        try:
+            async for line in lines:
+                await queue.put(line)
+                await queue.join()
+        finally:
+            await lines.aclose()
+
+    pump = asyncio.create_task(_pump(), name="turn_stream_pump")
+    getter: asyncio.Future | None = None
+    try:
+        while True:
+            if getter is None:
+                getter = asyncio.ensure_future(queue.get())
+            done, _ = await asyncio.wait(
+                {getter, pump}, timeout=STAGE_KEEPALIVE_S,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if getter in done:
+                line, getter = getter.result(), None
+                yield line
+                queue.task_done()
+            elif pump in done:
+                pump.result()  # re-raise a failure of the stream body
+                return
+            elif state.current in _KEEPALIVE_STAGES:
+                yield _stage_line(state.current)
+    finally:
+        if getter is not None:
+            getter.cancel()
+        if not pump.done():
+            pump.cancel()
 
 
 class Turn(BaseModel):
@@ -435,8 +538,19 @@ async def _walk_stream(
 
 
 def _retrieve_doctrine_timed(text: str):
-    with perf_step("doctrine_retrieve"):
-        return retrieve_doctrine_for_turn(text)
+    # The perf line carries chunks=<n> and, when retrieval failed (it never
+    # raises, it degrades to no doctrine), error=<ExceptionClass>. The call itself
+    # sits inside the try: a retrieval function that rejects the stats= argument,
+    # or raises despite its contract, must degrade the turn to no doctrine, never
+    # crash it.
+    with perf_step("doctrine_retrieve") as fields:
+        try:
+            return retrieve_doctrine_for_turn(text, stats=fields)
+        except Exception as exc:  # noqa: BLE001 - degrade, never break the turn
+            fields["chunks"] = 0
+            fields["error"] = type(exc).__name__
+            log.exception("doctrine retrieval raised; proceeding without doctrine")
+            return "", [], ""
 
 
 def _read_memory_timed(user_id: str, text: str):
@@ -592,6 +706,14 @@ def _build_agent_options(user_id: str, *, partial: bool = False):
         },
         include_partial_messages=partial,
     )
+    if partial and _rationale_enabled():
+        # The CLI bundled with the SDK (2.1.332 in claude-agent-sdk 0.2.189)
+        # asks the API for thinking display "omitted" (signature only, no text)
+        # on every request of a non-interactive session, unless the session was
+        # started with an explicit --thinking-display. So without this flag the
+        # thinking channel never carries text. Only the display is set: thinking
+        # mode, model and effort stay the CLI's / ours.
+        kwargs["extra_args"] = {"thinking-display": "summarized"}
     model = _agent_model()
     if model:
         kwargs["model"] = model
@@ -639,7 +761,8 @@ async def _chat_with_agent(user_id: str, text: str) -> Tuple[str, list[str]]:
 async def _stream_agent(user_id: str, text: str) -> AsyncIterator:
     """Streaming counterpart of `_chat_with_agent`: spin up ClaudeSDKClient and
     yield items as they arrive — bare-`str` answer chunks and
-    ``("thinking", text)`` rationale tuples (see `_walk_stream`).
+    ``("thinking", text)`` rationale tuples (see `_walk_stream`), after one
+    ``("stage", "generating")`` marker once retrieval is done.
 
     Source slugs collected from search_vault tool results are appended into the
     `_stream_sources` ContextVar list so the endpoint can write them to the
@@ -659,6 +782,9 @@ async def _stream_agent(user_id: str, text: str) -> AsyncIterator:
     # endpoint dedupes before writing.
     sources.extend(pre_slugs)
     counter: dict = {}
+    # Retrieval is done; tell the endpoint generation starts (a progress marker,
+    # never answer text).
+    yield ("stage", STAGE_GENERATING)
 
     async with ClaudeSDKClient(options=options) as client:
         await client.query(query)
@@ -799,9 +925,13 @@ async def turn(t: Turn, background: BackgroundTasks) -> Reply:
 async def turn_stream(t: Turn) -> StreamingResponse:
     """Stream a coaching turn as newline-delimited JSON (NDJSON):
 
+        {"stage": "<name>"}\n            (progress: retrieving, generating,
+                                          checking; repeated as keep-alive)
         {"thinking": "<text chunk>"}\n   (zero or more — live rationale)
         {"delta": "<text chunk>"}\n      (zero or more — the answer)
         {"done": true, "crisis": <bool>}\n   (always last)
+
+    The protocol, with an example stream, is in services/coach/README.md.
 
     The 'story' UX (2026-07-04 review, R7): the model's reasoning streams live as
     ``thinking`` chunks within a few seconds, so the user watches the coach think
@@ -813,6 +943,7 @@ async def turn_stream(t: Turn) -> StreamingResponse:
     line with crisis=true.
     """
     inbox_root = Path(os.environ.get("COACH_INBOX_ROOT", "/vault/_inbox"))
+    stage = _StageState()
 
     async def _gen() -> AsyncIterator[str]:
         hit = check_message(t.text)
@@ -821,6 +952,8 @@ async def turn_stream(t: Turn) -> StreamingResponse:
             yield json.dumps({"done": True, "crisis": True}) + "\n"
             return
 
+        # First line of every non-crisis turn, before any retrieval work.
+        yield stage.start(STAGE_RETRIEVING)
         is_test = t.channel == "test"
         thread_id = _sessions.get(t.user_id) or t.user_id
         # Stream 2: incoming text vs this thread's open validations (see /turn).
@@ -859,6 +992,17 @@ async def turn_stream(t: Turn) -> StreamingResponse:
                 with perf_step("agent_stream", gate=buffered):
                     async with asyncio.timeout(_stream_budget_s()):
                         async for item in _stream_agent(t.user_id, t.text):
+                            if isinstance(item, tuple) and item and item[0] == "stage":
+                                if item[1] == STAGE_GENERATING:
+                                    line = stage.start(STAGE_GENERATING)
+                                    if line:
+                                        yield line
+                                continue
+                            # A streamer that sends no marker still gets the
+                            # generating line ahead of its first output.
+                            line = stage.start(STAGE_GENERATING)
+                            if line:
+                                yield line
                             if isinstance(item, tuple) and item and item[0] == "thinking":
                                 if rationale_on:
                                     safe = san.feed(item[1])
@@ -887,6 +1031,7 @@ async def turn_stream(t: Turn) -> StreamingResponse:
                 failure = "api_unreachable"
 
             if failure is not None:
+                stage.current = None
                 log.error("stream turn failed fast (%s) for user %s", failure, t.user_id)
                 if detect_task:
                     detect_task.cancel()
@@ -901,6 +1046,16 @@ async def turn_stream(t: Turn) -> StreamingResponse:
                 tail = san.flush()
                 if tail:
                     yield json.dumps({"thinking": tail}) + "\n"
+
+            if buffered:
+                # Gate and/or guard will run. An agent that produced nothing still
+                # passed through generating, so keep the order.
+                for name in (STAGE_GENERATING, STAGE_CHECKING):
+                    line = stage.start(name)
+                    if line:
+                        yield line
+            else:
+                stage.current = None
 
             # Join validation-detect before touching the pending-validations store
             # in the gate (they must not write it concurrently). Always awaited —
@@ -920,6 +1075,7 @@ async def turn_stream(t: Turn) -> StreamingResponse:
                         language_code=t.language_code,
                         persist=not is_test,  # gate runs; corpus writes don't
                     )
+                stage.current = None
                 yield json.dumps({"delta": final_text}) + "\n"
             # Conversation-only memory: persist the user's OWN words. R3: detached
             # off the reply path so the `done` line (and the bot's finalize) never
@@ -945,7 +1101,9 @@ async def turn_stream(t: Turn) -> StreamingResponse:
             yield json.dumps({"delta": footer}) + "\n"
         yield json.dumps({"done": True, "crisis": False}) + "\n"
 
-    return StreamingResponse(_gen(), media_type="application/x-ndjson")
+    return StreamingResponse(
+        _with_stage_keepalive(_gen(), stage), media_type="application/x-ndjson"
+    )
 
 
 def _compose_outreach_directive(

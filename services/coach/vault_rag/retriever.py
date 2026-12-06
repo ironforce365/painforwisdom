@@ -51,6 +51,18 @@ def _maybe_rerank(inner: BaseRetriever, top_n: int) -> BaseRetriever:
 def build_retriever(index: PropertyGraphIndex, top_k: int = 5) -> BaseRetriever:
     # Pin PG sub-retrievers to vector-only; the default includes
     # LLMSynonymRetriever which silently calls Settings.llm per retrieve.
+    #
+    # use_async=False: llama_index's PGRetriever defaults to use_async=True, which
+    # makes every SYNC retrieve() spin a brand-new event loop (asyncio.run inside
+    # llama_index's asyncio_run) and close it afterwards. The OpenAIEmbedding
+    # caches ONE AsyncOpenAI client, so its pooled keep-alive connection stays
+    # bound to the loop that just closed; the next retrieve on the same retriever
+    # dies on it with "Event loop is closed", which asyncio_run re-raises as the
+    # misleading "Detected nested async". Every second retrieve on a retriever
+    # failed that way, so turns silently ran without doctrine. The coach calls
+    # retrieve() from worker threads (asyncio.to_thread), so the sync path, with
+    # the sync (thread-safe) OpenAI client and no event loop at all, is the right
+    # one. See docs/os/decisions.md, 2026-12-05.
     pg_retriever = index.as_retriever(
         sub_retrievers=[
             VectorContextRetriever(
@@ -59,7 +71,8 @@ def build_retriever(index: PropertyGraphIndex, top_k: int = 5) -> BaseRetriever:
                 similarity_top_k=top_k * 2,
                 embed_model=index._embed_model,
             )
-        ]
+        ],
+        use_async=False,
     )
     docstore_nodes = list(index.docstore.docs.values())
     bm25_retriever = BM25Retriever.from_defaults(
