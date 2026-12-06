@@ -213,3 +213,64 @@ def test_content_blocks_rejects_a_tool_input_that_is_not_a_json_object(partial):
               {"type": "content_block_stop", "index": 0}]
     with pytest.raises(llm.IncompleteStreamError):
         llm._content_blocks(events)
+
+
+def test_text_block_with_null_citations_then_a_citations_delta_is_continued():
+    # A text block can start with "citations": null; a citations_delta then must not raise
+    # AttributeError (not transient: the research node would fail outright).
+    result = _call("PAUSECITENULL", web_search=True)
+    assert len(fake_anthropic.REQUESTS) == 2
+    assert result["provider_stop_reason"] == "end_turn" and result["continuations"] == 1
+    assert result["text"] == "Let me search. Found https://example.com."
+    sent = fake_anthropic.REQUESTS[1]["messages"][-1]["content"]
+    assert [b["type"] for b in sent] == ["text", "server_tool_use", "web_search_tool_result"]
+    assert sent[0]["text"] == "Let me search."
+
+
+def test_content_blocks_appends_a_citation_to_null_citations():
+    citation = {"type": "web_search_result_location", "url": "https://example.com/c"}
+    events = [{"type": "content_block_start", "index": 0,
+               "content_block": {"type": "text", "text": "", "citations": None}},
+              {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Hi."}},
+              {"type": "content_block_delta", "index": 0, "delta": {"type": "citations_delta", "citation": citation}},
+              {"type": "content_block_stop", "index": 0}]
+    assert llm._content_blocks(events) == [{"type": "text", "text": "Hi.", "citations": [citation]}]
+
+
+@pytest.mark.parametrize("scenario", ["PAUSENOCONTENT", "PAUSEBLANKONLY"])
+def test_paused_reply_with_nothing_to_send_back_fails_at_once(scenario, tmp_path):
+    # litellm drops an empty assistant turn, so a continuation would resend the original
+    # request: fail like a cut stream instead, with the billed request on the error record.
+    one, _ = _one_request(scenario)
+    one_usage, one_cost = llm._extract_usage(one), litellm.completion_cost(completion_response=one)
+    fake_anthropic.REQUESTS.clear()
+    with usage.bind(str(tmp_path), "research", 1), pytest.raises(llm.IncompleteStreamError) as info:
+        _call(scenario, web_search=True)
+    assert not isinstance(info.value, llm.LLMPausedError) and pgraph._is_transient(info.value)
+    assert "pause_turn" in str(info.value)
+    assert len(fake_anthropic.REQUESTS) == 1
+    events = [json.loads(ln) for ln in (tmp_path / "usage.jsonl").read_text().splitlines()]
+    assert [e["event"] for e in events] == ["start", "error"]
+    err = events[-1]
+    assert err["completed_requests"] == 1 and {k: err[k] for k in one_usage} == one_usage
+    assert err["cost_usd"] == pytest.approx(one_cost)
+
+
+def test_web_search_fails_closed_when_no_message_delta_is_seen(monkeypatch):
+    # Raw events are read, but a litellm that routes message_delta elsewhere must not turn a
+    # paused turn into a success: same error as when no event can be read.
+    real_hook = llm._hook_provider_events
+
+    class _NoMessageDelta:
+        def __init__(self, events):
+            self.events = events
+
+        def append(self, ev):
+            if ev.get("type") != "message_delta":
+                self.events.append(ev)
+
+    monkeypatch.setattr(llm, "_hook_provider_events",
+                        lambda stream, events: real_hook(stream, _NoMessageDelta(events)))
+    with pytest.raises(RuntimeError, match="pause_turn"):
+        _call("PAUSE1", web_search=True)
+    assert len(fake_anthropic.REQUESTS) == 1
