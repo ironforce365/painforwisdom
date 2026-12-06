@@ -5,6 +5,7 @@ Edits are throttled to respect Telegram rate limits, but the FINAL edit always
 carries the complete concatenated reply.
 """
 from __future__ import annotations
+import asyncio
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -157,3 +158,145 @@ async def test_stream_failure_falls_back_to_error_reply(built, monkeypatch):
     for c in ctx.bot.edit_message_text.await_args_list:
         shown.append((c.kwargs.get("text") or (c.args[0] if c.args else "")))
     assert DOWN_REPLY in shown
+
+
+# --- Whole-turn wall-clock limit (keep-alives must not extend a turn) ---------
+
+_BASE = "http://coach-agent:8800"
+
+
+def _shown(msg, ctx) -> list[str]:
+    out = []
+    for c in msg.reply_text.await_args_list:
+        out.append(c.kwargs.get("text") or (c.args[0] if c.args else ""))
+    for c in ctx.bot.edit_message_text.await_args_list:
+        out.append(c.kwargs.get("text") or (c.args[0] if c.args else ""))
+    return out
+
+
+def _coach_lines(tmp_path, user_id=99) -> list[dict]:
+    path = tmp_path / "conversations" / f"{user_id}.jsonl"
+    if not path.exists():
+        return []
+    rows = [json.loads(l) for l in path.read_text().splitlines() if l.strip()]
+    return [r for r in rows if r["role"] == "coach"]
+
+
+def _real_client(handler, turn_limit_s: float):
+    """A real CoachClient (NDJSON parsing included) over a fake transport."""
+    import httpx
+
+    from telegram_bot.coach_client import CoachClient
+
+    cc = CoachClient(_BASE, token="", turn_limit_s=turn_limit_s)
+    cc._client = httpx.Client(base_url=_BASE, transport=httpx.MockTransport(handler))
+    return cc
+
+
+@pytest.mark.asyncio
+async def test_turn_limit_fires_on_a_keepalive_only_stream(built, monkeypatch, tmp_path):
+    """The coach only ever sends keep-alives. Each one resets the per-read
+    timeout, but the bot's wall-clock limit still ends the turn on time with the
+    read-timeout reply, the typing indicator stopped and nothing stored."""
+    import time as _time
+
+    import httpx
+
+    from telegram_bot.coach_client import TIMEOUT_REPLY
+
+    def _body():
+        yield b'{"stage": "retrieving"}\n'
+        while True:
+            _time.sleep(0.02)
+            yield b'{"stage": "checking"}\n'
+
+    # The client's own per-line limit is set well past the bot's, so it is the
+    # caller's deadline (independent of lines) that fires here.
+    cc = _real_client(lambda req: httpx.Response(200, content=_body()), turn_limit_s=1.0)
+    built.coach.stream_turn = cc.stream_turn
+    monkeypatch.setattr(bot, "_TURN_LIMIT_S", 0.2)
+    update, msg, placeholder = _make_update()
+    ctx = _make_ctx()
+
+    t0 = _time.monotonic()
+    await built.on_message(update, ctx)
+    elapsed = _time.monotonic() - t0
+
+    assert 0.2 <= elapsed < 0.9
+    # Same as a read timeout: the placeholder is edited to the timeout reply.
+    last = ctx.bot.edit_message_text.await_args_list[-1]
+    assert last.kwargs["message_id"] == placeholder.message_id
+    assert last.kwargs["text"] == TIMEOUT_REPLY
+    # Stage lines never show up as text, and nothing is stored as the answer.
+    assert not any("stage" in s or "checking" in s for s in _shown(msg, ctx))
+    assert _coach_lines(tmp_path) == []
+    # The typing indicator stopped with the turn.
+    typing_calls = ctx.bot.send_chat_action.await_count
+    await asyncio.sleep(0.1)
+    assert ctx.bot.send_chat_action.await_count == typing_calls
+
+
+@pytest.mark.asyncio
+async def test_turn_limit_ignores_ongoing_chunks(built, monkeypatch, tmp_path):
+    """Lines that do reach the bot (here rationale and answer chunks arriving
+    steadily) do not extend the turn either; the partial answer is not stored."""
+    import time as _time
+
+    from telegram_bot.coach_client import TIMEOUT_REPLY
+
+    def _chunks():
+        for _ in range(100):  # ~3s if the limit did not fire
+            _time.sleep(0.03)
+            yield ("thinking", "still thinking ")
+            yield "partial "
+
+    built.coach.stream_turn.return_value = _chunks()
+    monkeypatch.setattr(bot, "_TURN_LIMIT_S", 0.2)
+    update, msg, placeholder = _make_update()
+    ctx = _make_ctx()
+
+    t0 = _time.monotonic()
+    await built.on_message(update, ctx)
+
+    assert _time.monotonic() - t0 < 1.0
+    last = ctx.bot.edit_message_text.await_args_list[-1]
+    assert last.kwargs["message_id"] == placeholder.message_id
+    assert last.kwargs["text"] == TIMEOUT_REPLY
+    assert _coach_lines(tmp_path) == []
+
+
+@pytest.mark.asyncio
+async def test_stream_under_the_turn_limit_is_unchanged(built, tmp_path):
+    """A normal turn (stage lines, keep-alives, rationale, answer, done) that
+    finishes under the limit renders and stores exactly as before."""
+    import httpx
+
+    from telegram_bot.coach_client import TIMEOUT_REPLY
+
+    body = "".join(
+        json.dumps(o) + "\n"
+        for o in (
+            {"stage": "retrieving"},
+            {"stage": "generating"},
+            {"thinking": "Hmm, let me think. "},
+            {"stage": "generating"},
+            {"stage": "checking"},
+            {"delta": "The real answer."},
+            {"done": True, "crisis": False},
+        )
+    ).encode()
+    cc = _real_client(lambda req: httpx.Response(200, content=body), turn_limit_s=240.0)
+    built.coach.stream_turn = cc.stream_turn
+    assert bot._TURN_LIMIT_S == 240.0
+    update, msg, placeholder = _make_update()
+    ctx = _make_ctx()
+
+    await built.on_message(update, ctx)
+
+    assert msg.reply_text.await_count == 2  # rationale bubble + answer message
+    shown = _shown(msg, ctx)
+    assert any("Hmm, let me think." in s for s in shown)
+    assert any("Here's my answer:" in s and "The real answer." in s for s in shown)
+    assert TIMEOUT_REPLY not in shown
+    assert not any("stage" in s or "checking" in s for s in shown)
+    assert [r["text"] for r in _coach_lines(tmp_path)] == ["The real answer."]
