@@ -58,3 +58,23 @@ def test_perf_step_logging_failure_never_breaks_body(monkeypatch):
     with perf_step("safe"):
         ran.append(1)
     assert ran == [1]
+
+
+def test_perf_annotate_adds_numbers_to_innermost_open_step_only():
+    from shared.perf import perf_annotate
+
+    records, detach = _capture()
+    try:
+        perf_annotate(n=1)  # no open step: no-op, no error
+        with perf_step("outer", gate=True):
+            with perf_step("inner"):
+                pass
+            perf_annotate(claims=2, ratio=0.5, ok=True, text="never logged", obj=[1])
+    finally:
+        detach()
+    msgs = [r.getMessage() for r in records]
+    outer = [m for m in msgs if "step=outer" in m][0]
+    inner = [m for m in msgs if "step=inner" in m][0]
+    assert outer.endswith(" gate=True claims=2 ratio=0.5 ok=True")
+    assert "never logged" not in outer and "obj=" not in outer
+    assert "claims=" not in inner
