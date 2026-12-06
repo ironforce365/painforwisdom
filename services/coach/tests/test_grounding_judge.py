@@ -84,9 +84,16 @@ def _judge(monkeypatch, reply):
     return gj.judge_claims(_CLAIMS, _SOURCES), seen
 
 
-def test_prompt_asks_for_a_question_per_claim_and_call_is_kind_judge(monkeypatch):
+def test_prompt_asks_questions_only_for_claims_that_may_be_demoted(monkeypatch):
     _, seen = _judge(monkeypatch, _VERDICT_JSON)
-    assert "QUESTIONS:" in seen["system"] and "EVERY claim" in seen["system"]
+    system = seen["system"]
+    assert "QUESTIONS:" in system and "EVERY claim" not in system
+    # a question only for not grounded / contradicted / interpretation claims
+    assert "ONLY for each claim you set grounded=false, contradicts=true, or derived_type interpretation" in system
+    assert "Write NO line for a grounded fact or grounded conceptual claim" in system
+    # addressed to the user, their language, nothing about the judging
+    assert "Address it to the user, in the language of the claim" in system
+    assert "Never mention sources, source ids, claims or this judging" in system
     assert seen["kind"] == "judge"
 
 
@@ -155,3 +162,16 @@ def test_parse_questions_never_raises():
     assert gj.parse_questions(None) == {}  # type: ignore[arg-type]
     assert gj.parse_questions("") == {}
     assert gj.parse_questions("c1 | Is it? ") == {"c1": "Is it?"}
+
+
+def test_block_without_a_line_for_the_grounded_claim(monkeypatch):
+    # The prompt asks for no question for a grounded fact; its verdict simply
+    # carries none (and the gate's rewriter fallback covers it if decide demotes).
+    reply = json.dumps({"verdicts": [
+        {"claim_id": "c1", "derived_type": "fact", "grounded": True, "grounded_by": ["M1"],
+         "contradicts": False, "rationale": "M1"},
+        {"claim_id": "c2", "derived_type": "interpretation", "grounded": False, "grounded_by": [],
+         "contradicts": False, "rationale": ""},
+    ]}) + "\nQUESTIONS:\nc2: Were you testing yourself out there?\n"
+    verdicts, _ = _judge(monkeypatch, reply)
+    assert [v.question for v in verdicts] == [None, "Were you testing yourself out there?"]

@@ -13,6 +13,8 @@ import logging
 import os
 from datetime import datetime
 
+from shared.perf import perf_annotate
+
 from .config import load_config
 from .corpus import RegressionCorpus
 from .gate import run_gate
@@ -80,8 +82,10 @@ def maybe_gate(
             user_id=user_id,
             thread_id=thread_id,
         )
+        perf_annotate(failopen=0)  # numbers only, on the enclosing gate_judge line
         return result.message
     except Exception:  # noqa: BLE001 - never let the gate break a live turn
+        perf_annotate(failopen=1)
         _LOG.exception("grounding gate failed; falling back to ungated reply")
         # With the flag on, the coach emitted [[claim]] tags; strip them so a gate
         # error never leaks the internal protocol into the user's reply.

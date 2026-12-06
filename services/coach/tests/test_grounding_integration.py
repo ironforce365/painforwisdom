@@ -144,3 +144,62 @@ def test_malformed_judge_question_does_not_fail_open(monkeypatch, tmp_path):
     )
     assert out == 'Was "lap 3" {really} your fastest?\nDid lap 4 feel faster?'
     assert rewrites == ["c2"]
+
+
+def _gate_judge_line(monkeypatch, judge):
+    import logging
+
+    from shared.perf import perf_step
+
+    monkeypatch.setenv("COACH_GROUNDING_GATE", "1")
+    monkeypatch.setattr(integ, "judge_claims", judge)
+    monkeypatch.setattr(integ, "demote_to_question", lambda c, s: "Is that how it felt?")
+    records: list[logging.LogRecord] = []
+    handler = logging.Handler()
+    handler.emit = records.append  # type: ignore[method-assign]
+    log = logging.getLogger("coach.perf")
+    log.addHandler(handler)
+    try:
+        with perf_step("gate_judge"):
+            out = integ.maybe_gate("[[claim id=c1 type=fact]] You ran fast.",
+                                   sources=[], user_id="u", thread_id="t", persist=False)
+    finally:
+        log.removeHandler(handler)
+    lines = [r.getMessage() for r in records if "step=gate_judge" in r.getMessage()]
+    assert len(lines) == 1
+    return out, lines[0]
+
+
+def test_gate_line_failopen_0_when_the_gate_runs(monkeypatch):
+    out, line = _gate_judge_line(monkeypatch, lambda c, s: [
+        Verdict("c1", ClaimType.FACT, grounded=False, contradicts=False, rationale="")])
+    assert out == "Is that how it felt?"
+    assert line.endswith(" claims=1 demoted=1 rewrites=1 failopen=0")
+
+
+def test_gate_line_failopen_1_when_the_gate_fails_open(monkeypatch):
+    def boom(claims, srcs):
+        raise RuntimeError("judge timed out")
+
+    out, line = _gate_judge_line(monkeypatch, boom)
+    assert out == "You ran fast."                       # ungated, tags stripped, as before
+    assert line.endswith(" claims=1 demoted=0 rewrites=0 failopen=1")
+
+
+def test_gate_off_line_has_no_gate_fields(monkeypatch):
+    import logging
+
+    from shared.perf import perf_step
+
+    monkeypatch.delenv("COACH_GROUNDING_GATE", raising=False)
+    records: list[logging.LogRecord] = []
+    handler = logging.Handler()
+    handler.emit = records.append  # type: ignore[method-assign]
+    logging.getLogger("coach.perf").addHandler(handler)
+    try:
+        with perf_step("gate_judge"):
+            integ.maybe_gate("plain", sources=[], user_id="u", thread_id="t")
+    finally:
+        logging.getLogger("coach.perf").removeHandler(handler)
+    line = [r.getMessage() for r in records if "step=gate_judge" in r.getMessage()][0]
+    assert "failopen=" not in line and "claims=" not in line
