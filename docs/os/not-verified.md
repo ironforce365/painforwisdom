@@ -122,13 +122,18 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
 - **The other project's console connector with the token.** It calls the agent API, which needs
   `COACH_API_TOKEN` since v0.1.18 (PR #158); not exercised with the token.
 - **The live coach env file is mode 664.** It holds the API token; tighten it and record the check.
-- **Judge-written demotion questions (decisions 2026-12-05).** The saving of about 6.5 s per demoted claim
-  is an estimate (one cold `claude -p` measured 2026-07-04); only the call count and the 1 s fake timings
-  were measured. Not known whether the grounding gate (`COACH_GROUNDING_GATE`) is on in production at all.
-  Not run: the judge calibration before and after the prompt change, and the judge-vs-rewriter question
-  comparison on the calibration corpus; how often the real judge writes a usable question is unknown.
-  Check after a ship: `perf step=gate_judge` lines, `rewrites=` against `demoted=`; `kind=rewrite`
-  `llm_subprocess` lines per turn.
+- **Judge-written demotion questions (decisions 2026-12-05).** The grounding gate is ON in production
+  (observed 2026-12-06: gate and topic guard on; one judge call hit the 60 s timeout and the reply went out
+  ungated; the previous turn spent 70 s in the gate step). Not verified:
+  - the saving of about 6.5 s per demoted claim: an estimate (one cold `claude -p` measured 2026-07-04);
+    only the call count and the 1 s fake timings were measured;
+  - judge call duration on multi-claim drafts, with and without the question block;
+  - the fail-open rate (`failopen=1` on `perf step=gate_judge` lines once shipped);
+  - question quality and language against the rewriter's, and how often the real judge writes a usable
+    question (`rewrites=` against `demoted=`; `kind=rewrite` `llm_subprocess` lines per turn);
+  - the judge calibration before and after the prompt change, and the judge-vs-rewriter question
+    comparison: not run. Even when run, `score_calibration.py` judges one claim per call with one untyped
+    source; it covers neither source kinds, nor question quality, nor latency.
 
 ## Docs known stale (code is the truth)
 

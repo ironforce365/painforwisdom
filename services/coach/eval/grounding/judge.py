@@ -2,7 +2,9 @@
 set. One batched LLM call per turn (the seam ``call_llm``, monkeypatched in tests).
 
 Reply format: the verdict JSON first, then a plain-text ``QUESTIONS:`` block with
-one demotion question per claim (``<claim_id>: <question>``). The questions sit
+one demotion question (``<claim_id>: <question>``) per claim the judge marks not
+grounded, contradicted or interpretation; none for a grounded fact/conceptual
+claim, to keep the reply (and the judge call, 60 s timeout) short. The questions sit
 OUTSIDE the JSON on purpose: a question with a stray quote or brace can never
 break the verdict parse (a parse error fails the whole gate open, see
 integration.maybe_gate). The block is parsed leniently and never raises; a claim
@@ -31,11 +33,14 @@ _SYSTEM = (
     'Return the JSON first, nothing before it: {"verdicts":[{"claim_id","derived_type","grounded",'
     '"grounded_by","contradicts","rationale"}]} with one entry per claim, in order.\n'
     "Then, AFTER the JSON, write a line containing only QUESTIONS: and below it one "
-    "line per claim, in order, as <claim_id>: <question>. The question is what the "
-    "coach would ask instead if the claim cannot be asserted: ONE short, open question "
-    "that surfaces the coach's read WITHOUT asserting it as the user's reality. Keep "
-    "the hypothesis, strip the certainty. Write one for EVERY claim, whatever your "
-    "verdict; it does not change the verdict. Plain text, not JSON, one line each."
+    "line, in order, as <claim_id>: <question>, ONLY for each claim you set "
+    "grounded=false, contradicts=true, or derived_type interpretation. Write NO line "
+    "for a grounded fact or grounded conceptual claim. The question is what the "
+    "coach would ask the user instead: ONE short, open question that surfaces the "
+    "coach's read WITHOUT asserting it as the user's reality. Keep the hypothesis, "
+    "strip the certainty. Address it to the user, in the language of the claim. "
+    "Never mention sources, source ids, claims or this judging. It does not change "
+    "the verdict. Plain text, not JSON, one line each."
 )
 
 _MARKER_RE = re.compile(r"^[ \t]*\**[ \t]*QUESTIONS:?[ \t]*\**[ \t]*$", re.MULTILINE | re.IGNORECASE)

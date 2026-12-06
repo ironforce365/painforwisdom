@@ -10,6 +10,8 @@ no verdict at all keeps the old fail-safe: demote via ``rewrite_fn``.
 """
 from __future__ import annotations
 
+import re
+from collections import Counter
 from typing import Callable, Optional
 
 from shared.perf import perf_annotate
@@ -28,11 +30,24 @@ from .validations import PendingValidations
 MAX_QUESTION_CHARS = 200
 
 
+MIN_QUESTION_WORDS = 3
+_WORD_RE = re.compile(r"\w+")
+# A source id (M1 memory, D3 doctrine, S1 legacy) leaks the judge's input.
+_SOURCE_ID_RE = re.compile(r"\b[MDS]\d+\b")
+# Words that betray the judging rather than talk to the user.
+_JUDGING_WORDS_RE = re.compile(
+    r"\b(claim|claims|source|sources|grounded|verdict)\b", re.IGNORECASE
+)
+
+
 def usable_question(q: object) -> Optional[str]:
     """The judge's question normalised as the rewriter's output is, or None.
 
-    Usable = non-empty, one line, exactly one question mark and it ends the
-    text, at most MAX_QUESTION_CHARS, no claim-tag protocol in it.
+    Usable = one line, exactly one question mark and it ends the text, at least
+    MIN_QUESTION_WORDS words, at most MAX_QUESTION_CHARS, and nothing that
+    belongs to the gate rather than the user: no claim tag, no angle-bracket
+    markup, no source id, none of the words claim/source/grounded/verdict.
+    None sends the claim to the rewriter.
     """
     if not isinstance(q, str):
         return None
@@ -42,6 +57,12 @@ def usable_question(q: object) -> Optional[str]:
     if "\n" in q or "\r" in q or "[[" in q or "]]" in q:
         return None
     if q.count("?") != 1 or not q.endswith("?"):
+        return None
+    if len(_WORD_RE.findall(q)) < MIN_QUESTION_WORDS:
+        return None
+    if "<" in q or ">" in q:
+        return None
+    if _SOURCE_ID_RE.search(q) or _JUDGING_WORDS_RE.search(q):
         return None
     return q
 
@@ -83,6 +104,10 @@ def _run(
         return rewrite_fn(c, sources)
 
     verdicts = {v.claim_id: v for v in judge_fn(claims, sources)}
+    # Claim ids come from the coach model and can repeat. A judge question is
+    # keyed by id, so it cannot be told apart between claims sharing one: those
+    # claims never take a judge question and each gets its own rewrite.
+    repeated_ids = {cid for cid, n in Counter(c.id for c in claims).items() if n > 1}
     # id -> kind, so decide() can enforce "a fact needs a MEMORY source".
     source_kinds = {s.id: s.kind for s in sources}
     out_lines: list[str] = []
@@ -119,7 +144,8 @@ def _run(
                 })
         else:  # DEMOTE
             counts["demoted"] += 1
-            q = usable_question(getattr(v, "question", None)) or rewrite(c)
+            judge_q = None if c.id in repeated_ids else usable_question(getattr(v, "question", None))
+            q = judge_q or rewrite(c)
             d.question = q
             out_lines.append(q)
             if corpus is not None:
