@@ -32,12 +32,27 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
   Check: Retry run `2026-12-03_164608_ui` after the ship; kb_curator passes in ~75-100 s.
 - **Tokens spent by an LLM stream that failed midway.** `usage.jsonl` records how far it got
   (`stream_chunks`, `stream_chars`) but not its tokens, so console totals undercount retried attempts.
+  Exception: requests a failed attempt had already completed (a paused turn at the bound, the first
+  request before a 429 on its continuation) are logged on the `error` record with their tokens, cost and
+  `completed_requests`; the console's live view sums only `end` records, so it still misses them.
   The early-EOF, error-event and deadline paths are tested only against a local fake server.
-- **Known gap: web_search `pause_turn` returns partial text as success.** litellm maps Anthropic's
-  `pause_turn` stop to "stop", so a research reply paused mid-search is taken as complete (same before
-  and after the streaming change, PR #165). Not fixed.
-- **Research call durations against the 600 s LLM deadline.** Not measured beyond the run logs (36-49 s
-  seen); a long web_search session near the deadline would be cut and retried.
+- **web_search `pause_turn` is continued, then failed (decisions 2026-12-05).** `call_llm` reads the
+  provider's own stop reason from the raw events litellm's chunk parser receives (litellm maps
+  `pause_turn` to "stop"), continues a paused turn at most 3 times inside one deadline, and fails a turn
+  still paused (`LLMPausedError`). Tested only against the local fake server (`tests/test_llm_pause_turn.py`);
+  no real `pause_turn` seen yet: the one sandbox research run after the change ended `end_turn` with 0
+  continuations (8 web searches). Not known how often research pauses in prod, nor whether a real
+  continuation request is accepted as built (citations are dropped from the text blocks sent back).
+  Check: `[research] llm stop=... continuations=N` in the run log; N > 0 on a run that then passes.
+  Known, unchanged: the text of the paused reply and of its continuations is joined with no separator;
+  each continuation resends all earlier web_search results, so input tokens grow with every continuation
+  (up to 4 requests per attempt, and the node retries up to 3 attempts).
+- **Research call durations against the 600 s LLM deadline.** Measured from the dev checkout's run logs
+  (no `usage.jsonl` there, so stage time, which adds the URL checks): 20 research stages, 2026-05-08 to
+  2026-05-17 on `claude-sonnet-4-6`, min 62 s, median 77 s, max 101 s; plus one sandbox dry run on
+  2026-12-05 with this change (`claude-sonnet-5-5`): LLM call 49.9 s, stage 58.0 s. All 21: min 58 s,
+  median 76 s, max 101 s, a sixth of the deadline. Prod runs (live checkout) not read; a paused turn now
+  adds whole requests inside the same deadline, never measured.
 - **Non-post guard on prod (decisions 2026-12-04, PR #168-#170).** Not shipped yet; never exercised
   against a real writer refusal on prod. 65 already published posts were checked by review, 0 flagged.
   The six old done/PASS refusal runs were not reprocessed.

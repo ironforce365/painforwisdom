@@ -304,6 +304,11 @@ def node_research(state: State) -> Dict[str, Any]:
     model = os.environ.get("PIPELINE_MODEL", DEFAULT_MODEL)
     result = call_llm(model, system_prompt, user_msg, max_tokens=8000, web_search=True)
     text = result["text"]
+    # provider_stop_reason/continuations come from call_llm's litellm path only (pause_turn handling).
+    print(f"[research] llm stop={result.get('provider_stop_reason', result.get('stop_reason'))} "
+          f"continuations={result.get('continuations', 0)} "
+          f"web_search_requests={result.get('web_search_requests', '?')} "
+          f"call={result.get('duration_s', 0.0):.1f}s")
 
     rows = _parse_csv(text)
     if not rows:
