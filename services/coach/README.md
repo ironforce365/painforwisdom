@@ -69,6 +69,99 @@ container off (checked with throwaway containers, docker 29.3). If the host ever
 has no docker0 bridge at that address, set `COACH_AGENT_BRIDGE_IP` in
 `.env.coach`, or the agent container will fail to bind.
 
+## Turn protocol: `POST /turn/stream`
+
+Same body as `POST /turn`: `{"user_id", "text", "language_code"?, "channel"?}` (`channel: "test"`
+writes no inbox entry and no memory). The reply is NDJSON (`application/x-ndjson`), one JSON
+object per line (`agent/service.py:turn_stream`). The line types:
+
+| Line | Meaning |
+|---|---|
+| `{"stage": "retrieving"}` | Retrieval (doctrine, memory) starts. First line of every non-crisis turn, sent before any retrieval work. |
+| `{"stage": "generating"}` | Retrieval is done and the model starts. |
+| `{"stage": "checking"}` | Generation has ended and the grounding gate or the topic guard will run. Sent only when one of them is on (`COACH_GROUNDING_GATE`, `COACH_TOPIC_GUARD`). It goes out when generation ends, before the turn waits for validation detection (up to 60 s) and before the gate starts. |
+| `{"stage": "<same name>"}` again | Keep-alive: while generating or checking runs and no other line was sent for 15 s (`STAGE_KEEPALIVE_S`). |
+| `{"thinking": "<text>"}` | Zero or more, live, while the model reasons (unless `COACH_STREAM_RATIONALE=0`). Summarized reasoning, not gated: never show or store it as the answer. A turn may have none at all (the model decides whether to think). |
+| `{"delta": "<text>"}` | Answer text. With gate or guard on: one delta, after the gate. With both off: token by token as generated. Also the canned reply of a crisis or a failure, and the debug footer. |
+| `{"done": true, "crisis": <bool>}` | End of the turn. After a caught failure it also has `"error"`: `"api_unreachable"` (the CLI's API error text came back as the reply), `"budget_exceeded"` (the 150 s budget fired) or `"agent_failed"` (the agent raised, e.g. its CLI did not start). |
+
+Rules for clients:
+
+- There is no separate error line: `error` is a field of the `done` line.
+- Stage lines only report progress. They carry no text and are never answer text. They come in
+  the order retrieving, generating, checking, each repeated only as a keep-alive.
+- No keep-alive is sent while retrieving, after generation when gate and guard are off, or after
+  the gate.
+- Ignore keys you do not know: new line types may be added.
+- A stream that ends without a `done` line is a failed turn. That still happens when:
+  - something outside generation raises and nothing catches it, for example writing the inbox
+    entry fails (the gate, the guard and validation detection fail open and do not count);
+  - the coach process stops mid-turn (deploy, restart, crash);
+  - the connection breaks between the coach and the client.
+- A client that disconnects stops only the sending. The turn runs to its end anyway: gate, guard,
+  session store, inbox entry, memory write.
+
+The line sequence per case:
+
+1. Crisis (the pre-filter matched):
+   1. `{"delta": "<canned crisis reply>"}`
+   2. `{"done": true, "crisis": true}`
+2. Gate or guard on (production):
+   1. `{"stage": "retrieving"}`
+   2. `{"stage": "generating"}`
+   3. zero or more `{"thinking": ...}` and `{"stage": "generating"}` keep-alives, interleaved
+   4. `{"stage": "checking"}`
+   5. zero or more `{"stage": "checking"}` keep-alives
+   6. `{"delta": "<the answer after the gate and guard>"}`, exactly one
+   7. with `COACH_DEBUG` on: `{"delta": "\n\n— kb sources: ..."}`
+   8. `{"done": true, "crisis": false}`
+3. Gate and guard both off:
+   1. `{"stage": "retrieving"}`
+   2. `{"stage": "generating"}`
+   3. `{"thinking": ...}`, `{"delta": ...}` (the answer, token by token) and `{"stage": "generating"}`
+      keep-alives, interleaved
+   4. with `COACH_DEBUG` on: the debug footer delta
+   5. `{"done": true, "crisis": false}`
+4. Caught failure during generation (`api_unreachable`, `budget_exceeded`, `agent_failed`):
+   1. `{"stage": "retrieving"}`
+   2. `{"stage": "generating"}`
+   3. whatever was sent before the failure: thinking, generating keep-alives and, with gate and
+      guard off, answer deltas
+   4. `{"delta": "<canned connection-trouble reply>"}`
+   5. `{"done": true, "crisis": false, "error": "<cause>"}`
+
+   No checking line, no debug footer, no inbox entry and no memory write. With gate and guard
+   off, the answer deltas already sent come before the canned delta.
+5. Budget expiry during retrieval:
+   1. `{"stage": "retrieving"}`
+   2. `{"delta": "<canned connection-trouble reply>"}`
+   3. `{"done": true, "crisis": false, "error": "budget_exceeded"}`
+
+What bounds a turn:
+
+- `COACH_STREAM_BUDGET_S` (150 s) covers retrieval plus generation. When it fires, the turn ends
+  as case 4 (or case 5 during retrieval).
+- `COACH_LLM_TIMEOUT_S` (60 s) covers each single LLM call of validation detection, the gate and
+  the guard. A call that times out fails open. It is not a limit on the checking stage as a whole.
+- The Telegram bot's stream reader has a 240 s wall-clock limit on the whole turn, independent of
+  keep-alives. Keep-alives reset a per-read timeout, so a client cannot rely on one to end a
+  stuck turn.
+
+Example (gate and guard on, the model sent no thinking text; from a test run with fakes and the
+keep-alive shortened to 1 s):
+
+```
+ 0.02s  {"stage": "retrieving"}
+ 0.53s  {"stage": "generating"}
+ 1.54s  {"stage": "generating"}
+ 2.55s  {"stage": "generating"}
+ 3.04s  {"stage": "checking"}
+ 4.04s  {"stage": "checking"}
+ 5.05s  {"stage": "checking"}
+ 5.54s  {"delta": "Keep the easy days easy."}
+ 5.54s  {"done": true, "crisis": false}
+```
+
 ## Cron sidecars
 
 See `crontab.example`. Install with `crontab crontab.example` on the host or wire via systemd timers.

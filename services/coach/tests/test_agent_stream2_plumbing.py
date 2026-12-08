@@ -69,6 +69,18 @@ def test_retrieve_doctrine_for_turn_swallows_errors():
 
     r.set_doctrine_retriever_for_tests(_Boom())
     assert r.retrieve_doctrine_for_turn("x") == ("", [], "")
+    stats: dict = {}
+    assert r.retrieve_doctrine_for_turn("x", stats=stats) == ("", [], "")
+    assert stats == {"chunks": 0, "error": "RuntimeError"}
+
+
+def test_retrieve_doctrine_for_turn_reports_chunk_count():
+    r.set_doctrine_retriever_for_tests(
+        _FakeRetriever([_FakeNode("A.", "a", 1.0), _FakeNode("B.", "b", 0.5)])
+    )
+    stats: dict = {}
+    r.retrieve_doctrine_for_turn("x", stats=stats)
+    assert stats == {"chunks": 2}
 
 
 def test_retrieve_for_turn_rich_swallows_errors():
