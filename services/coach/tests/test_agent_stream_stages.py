@@ -597,6 +597,28 @@ def test_agent_failure_ends_with_done(client, monkeypatch, gate):
         {"done": True, "crisis": False, "error": "agent_failed"},
     ]
 
+@pytest.mark.parametrize("gate", [True, False], ids=["gate_on", "gate_off"])
+def test_compose_failure_ends_before_generating(client, monkeypatch, gate):
+    """Composing the prompt raises (retrieval or memory read) inside the REAL
+    `_stream_agent`, before any model call: the turn ends as a caught failure
+    before generating (README case 5): retrieving, one canned delta, done with
+    error "agent_failed"; no generating line, no inbox entry."""
+    _set_gate(monkeypatch, gate, False)
+
+    async def broken_compose(user_id, text):
+        raise RuntimeError("memory store unreachable")
+
+    monkeypatch.setattr(svc, "_compose_turn_prompt", broken_compose)
+    inbox = []
+    monkeypatch.setattr(svc, "write_inbox_entry", lambda **k: inbox.append(k))
+    assert _post(client) == [
+        RETRIEVING,
+        {"delta": svc.conn_trouble_reply(None)},
+        {"done": True, "crisis": False, "error": "agent_failed"},
+    ]
+    assert inbox == []
+
+
 # ------------------------------------------------- the body runs as its own task
 
 
