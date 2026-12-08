@@ -19,6 +19,7 @@ from shared.perf import perf_annotate
 
 from .corpus import RegressionCorpus
 from .decide import decide
+from .judge import _SYSTEM as _JUDGE_SYSTEM
 from .judge import (
     SAFE_CLAIM_ID_RE,
     ambiguous_claim_ids,
@@ -42,10 +43,13 @@ MAX_QUESTION_CHARS = 200
 MIN_QUESTION_WORDS = 2
 # A source id (M1 memory, D3 doctrine, S1 legacy) leaks the judge's input. Upper
 # case always counts. A lower-case token counts only when upper-cased it is one of
-# the source ids given to the judge for this draft: "m2" in "¿Cuántos m2 tiene tu
-# piso?" is square metres unless M2 was a source.
+# the source ids the judge was shown: this draft's sources and cites, plus the
+# ids in the judge's own system prompt (its example [\"M1\"] is on every call,
+# so "m1" counts even on a doctrine-only turn). "m2" in "¿Cuántos m2 tiene tu
+# piso?" is square metres unless M2 was shown.
 _SOURCE_ID_RE = re.compile(r"\b[MDS]\d+\b")
 _ID_TOKEN_RE = re.compile(r"\b[A-Za-z]+\d+\b")
+PROMPT_SOURCE_IDS = frozenset(_SOURCE_ID_RE.findall(_JUDGE_SYSTEM))
 # Words that betray the judging rather than talk to the user. "grounded" is not
 # one: "What helps you feel grounded right now?" is a coaching question.
 _JUDGING_WORDS_RE = re.compile(
@@ -87,7 +91,7 @@ def _unwrap(q: str) -> str:
 def _leaks_source_id(q: str, source_ids) -> bool:
     if _SOURCE_ID_RE.search(q):
         return True
-    known = {str(s).upper() for s in (source_ids or ())}
+    known = {str(s).upper() for s in (source_ids or ())} | PROMPT_SOURCE_IDS
     return any(tok.upper() in known for tok in _ID_TOKEN_RE.findall(q))
 
 
@@ -114,7 +118,8 @@ def usable_question(q: object, *, source_ids=(), claim_ids=()) -> Optional[str]:
     ends the text, at least MIN_QUESTION_WORDS words with a letter, at most
     MAX_QUESTION_CHARS, and nothing that belongs to the gate rather than the
     user: no claim tag, no angle-bracket markup, no upper-case source id (M1, D3,
-    S1) and no token that upper-cased is one of ``source_ids``, none of the words
+    S1) and no token that upper-cased is one of ``source_ids`` or of
+    PROMPT_SOURCE_IDS (ids in the judge's system prompt), none of the words
     claim(s), source(s), verdict, and no opening "<draft claim id>:" (``claim_ids``;
     also with "|", an em or en dash). None sends the claim to the rewriter.
     """

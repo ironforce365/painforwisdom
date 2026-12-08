@@ -341,6 +341,14 @@ def test_inline_marker_keeps_the_ids_wrapper(monkeypatch, first):
     "*QUESTIONS: c1: Did you quit?",         # italic left open
     "*QUESTIONS:* **c1**: Did you quit?",    # closed italic, then a bold id
     "**QUESTIONS:** **c1**: Did you quit?",  # closed bold, then a bold id
+    # second review of PR #215: stars after the colon that close more (or other)
+    # stars than the marker opened are still eaten, as on PR 210
+    "***QUESTIONS:*** c1: Did you quit?",
+    "QUESTIONS:** c1: Did you quit?",
+    "*QUESTIONS:** c1: Did you quit?",
+    "**QUESTIONS:* c1: Did you quit?",
+    "QUESTIONS:** **c1**: Did you quit?",
+    "***QUESTIONS:*** <c1>: Did you quit?",
 ])
 def test_inline_marker_star_forms(monkeypatch, first):
     good, _ = _judge(monkeypatch, _VERDICT_JSON)

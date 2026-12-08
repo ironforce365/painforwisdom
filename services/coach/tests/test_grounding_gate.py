@@ -671,7 +671,11 @@ def test_unwrap_takes_one_clean_outer_pair_only(raw, used):
     ("Is M1 right?", ["M1"], False),
     ("Was the M25 detour planned?", [], False),           # upper case: always (as on main)
     ("Is m1 right that you are burned out?", ["M1"], False),
-    ("Is m1 right that you are burned out?", ["D1"], True),
+    # M1 is in the judge's system prompt (its grounded_by example) on every
+    # call, so "m1" counts even when the draft had no M1 source
+    ("Is m1 right that you are burned out?", ["D1"], False),
+    ("Is m1 right that you are burned out?", [], False),
+    ("Was that m3 talk useful?", ["D1"], True),
     ("Was that d3 rule hard on you?", ["M1", "D3"], False),
     ("Was that d3 rule hard on you?", ["M1"], True),
     ("Did s1 say you ran?", ["S1"], False),
@@ -693,6 +697,28 @@ def test_lower_case_source_id_of_this_draft_falls_back_in_the_gate():
                       rewrite_fn=rw)
     assert rw.calls == ["c1"]
     assert [d.question for d in result.decisions] == ["Rewritten c1?", "¿Cuántos m2 tiene tu piso?"]
+
+
+def test_prompt_example_id_m1_is_rejected_on_a_doctrine_only_turn():
+    # A doctrine-only turn: the only source is D1, but the judge's system prompt
+    # shows M1 on every call, so "m1" in a question leaks the judge's input.
+    from eval.grounding.gate import PROMPT_SOURCE_IDS
+
+    assert "M1" in PROMPT_SOURCE_IDS
+    draft = ("[[claim id=c1 type=interpretation]] You are burned out.\n"
+             "[[claim id=c2 type=interpretation]] You fade late.")
+    sources = [Source(id="D1", tier=2, kind="doctrine", text="fatigue principle")]
+    verdicts = [
+        Verdict("c1", ClaimType.INTERPRETATION, False, True, "",
+                question="Is m1 right that you are burned out?"),
+        Verdict("c2", ClaimType.INTERPRETATION, False, True, "",
+                question="Do you fade late in a session?"),
+    ]
+    rw = _Rewriter()
+    result = run_gate(draft, sources, temperature=6, judge_fn=lambda c, s: verdicts, rewrite_fn=rw)
+    assert [d.action for d in result.decisions] == [Action.DEMOTE, Action.DEMOTE]
+    assert rw.calls == ["c1"]
+    assert [d.question for d in result.decisions] == ["Rewritten c1?", "Do you fade late in a session?"]
 
 
 def test_grounded_and_contradicted_fact_uses_the_judge_question():

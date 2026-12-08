@@ -50,20 +50,15 @@ _SYSTEM = (
 
 # The marker on its own line, or followed on the same line by the first question
 # line ("QUESTIONS: c1: q"); the inline form needs the colon. Stars after the
-# colon are eaten only when they close the marker's own opening stars
-# ("**QUESTIONS:** c1: q", "*QUESTIONS:* c1: q"), so "QUESTIONS: **c1**: q"
-# leaves the bold id to the line parser; an unclosed opening ("**QUESTIONS: c1:
-# q", "*QUESTIONS: c1: q") is accepted as before.
+# colon are eaten as on PR 210 ("**QUESTIONS:** c1: q", "***QUESTIONS:*** c1: q",
+# "QUESTIONS:** c1: q") unless they open a bold id: "QUESTIONS: **c1**: q"
+# leaves "**c1**: q" to the line parser. Stars may also close before the colon
+# ("**QUESTIONS**: c1: q").
 _MARKER_RE = re.compile(
     r"^[ \t]*(?:"
     r"\**[ \t]*QUESTIONS:?[ \t]*\**[ \t]*$"
-    r"|(?:"
-    r"\*\*[ \t]*QUESTIONS:[ \t]*\*\*"
-    r"|\*\*[ \t]*QUESTIONS[ \t]*\*\*:"
-    r"|\*(?!\*)[ \t]*QUESTIONS:[ \t]*\*(?!\*)"
-    r"|\*(?!\*)[ \t]*QUESTIONS[ \t]*\*:"
-    r"|\**[ \t]*QUESTIONS:"
-    r")[ \t]*(?=\S)"
+    r"|\**[ \t]*QUESTIONS(?:[ \t]*\*+)?:[ \t]*"
+    r"(?:(?!\*\*[^*\s]+\*\*)\*+)?[ \t]*(?=\S)"
     r")",
     re.MULTILINE | re.IGNORECASE,
 )
