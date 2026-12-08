@@ -217,12 +217,17 @@ async def test_turn_limit_fires_on_a_keepalive_only_stream(built, monkeypatch, t
     monkeypatch.setattr(bot, "_TURN_LIMIT_S", 0.2)
     update, msg, placeholder = _make_update()
     ctx = _make_ctx()
+    replied_at: list[float] = []
+    ctx.bot.edit_message_text.side_effect = lambda **kw: replied_at.append(_time.monotonic())
 
     t0 = _time.monotonic()
     await built.on_message(update, ctx)
     elapsed = _time.monotonic() - t0
 
-    assert 0.2 <= elapsed < 0.9
+    # The user gets the reply at the bot's deadline; the handler then waits for
+    # the stream to end at the client's own limit (it closes the stream there).
+    assert 0.2 <= replied_at[-1] - t0 < 0.9
+    assert 1.0 <= elapsed < 2.0
     # Same as a read timeout: the placeholder is edited to the timeout reply.
     last = ctx.bot.edit_message_text.await_args_list[-1]
     assert last.kwargs["message_id"] == placeholder.message_id
@@ -263,6 +268,60 @@ async def test_turn_limit_ignores_ongoing_chunks(built, monkeypatch, tmp_path):
     assert last.kwargs["message_id"] == placeholder.message_id
     assert last.kwargs["text"] == TIMEOUT_REPLY
     assert _coach_lines(tmp_path) == []
+
+
+@pytest.mark.asyncio
+async def test_turn_limit_on_a_stalled_stream_frees_the_worker_and_records_it(
+    built, monkeypatch, tmp_path
+):
+    """Production shape: bot and client share the limit. The coach sends one line
+    then stalls (the next line would come only after 10 s). At the limit the
+    client closes the stream, so the worker thread returns at once, the handler
+    ends right after the limit, and the turn is recorded once as a timeout."""
+    import threading
+    import time as _time
+
+    import httpx
+
+    from telegram_bot import metrics
+    from telegram_bot.coach_client import TIMEOUT_REPLY
+
+    monkeypatch.setattr(metrics.recorder, "_latencies", [])
+    monkeypatch.setattr(metrics.recorder, "_outcomes", {"ok": 0, "timeout": 0, "down": 0})
+
+    class _Stalling(httpx.SyncByteStream):
+        def __init__(self):
+            self.closed = threading.Event()
+            self.read_returned_at = None
+
+        def __iter__(self):
+            yield b'{"stage": "retrieving"}\n'
+            self.closed.wait(10.0)
+            self.read_returned_at = _time.monotonic()
+
+        def close(self):
+            self.closed.set()
+
+    stream = _Stalling()
+    cc = _real_client(lambda req: httpx.Response(200, stream=stream), turn_limit_s=0.2)
+    built.coach.stream_turn = cc.stream_turn
+    monkeypatch.setattr(bot, "_TURN_LIMIT_S", 0.2)
+    update, msg, placeholder = _make_update()
+    ctx = _make_ctx()
+
+    t0 = _time.monotonic()
+    await built.on_message(update, ctx)
+    elapsed = _time.monotonic() - t0
+
+    assert 0.2 <= elapsed < 1.0  # not 10 s: the stall ended with the close
+    assert stream.closed.is_set()
+    assert ctx.bot.edit_message_text.await_args_list[-1].kwargs["text"] == TIMEOUT_REPLY
+    assert metrics.recorder._outcomes == {"ok": 0, "timeout": 1, "down": 0}
+    assert len(metrics.recorder._latencies) == 1
+    assert _coach_lines(tmp_path) == []
+    # The worker thread's blocked read returned right after the limit.
+    assert stream.read_returned_at is not None
+    assert 0.2 <= stream.read_returned_at - t0 < 1.0
 
 
 @pytest.mark.asyncio
