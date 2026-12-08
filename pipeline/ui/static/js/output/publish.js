@@ -248,7 +248,10 @@ function buildForm(first, env) {
       done();
       env.runChanged();
       return env.setPackage(pkg);
-    }, (e) => show(reasonOf(e))).finally(() => {
+    }, (e) => {
+      show(reasonOf(e));
+      env.reloadPublish(); // refused, so nothing changed, but the reads it made stale were dropped: read again
+    }).finally(() => {
       busy = false;
       env.changed();
     });
@@ -358,6 +361,7 @@ function prepareEls(env, target, prep) {
     }, (e) => {
       error.textContent = reasonOf(e).join('; ');
       prepare.disabled = false;
+      return env.reloadPublish(); // the reads it made stale were dropped: read again
     });
   });
   return [title, el('p', { class: 'pub-reason' }, 'This run has no package yet. Prepare builds one from the run\'s files; nothing is published.'), prepare, error];
