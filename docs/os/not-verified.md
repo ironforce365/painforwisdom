@@ -146,6 +146,12 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
   endpoint and time the lines; count turns with at least one `thinking` line and compare the time to
   the answer with `COACH_STREAM_RATIONALE=0`. The retrieval fix (entry above) is still unverified on
   prod as well.
+- **/turn/stream line queue bound on prod (decisions 2026-12-07, task t-98d1c0e6).** Not shipped yet;
+  proven with fakes and against a local uvicorn server only. Unproven on prod: that a stalled or slow
+  client (the Telegram bot, an external client behind a proxy) sees the bound hold, and how often thinking
+  lines are dropped for a reader that only lags. The README turn protocol does not yet say that a slow
+  reader may get fewer thinking lines or merged answer deltas; `services/coach/README.md` was outside
+  the task fence.
 - **Turn latency under 30 s** (PR #87 title). Last recorded measurement: 81 s cold / ~69 s warm,
   2026-07-04, before that PR (kn-91eb26ee).
 - **Which model the live agent container runs.** The code pins `claude-sonnet-5`, effort `medium`, since

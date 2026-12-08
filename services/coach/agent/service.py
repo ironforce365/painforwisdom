@@ -7,6 +7,7 @@ Wires together:
 """
 from __future__ import annotations
 import asyncio
+import collections
 import contextlib
 import contextvars
 import json
@@ -328,32 +329,154 @@ class _StageState:
         return _stage_line(name)
 
 
+# Bound on the lines a /turn/stream turn holds for a reader that does not keep
+# up (decisions 2026-12-07). Over either bound, the oldest queued thinking line
+# is dropped first; answer deltas, done and stage lines are never dropped. When
+# only never-dropped lines are left and an answer delta would pass the line
+# bound, it is merged into the queued delta before it (same text, fewer lines).
+# Lines are json.dumps output (ASCII), so characters are bytes.
+STREAM_QUEUE_MAX_LINES = 256
+STREAM_QUEUE_MAX_BYTES = 64 * 1024
+_DELTA_OVERHEAD = len(json.dumps({"delta": ""}) + "\n")
+
+
+class _QueuedLine:
+    __slots__ = ("kind", "line", "pieces", "size")
+
+    def __init__(self, kind: str, line: object, pieces: list[str] | None) -> None:
+        self.kind = kind  # "thinking", "delta" or "keep" (never dropped)
+        self.line = line
+        self.pieces = pieces  # delta text, when kind is "delta"
+        self.size = len(line) if isinstance(line, str) else 0
+
+    def render(self) -> object:
+        if self.pieces is not None and len(self.pieces) > 1:
+            return json.dumps({"delta": "".join(self.pieces)}) + "\n"
+        return self.line
+
+
+def _line_kind(line: object) -> tuple[str, list[str] | None]:
+    if not isinstance(line, str):
+        return "keep", None
+    try:
+        obj = json.loads(line)
+    except ValueError:
+        return "keep", None
+    if isinstance(obj, dict) and len(obj) == 1:
+        if isinstance(obj.get("thinking"), str):
+            return "thinking", None
+        if isinstance(obj.get("delta"), str) and line == json.dumps(obj) + "\n":
+            return "delta", [obj["delta"]]
+    return "keep", None
+
+
 class _LineChannel:
-    """Lines from a /turn/stream body to the response.
+    """Lines from a /turn/stream body to the response, bounded.
 
     ``emit`` never waits: the body is never parked outside its own awaits, so a
     cancellation from its asyncio.timeout always lands inside the timeout block
-    and turns into TimeoutError there. Once the reader has left (client gone),
-    lines are dropped and the body runs on to its end."""
+    and turns into TimeoutError there. A reader that stalls cannot make lines
+    pile up without bound: past STREAM_QUEUE_MAX_LINES or STREAM_QUEUE_MAX_BYTES
+    the oldest queued thinking lines are dropped; answer deltas, done and stage
+    lines never are (answer deltas are merged once only they fill the line
+    bound). Once the reader has left (client gone), lines are dropped and the
+    body runs on to its end."""
 
     def __init__(self) -> None:
-        self.queue: asyncio.Queue = asyncio.Queue()
+        self._items: collections.deque[_QueuedLine] = collections.deque()
+        self._bytes = 0
+        self._unfinished = 0  # queued, or taken and not yet acknowledged
+        self._ready = asyncio.Event()  # set while a line is queued
+        self._idle = asyncio.Event()  # set while nothing is unfinished
+        self._idle.set()
         self.reader_gone = False
+        self.dropped_thinking = 0
+        self.peak_lines = 0
+        self.peak_bytes = 0
+
+    def __len__(self) -> int:
+        return len(self._items)
+
+    @property
+    def queued_bytes(self) -> int:
+        return self._bytes
+
+    def _over(self) -> bool:
+        return (
+            len(self._items) > STREAM_QUEUE_MAX_LINES
+            or self._bytes > STREAM_QUEUE_MAX_BYTES
+        )
+
+    def _remove(self, item: _QueuedLine) -> None:
+        self._items.remove(item)
+        self._bytes -= item.size
+        self._finish()
+
+    def _finish(self) -> None:
+        self._unfinished -= 1
+        if self._unfinished == 0:
+            self._idle.set()
+
+    def _put(self, item: _QueuedLine) -> None:
+        self._items.append(item)
+        self._bytes += item.size
+        self._unfinished += 1
+        self._idle.clear()
+        self._ready.set()
 
     def emit(self, line: object) -> None:
-        if line is not None and not self.reader_gone:
-            self.queue.put_nowait(line)
+        if line is None or self.reader_gone:
+            return
+        kind, pieces = _line_kind(line)
+        self._put(_QueuedLine(kind, line, pieces))
+        while self._over():
+            oldest = next((i for i in self._items if i.kind == "thinking"), None)
+            if oldest is None:
+                break
+            self._remove(oldest)
+            self.dropped_thinking += 1
+        if kind == "delta" and len(self._items) > STREAM_QUEUE_MAX_LINES:
+            new = self._items[-1]
+            prev = self._items[-2] if len(self._items) > 1 else None
+            if prev is not None and prev.kind == "delta":
+                self._items.pop()
+                self._bytes -= new.size
+                self._finish()
+                prev.pieces.append(pieces[0])
+                prev.size += new.size - _DELTA_OVERHEAD
+                self._bytes += new.size - _DELTA_OVERHEAD
+        self.peak_lines = max(self.peak_lines, len(self._items))
+        self.peak_bytes = max(self.peak_bytes, self._bytes)
+
+    def end(self, sentinel: object) -> None:
+        """Queue the end marker; never dropped."""
+        if not self.reader_gone:
+            self._put(_QueuedLine("keep", sentinel, None))
+
+    async def get(self) -> object:
+        """Take the next line (acknowledge it with ``task_done``). Cancelling a
+        waiting ``get`` takes nothing."""
+        while not self._items:
+            self._ready.clear()
+            await self._ready.wait()
+        item = self._items.popleft()
+        self._bytes -= item.size
+        if not self._items:
+            self._ready.clear()
+        return item.render()
+
+    def task_done(self) -> None:
+        self._finish()
 
     async def sent(self) -> None:
         """Wait until every line emitted so far was handed to the server, or the
         reader left."""
-        await self.queue.join()
+        await self._idle.wait()
 
     def drop_reader(self) -> None:
         self.reader_gone = True
-        while not self.queue.empty():
-            self.queue.get_nowait()
-            self.queue.task_done()
+        while self._items:
+            self._remove(self._items[0])
 
 
 _BODY_END = object()
@@ -396,7 +519,7 @@ async def _run_stream_body(body, state: _StageState) -> AsyncIterator[str]:
             await body(ch)
         finally:
             if not ch.reader_gone:
-                ch.queue.put_nowait(_BODY_END)
+                ch.end(_BODY_END)
 
     task = asyncio.create_task(_body(), name="turn_stream_body")
     _turn_tasks.add(task)
@@ -407,27 +530,27 @@ async def _run_stream_body(body, state: _StageState) -> AsyncIterator[str]:
     try:
         while True:
             if getter is None:
-                getter = asyncio.ensure_future(ch.queue.get())
+                getter = asyncio.ensure_future(ch.get())
             done, _ = await asyncio.wait({getter}, timeout=STAGE_KEEPALIVE_S)
             if getter in done:
                 item, getter, taken = getter.result(), None, True
                 if item is _BODY_END:
-                    ch.queue.task_done()
+                    ch.task_done()
                     taken = False
                     await asyncio.wait({task})  # unlike `await task`, never cancels it
                     reraised = True
                     task.result()  # an uncaught body failure ends the stream here
                     return
                 yield item
-                ch.queue.task_done()
+                ch.task_done()
                 taken = False
             elif state.current in _KEEPALIVE_STAGES:
                 yield _stage_line(state.current)
     finally:
         if taken:
-            ch.queue.task_done()
+            ch.task_done()
         if getter is not None and not getter.cancel() and not getter.cancelled():
-            ch.queue.task_done()  # it had already taken a line
+            ch.task_done()  # it had already taken a line
         ch.drop_reader()
         if not reraised and task.done():
             _report(task)
