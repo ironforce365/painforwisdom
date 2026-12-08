@@ -5,6 +5,8 @@ for it. The uvicorn-level behaviour is in test_agent_turn_serialization.py."""
 from __future__ import annotations
 
 import asyncio
+import threading
+import time
 
 import pytest
 
@@ -86,38 +88,101 @@ def test_a_waiter_that_gives_up_holds_nothing(how):
     assert asyncio.run(run()) == 0
 
 
-def test_hold_kept_until_the_memory_write_ends():
+def test_memory_writes_of_a_user_run_in_order(monkeypatch):
+    """The lock no longer covers the memory write, so a user's writes are
+    chained: a second write starts only once the first has ended. Writes of
+    different users do not wait on each other; the map is empty afterwards."""
+    log = []
+    lock = threading.Lock()
+
+    def write(user_id, text):
+        with lock:
+            log.append(("start", text))
+        time.sleep({"A1": 0.1}.get(text, 0.0))
+        with lock:
+            log.append(("end", text))
+
+    monkeypatch.setattr(svc, "write_user_memory", write)
+
     async def run():
-        locks = svc._UserTurnLocks()
-        hold = await locks.acquire("u")
-        gate = asyncio.Event()
-        memory = asyncio.create_task(gate.wait())
-        hold.end(memory)
+        first = svc._start_memory_write("u", "A1")
+        second = svc._start_memory_write("u", "A2")
+        other = svc._start_memory_write("v", "B1")
+        assert svc._memory_writes["u"] is second
+        await asyncio.gather(first, second, other)
+        await asyncio.sleep(0)
+        return len(svc._memory_writes)
+
+    assert asyncio.run(run()) == 0
+    assert log.index(("end", "A1")) < log.index(("start", "A2"))
+    assert log.index(("end", "B1")) < log.index(("end", "A1"))  # v did not wait for u
+
+
+def test_memory_write_waits_for_a_hung_previous_one_at_most_the_cap(monkeypatch):
+    monkeypatch.setattr(svc, "MEMORY_CHAIN_WAIT_S", 0.05)
+    written = []
+    monkeypatch.setattr(svc, "write_user_memory", lambda u, t: written.append(t))
+
+    async def run():
+        hung = asyncio.create_task(asyncio.Event().wait())
+        svc._memory_writes["u"] = hung
+        try:
+            await asyncio.wait_for(svc._start_memory_write("u", "next"), 1.0)
+        finally:
+            hung.cancel()
+            svc._memory_writes.clear()
+
+    asyncio.run(run())
+    assert written == ["next"]
+
+
+def test_waiter_whose_reader_leaves_holds_nothing():
+    """A stream turn waiting for the lock whose reader leaves gets ``_GONE``
+    and leaves the queue; the next turn gets the lock right after the first."""
+    async def run():
+        first = await svc._user_turns.acquire("u")
+        ch = svc._LineChannel()
+        loop = asyncio.get_running_loop()
+        waiter = asyncio.create_task(svc._acquire_unless_gone("u", ch, loop.time() + 5))
         await asyncio.sleep(0.01)
-        still = locks.waiting_or_running("u")
-        gate.set()
-        await memory
-        await asyncio.sleep(0)
-        return still, len(locks)
+        queued = svc._user_turns.waiting_or_running("u")
+        ch.drop_reader()
+        got = await waiter
+        after_leave = svc._user_turns.waiting_or_running("u")
+        first.release()
+        nxt = await asyncio.wait_for(svc._user_turns.acquire("u"), 0.1)
+        nxt.release()
+        return queued, got is svc._GONE, after_leave, len(svc._user_turns)
 
-    assert asyncio.run(run()) == (1, 0)
+    assert asyncio.run(run()) == (2, True, 1, 0)
 
 
-def test_hold_released_after_cap_when_memory_write_hangs(monkeypatch):
-    monkeypatch.setattr(svc, "MEMORY_HOLD_S", 0.02)
-
+def test_hold_won_as_the_reader_leaves_is_given_back():
+    """Lock free, but the reader has already left: the turn never starts and
+    the lock is free again."""
     async def run():
-        locks = svc._UserTurnLocks()
-        hold = await locks.acquire("u")
-        never = asyncio.create_task(asyncio.Event().wait())
-        hold.end(never)
-        await asyncio.sleep(0.05)
-        left = len(locks)
-        never.cancel()  # its done callback releases again: a no-op
+        ch = svc._LineChannel()
+        ch.drop_reader()
+        loop = asyncio.get_running_loop()
+        got = await svc._acquire_unless_gone("u", ch, loop.time() + 5)
         await asyncio.sleep(0)
-        return left, len(locks)
+        return got is svc._GONE, len(svc._user_turns)
 
-    assert asyncio.run(run()) == (0, 0)
+    assert asyncio.run(run()) == (True, 0)
+
+
+def test_waiter_past_its_deadline_gets_none():
+    async def run():
+        first = await svc._user_turns.acquire("u")
+        ch = svc._LineChannel()
+        loop = asyncio.get_running_loop()
+        got = await svc._acquire_unless_gone("u", ch, loop.time() + 0.02)
+        await asyncio.sleep(0)
+        left = svc._user_turns.waiting_or_running("u")
+        first.release()
+        return got, left, len(svc._user_turns)
+
+    assert asyncio.run(run()) == (None, 1, 0)
 
 
 def _turn(user="u", text="hi"):

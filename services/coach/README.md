@@ -98,8 +98,11 @@ Rules for clients:
     entry fails (the gate, the guard and validation detection fail open and do not count);
   - the coach process stops mid-turn (deploy, restart, crash);
   - the connection breaks between the coach and the client.
-- A client that disconnects stops only the sending. The turn runs to its end anyway: gate, guard,
-  session store, inbox entry, memory write.
+- A client that disconnects once its turn has started (holds its user's lock, see below) stops only
+  the sending. The turn runs to its end anyway: gate, guard, session store, inbox entry, memory
+  write. A client that disconnects while its turn still waits for the same user's previous turn
+  drops that turn: it never starts, leaves the queue and writes nothing (no agent run, no inbox
+  entry, no memory write). Resend the message if you still want an answer.
 - A client that reads slowly or stops reading does not slow the turn: the lines it has not read yet
   are queued, up to 256 lines and 64 KiB (`STREAM_QUEUE_MAX_LINES`, `STREAM_QUEUE_MAX_BYTES`).
   Past that bound the oldest queued `thinking` lines are dropped first, and with gate and guard
@@ -107,17 +110,44 @@ Rules for clients:
   `done` are never dropped (answer text is never cut, so it alone may take the queue past
   64 KiB). So a slow reader may get fewer thinking lines, or fewer and larger answer deltas;
   joining the deltas always gives the same answer. Line types and order do not change.
-- One turn per user at a time, on `/turn/stream` and `/turn` alike. A turn whose user already has a
-  turn running (also one whose client has left) waits until that turn has stored its session and
-  written its inbox entry and memory, or has failed; then it resumes that session. Turns of one
-  user run in arrival order; turns of different users never wait on each other. On
-  `/turn/stream` the waiting turn has sent `{"stage": "retrieving"}` and repeats it as a
-  keep-alive while it waits; no other line type is involved. The wait counts against the waiting
-  turn's own budget (`COACH_STREAM_BUDGET_S`): if the budget runs out while waiting, the turn ends
-  as case 5 with error `budget_exceeded`, having done nothing (`/turn` answers the canned
-  connection-trouble reply). A crisis reply never waits.
+- One turn per user at a time, on `/turn/stream` and `/turn` alike (`agent/service.py:_user_turns`).
+  A turn whose user already has a turn running (also one whose client has left) waits until that
+  turn has stored its session and written its inbox entry, or has failed; then it resumes that
+  session. It does not wait for that turn's memory write: the write (about 6 s) runs on without
+  the lock, so no hold is left after the inbox entry. A memory read made while the previous
+  write runs can only miss that newest exchange, which the resumed session already holds; it
+  cannot fail the turn. Memory writes of one user still land in turn order. Turns of one user run
+  in arrival order; turns of different users never wait on each other. On `/turn/stream` the
+  waiting turn has sent `{"stage": "retrieving"}` and repeats it as a keep-alive while it waits;
+  no other line type is involved. The wait counts against the waiting turn's own budget
+  (`COACH_STREAM_BUDGET_S`): if the budget runs out while waiting, the turn ends as case 5 with
+  error `budget_exceeded`, having done nothing (`/turn` answers the canned connection-trouble
+  reply). A crisis reply never waits.
+- `/turn` (not streaming) keeps its behaviour when its client leaves, waiting or not: the turn
+  still waits for the lock, runs to its end and writes session, inbox entry and memory; the
+  reply is lost.
+- `POST /outreach` takes the same lock. While a turn of that user runs or waits, the outreach is
+  skipped, not queued: HTTP 409 with `{"detail": "a turn of this user is running; outreach
+  skipped"}`, and no agent run. The Telegram scheduler (`telegram_bot/bot.py:scan_and_outreach`)
+  handles it as a failed generation: logs it, sends nothing, records no attempt, and decides
+  again on its next tick; a user whose Telegram message started that turn is no longer due then
+  (the message reset their inactivity clock). Otherwise the outreach holds the lock while it
+  runs, and a message that arrives meanwhile waits for it (the wait counts against that turn's
+  budget).
+- `POST /reset` answers at once and never makes its caller wait for a turn: the bot awaits it
+  inline and handles updates one at a time, so a wait would stall every user. With no turn,
+  outreach or memory write of that user in flight it drops the session and deletes the memory
+  under the lock and answers `{"status": "reset", "user_id": ...}` (unchanged). Otherwise it
+  answers `{"status": "reset", "user_id": ..., "pending": true}` and resets in the background:
+  it has already joined the lock queue, so it runs after the running turn (and turns queued
+  before it) and its memory write, and before any message sent after the reply. A reset never
+  lands mid-turn. The background wait is bounded by `RESET_WAIT_S` (180 s); past it the reset
+  goes ahead without the lock (logged as a warning).
 
 The line sequence per case:
+
+A turn dropped because its client left while waiting sends nothing more; it is not one of the
+cases below.
 
 1. Crisis (the pre-filter matched):
    1. `{"delta": "<canned crisis reply>"}`
