@@ -20,10 +20,10 @@ from telegram.ext import (
     Application, CallbackQueryHandler, ContextTypes, MessageHandler, filters,
 )
 
-from telegram_bot import i18n
+from telegram_bot import i18n, metrics
 from telegram_bot.allowlist import Allowlist
 from telegram_bot.coach_client import (
-    TURN_LIMIT_S, CoachClient, TurnTimeout, coach_error_reply,
+    TIMEOUT_REPLY, TURN_LIMIT_S, CoachClient, TurnTimeout, coach_error_reply,
 )
 from telegram_bot.conversation_log import ConversationLog
 from telegram_bot.outreach import (
@@ -99,8 +99,16 @@ async def _stream_reply(coach, user, msg, ctx, text: str, convo=None, outreach=N
     the call and independent of any line the coach sends (keep-alives reset only
     the per-read timeout). On expiry the turn ends as a read timeout: same
     message, same cleanup, nothing stored.
+
+    Metrics: the turn is recorded exactly once, here, when it ends (stream_turn
+    is called with record_metrics=False). "ok" only when the whole turn
+    completed, including the final edits and the conversation log; "timeout" at
+    the limit or on a read/write/pool timeout; "down" for any other failure,
+    including one raised by Telegram (placeholder send, an edit) after the
+    stream itself finished.
     """
-    deadline = time.monotonic() + _TURN_LIMIT_S
+    start = time.monotonic()
+    deadline = start + _TURN_LIMIT_S
     typing = asyncio.create_task(_keep_typing(ctx.bot, msg.chat_id))
 
     async def _stop_typing() -> None:
@@ -113,8 +121,8 @@ async def _stream_reply(coach, user, msg, ctx, text: str, convo=None, outreach=N
             pass
 
     lang = getattr(user, "language_code", None)
-    placeholder = await msg.reply_text(_PLACEHOLDER_TEXT)
-    chat_id = placeholder.chat_id
+    placeholder = None
+    chat_id = None
     sentinel = object()
 
     def _make_editor(message_id: int):
@@ -136,7 +144,7 @@ async def _stream_reply(coach, user, msg, ctx, text: str, convo=None, outreach=N
 
         return _edit
 
-    edit_rationale = _make_editor(placeholder.message_id)
+    edit_rationale = None  # bound once the placeholder exists
     edit_answer = None
 
     rationale = ""
@@ -154,8 +162,14 @@ async def _stream_reply(coach, user, msg, ctx, text: str, convo=None, outreach=N
     it = None
     pending = None  # the worker-thread read in flight, if any
     timed_out = False
+    outcome = "down"  # until the turn completes or a failure is classified
     try:
-        it = await asyncio.to_thread(coach.stream_turn, str(user.id), text, lang)
+        placeholder = await msg.reply_text(_PLACEHOLDER_TEXT)
+        chat_id = placeholder.chat_id
+        edit_rationale = _make_editor(placeholder.message_id)
+        it = await asyncio.to_thread(
+            coach.stream_turn, str(user.id), text, lang, record_metrics=False
+        )
         while True:
             remaining = deadline - time.monotonic()
             try:
@@ -212,7 +226,15 @@ async def _stream_reply(coach, user, msg, ctx, text: str, convo=None, outreach=N
                 outreach.record_coach_message(
                     str(user.id), datetime.now(timezone.utc), clean
                 )
+        outcome = "ok"
     except Exception as exc:
+        # Same split as the reply: what reads as "still with you" is a timeout,
+        # anything else an error.
+        outcome = "timeout" if coach_error_reply(exc) == TIMEOUT_REPLY else "down"
+        if placeholder is None:
+            # Sending the placeholder failed: nothing reached the coach and there
+            # is no message to edit. Raise as before (the user sees nothing new).
+            raise
         # A read timeout means the agent is slow but alive; only connect /
         # protocol failures are a real outage. coach_error_reply picks the
         # honest message so a slow-but-working turn no longer reads as down.
@@ -224,6 +246,9 @@ async def _stream_reply(coach, user, msg, ctx, text: str, convo=None, outreach=N
         except Exception:
             await msg.reply_text(coach_error_reply(exc))
     finally:
+        # Exactly one record per turn, whatever ended it (also a cancelled
+        # handler or a failing fallback reply, which then propagate).
+        metrics.record(time.monotonic() - start, outcome)
         await _stop_typing()
         if timed_out and it is not None:
             await _end_abandoned_stream(it, pending)
@@ -232,7 +257,8 @@ async def _stream_reply(coach, user, msg, ctx, text: str, convo=None, outreach=N
 async def _end_abandoned_stream(it, pending) -> None:
     """After the turn deadline: let the worker's read return (stream_turn closes
     its stream at its own limit), then throw TurnTimeout into the generator so it
-    closes the response and records the turn as a timeout. Bounded by
+    closes the response (_stream_reply has already recorded the turn as a
+    timeout). Bounded by
     ``_STREAM_CLOSE_GRACE_S``; runs after the user already has the timeout reply.
     Never raises."""
     if pending is not None:
@@ -243,7 +269,7 @@ async def _end_abandoned_stream(it, pending) -> None:
                         _STREAM_CLOSE_GRACE_S)
             return
         except Exception:
-            pass  # the read ended with an error (TurnTimeout); stream_turn recorded it
+            pass  # the read ended with an error (TurnTimeout); nothing left to close
     throw = getattr(it, "throw", None)
     if throw is None:
         return
