@@ -60,6 +60,35 @@ def test_perf_step_logging_failure_never_breaks_body(monkeypatch):
     assert ran == [1]
 
 
+def test_perf_step_body_can_add_outcome_fields():
+    # A step that swallows its own failure (doctrine_retrieve) reports the
+    # outcome through the yielded fields dict: chunks=<n> and error=<Class>.
+    records, detach = _capture()
+    try:
+        with perf_step("doctrine_retrieve") as fields:
+            fields["chunks"] = 0
+            fields["error"] = "RuntimeError"
+    finally:
+        detach()
+    msgs = [r.getMessage() for r in records]
+    assert any(
+        m.startswith("perf step=doctrine_retrieve ms=") and m.endswith(" chunks=0 error=RuntimeError")
+        for m in msgs
+    )
+
+
+def test_perf_step_raised_error_overrides_body_error_once():
+    records, detach = _capture()
+    try:
+        with pytest.raises(ValueError), perf_step("boom") as fields:
+            fields["error"] = "Other"
+            raise ValueError("kaboom")
+    finally:
+        detach()
+    (msg,) = [r.getMessage() for r in records if "step=boom" in r.getMessage()]
+    assert msg.count("error=") == 1 and "error=ValueError" in msg
+
+
 def test_perf_annotate_adds_numbers_to_innermost_open_step_only():
     from shared.perf import perf_annotate
 
