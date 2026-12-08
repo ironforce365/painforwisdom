@@ -294,9 +294,38 @@ def test_every_shape_keeps_the_whole_id_rule(monkeypatch, line):
 @pytest.mark.parametrize("line, expected", [
     ("[c1] Was lap 3 your fastest?", {"c1": "Was lap 3 your fastest?"}),
     ("[c10] Was lap 3 your fastest?", {}),
-    ("c1 — c10 — Was it?", {"c1": "c10 — Was it?"}),   # gate's usability call
+    ("c1 — c10 — Was it?", {"c1": "c10 — Was it?"}),   # filed; the gate rejects it (opens with a draft id)
     ("c1-a — Was it hard?", {}),                                # hyphen is an id char
     ("c1:Was it hard?", {}),                                         # no space after the separator
 ])
 def test_parse_questions_shapes_with_known_ids(line, expected):
     assert gj.parse_questions(line, ["c1", "c2"]) == expected
+
+
+# ---- review of PR #212: leading separators, bold id after an inline marker --
+
+
+@pytest.mark.parametrize("line", [
+    "[c1] - Did you quit?",
+    "c1: — Did you quit?",
+    "c1: – Did you quit?",
+    "c1: - Did you quit?",
+    "**c1**: | Did you quit?",
+])
+def test_leading_separator_before_the_question_is_removed(monkeypatch, line):
+    verdicts, _ = _judge(monkeypatch, _VERDICT_JSON + "\nQUESTIONS:\n" + line + "\n")
+    assert [v.question for v in verdicts] == ["Did you quit?", None]
+
+
+@pytest.mark.parametrize("first", [
+    "QUESTIONS: **c1**: Did you quit?",
+    "QUESTIONS: <c1>: Did you quit?",
+    "QUESTIONS: [c1] Did you quit?",
+    "**QUESTIONS**: c1: Did you quit?",
+])
+def test_inline_marker_keeps_the_ids_wrapper(monkeypatch, first):
+    good, _ = _judge(monkeypatch, _VERDICT_JSON)
+    reply = _VERDICT_JSON + "\n" + first + "\nc2: Were you testing yourself?\n"
+    verdicts, _ = _judge(monkeypatch, reply)
+    assert _decision_fields(verdicts) == _decision_fields(good)
+    assert [v.question for v in verdicts] == ["Did you quit?", "Were you testing yourself?"]
