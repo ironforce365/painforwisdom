@@ -10,7 +10,7 @@
 # tests/test_requirements_sync.py fails if this file drifts from pyproject.
 #
 # --- runtime (pyproject [project.dependencies]) ---
-claude-agent-sdk>=0.2.87
+claude-agent-sdk>=0.2.189
 python-telegram-bot[ext]>=22.0
 faster-whisper>=1.0.3
 av<19

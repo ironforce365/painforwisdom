@@ -328,50 +328,109 @@ class _StageState:
         return _stage_line(name)
 
 
-async def _with_stage_keepalive(
-    lines: AsyncIterator[str], state: _StageState
-) -> AsyncIterator[str]:
-    """Pass ``lines`` through unchanged and, when none arrives for
-    STAGE_KEEPALIVE_S while ``state.current`` is generating or checking, send
-    that stage line again.
+class _LineChannel:
+    """Lines from a /turn/stream body to the response.
 
-    ``lines`` runs whole in one pump task, so its ContextVar sets and resets stay
-    in one context exactly as before. The pump waits until each line has been
-    taken and sent before producing the next, so back-pressure is unchanged."""
-    queue: asyncio.Queue = asyncio.Queue(maxsize=1)
+    ``emit`` never waits: the body is never parked outside its own awaits, so a
+    cancellation from its asyncio.timeout always lands inside the timeout block
+    and turns into TimeoutError there. Once the reader has left (client gone),
+    lines are dropped and the body runs on to its end."""
 
-    async def _pump() -> None:
+    def __init__(self) -> None:
+        self.queue: asyncio.Queue = asyncio.Queue()
+        self.reader_gone = False
+
+    def emit(self, line: object) -> None:
+        if line is not None and not self.reader_gone:
+            self.queue.put_nowait(line)
+
+    async def sent(self) -> None:
+        """Wait until every line emitted so far was handed to the server, or the
+        reader left."""
+        await self.queue.join()
+
+    def drop_reader(self) -> None:
+        self.reader_gone = True
+        while not self.queue.empty():
+            self.queue.get_nowait()
+            self.queue.task_done()
+
+
+_BODY_END = object()
+# /turn/stream bodies still running. A body is a task of its own, so a client
+# that goes away does not cancel the turn; this set keeps it referenced.
+_turn_tasks: set[asyncio.Task] = set()
+
+
+async def _run_stream_body(body, state: _StageState) -> AsyncIterator[str]:
+    """Run ``body(channel)`` as its own task and yield the lines it emits.
+
+    When no line arrives for STAGE_KEEPALIVE_S while ``state.current`` is
+    generating or checking, that stage line is sent again.
+
+    The body is never cancelled from here: if the client goes away the turn
+    still runs to its end (gate, guard, session store, inbox, memory) and only
+    the sending stops, as it did before stage lines. A failure the body does not
+    catch ends the stream without a done line (re-raised here); if the reader has
+    already left, it is logged instead."""
+    ch = _LineChannel()
+    reported = False
+
+    def _report(task: asyncio.Task) -> None:
+        nonlocal reported
+        if reported or task.cancelled() or task.exception() is None:
+            return
+        reported = True
+        log.error("stream turn failed after the client left", exc_info=task.exception())
+
+    def _on_done(task: asyncio.Task) -> None:
+        _turn_tasks.discard(task)
+        if task.cancelled():
+            return
+        task.exception()  # retrieved here, so asyncio never warns about it
+        if ch.reader_gone:
+            _report(task)
+
+    async def _body() -> None:
         try:
-            async for line in lines:
-                await queue.put(line)
-                await queue.join()
+            await body(ch)
         finally:
-            await lines.aclose()
+            if not ch.reader_gone:
+                ch.queue.put_nowait(_BODY_END)
 
-    pump = asyncio.create_task(_pump(), name="turn_stream_pump")
+    task = asyncio.create_task(_body(), name="turn_stream_body")
+    _turn_tasks.add(task)
+    task.add_done_callback(_on_done)
     getter: asyncio.Future | None = None
+    taken = False  # a line was taken from the queue and not yet acknowledged
+    reraised = False
     try:
         while True:
             if getter is None:
-                getter = asyncio.ensure_future(queue.get())
-            done, _ = await asyncio.wait(
-                {getter, pump}, timeout=STAGE_KEEPALIVE_S,
-                return_when=asyncio.FIRST_COMPLETED,
-            )
+                getter = asyncio.ensure_future(ch.queue.get())
+            done, _ = await asyncio.wait({getter}, timeout=STAGE_KEEPALIVE_S)
             if getter in done:
-                line, getter = getter.result(), None
-                yield line
-                queue.task_done()
-            elif pump in done:
-                pump.result()  # re-raise a failure of the stream body
-                return
+                item, getter, taken = getter.result(), None, True
+                if item is _BODY_END:
+                    ch.queue.task_done()
+                    taken = False
+                    await asyncio.wait({task})  # unlike `await task`, never cancels it
+                    reraised = True
+                    task.result()  # an uncaught body failure ends the stream here
+                    return
+                yield item
+                ch.queue.task_done()
+                taken = False
             elif state.current in _KEEPALIVE_STAGES:
                 yield _stage_line(state.current)
     finally:
-        if getter is not None:
-            getter.cancel()
-        if not pump.done():
-            pump.cancel()
+        if taken:
+            ch.queue.task_done()
+        if getter is not None and not getter.cancel() and not getter.cancelled():
+            ch.queue.task_done()  # it had already taken a line
+        ch.drop_reader()
+        if not reraised and task.done():
+            _report(task)
 
 
 class Turn(BaseModel):
@@ -929,9 +988,14 @@ async def turn_stream(t: Turn) -> StreamingResponse:
                                           checking; repeated as keep-alive)
         {"thinking": "<text chunk>"}\n   (zero or more — live rationale)
         {"delta": "<text chunk>"}\n      (zero or more — the answer)
-        {"done": true, "crisis": <bool>}\n   (always last)
+        {"done": true, "crisis": <bool>[, "error": "<cause>"]}\n
+                                         (last line of every turn that ends
+                                          normally or with a caught failure)
 
-    The protocol, with an example stream, is in services/coach/README.md.
+    The protocol, per case and with an example stream, is in
+    services/coach/README.md. The body runs as a task of its own
+    (`_run_stream_body`): a client that goes away stops the sending, not the
+    turn.
 
     The 'story' UX (2026-07-04 review, R7): the model's reasoning streams live as
     ``thinking`` chunks within a few seconds, so the user watches the coach think
@@ -945,15 +1009,17 @@ async def turn_stream(t: Turn) -> StreamingResponse:
     inbox_root = Path(os.environ.get("COACH_INBOX_ROOT", "/vault/_inbox"))
     stage = _StageState()
 
-    async def _gen() -> AsyncIterator[str]:
+    async def _body(ch: _LineChannel) -> None:
         hit = check_message(t.text)
         if hit is not None:
-            yield json.dumps({"delta": hit.canned_reply}) + "\n"
-            yield json.dumps({"done": True, "crisis": True}) + "\n"
+            ch.emit(json.dumps({"delta": hit.canned_reply}) + "\n")
+            ch.emit(json.dumps({"done": True, "crisis": True}) + "\n")
             return
 
-        # First line of every non-crisis turn, before any retrieval work.
-        yield stage.start(STAGE_RETRIEVING)
+        # First line of every non-crisis turn, handed to the server before any
+        # retrieval work starts.
+        ch.emit(stage.start(STAGE_RETRIEVING))
+        await ch.sent()
         is_test = t.channel == "test"
         thread_id = _sessions.get(t.user_id) or t.user_id
         # Stream 2: incoming text vs this thread's open validations (see /turn).
@@ -986,9 +1052,9 @@ async def turn_stream(t: Turn) -> StreamingResponse:
         buffered = gate_enabled() or guard_enabled()
         try:
             try:
-                # In buffered mode (prod) the ANSWER isn't yielded until after the
-                # gate, so this timer reflects generation time only; in legacy
-                # un-buffered mode it also spans consumer back-pressure (acceptable).
+                # Generation time only: lines are queued for the response without
+                # waiting for the client, so a slow reader never stretches it and
+                # the budget's cancellation always lands inside this block.
                 with perf_step("agent_stream", gate=buffered):
                     async with asyncio.timeout(_stream_budget_s()):
                         async for item in _stream_agent(t.user_id, t.text):
@@ -996,18 +1062,18 @@ async def turn_stream(t: Turn) -> StreamingResponse:
                                 if item[1] == STAGE_GENERATING:
                                     line = stage.start(STAGE_GENERATING)
                                     if line:
-                                        yield line
+                                        ch.emit(line)
                                 continue
                             # A streamer that sends no marker still gets the
                             # generating line ahead of its first output.
                             line = stage.start(STAGE_GENERATING)
                             if line:
-                                yield line
+                                ch.emit(line)
                             if isinstance(item, tuple) and item and item[0] == "thinking":
                                 if rationale_on:
                                     safe = san.feed(item[1])
                                     if safe:
-                                        yield json.dumps({"thinking": safe}) + "\n"
+                                        ch.emit(json.dumps({"thinking": safe}) + "\n")
                                 continue
                             delta = item  # bare str => answer text
                             if is_api_error_reply(delta):
@@ -1017,12 +1083,21 @@ async def turn_stream(t: Turn) -> StreamingResponse:
                                 break
                             chunks.append(delta)
                             if not buffered:
-                                yield json.dumps({"delta": delta}) + "\n"
+                                ch.emit(json.dumps({"delta": delta}) + "\n")
             except TimeoutError:
                 # Generation blew COACH_STREAM_BUDGET_S (SDK retry storm against
                 # a dead API, or a hang). Fail honestly before the bot's read
                 # deadline turns this into a "Still with you" mystery.
                 failure = "budget_exceeded"
+            except Exception:  # the turn must still end with a done line
+                # The agent failed: the CLI did not start (e.g. it rejected an
+                # option such as --thinking-display: ClaudeSDKError), exited
+                # with an error, sent bad JSON, or never answered the SDK's
+                # initialize (a plain Exception from the SDK). End like every
+                # other caught failure instead of cutting the stream without a
+                # done line; the traceback goes to the log.
+                log.exception("agent failed on stream turn")
+                failure = "agent_failed"
             finally:
                 _stream_sources.reset(token)
 
@@ -1037,15 +1112,15 @@ async def turn_stream(t: Turn) -> StreamingResponse:
                     detect_task.cancel()
                 # No gate/guard (doomed LLM calls on error text), no memory write,
                 # no inbox entry — an error turn is not a coaching turn.
-                yield json.dumps({"delta": conn_trouble_reply(t.language_code)}) + "\n"
-                yield json.dumps({"done": True, "crisis": False, "error": failure}) + "\n"
+                ch.emit(json.dumps({"delta": conn_trouble_reply(t.language_code)}) + "\n")
+                ch.emit(json.dumps({"done": True, "crisis": False, "error": failure}) + "\n")
                 return
 
             # Rationale done → flush any held-back tail before the answer arrives.
             if rationale_on:
                 tail = san.flush()
                 if tail:
-                    yield json.dumps({"thinking": tail}) + "\n"
+                    ch.emit(json.dumps({"thinking": tail}) + "\n")
 
             if buffered:
                 # Gate and/or guard will run. An agent that produced nothing still
@@ -1053,7 +1128,7 @@ async def turn_stream(t: Turn) -> StreamingResponse:
                 for name in (STAGE_GENERATING, STAGE_CHECKING):
                     line = stage.start(name)
                     if line:
-                        yield line
+                        ch.emit(line)
             else:
                 stage.current = None
 
@@ -1076,7 +1151,7 @@ async def turn_stream(t: Turn) -> StreamingResponse:
                         persist=not is_test,  # gate runs; corpus writes don't
                     )
                 stage.current = None
-                yield json.dumps({"delta": final_text}) + "\n"
+                ch.emit(json.dumps({"delta": final_text}) + "\n")
             # Conversation-only memory: persist the user's OWN words. R3: detached
             # off the reply path so the `done` line (and the bot's finalize) never
             # waits on the ~6s mem0 extraction. Gate-on only; swallows failures.
@@ -1098,11 +1173,11 @@ async def turn_stream(t: Turn) -> StreamingResponse:
         # so the user sees which vault slugs grounded the turn before done.
         footer = _debug_sources_footer(merged)
         if footer:
-            yield json.dumps({"delta": footer}) + "\n"
-        yield json.dumps({"done": True, "crisis": False}) + "\n"
+            ch.emit(json.dumps({"delta": footer}) + "\n")
+        ch.emit(json.dumps({"done": True, "crisis": False}) + "\n")
 
     return StreamingResponse(
-        _with_stage_keepalive(_gen(), stage), media_type="application/x-ndjson"
+        _run_stream_body(_body, stage), media_type="application/x-ndjson"
     )
 
 
