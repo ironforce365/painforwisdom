@@ -154,10 +154,25 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
   proven only with fakes under a local uvicorn server. Unproven on prod: that a second Telegram
   message sent while the first turn still runs gets its reply after the first one's, resuming the
   first one's session, and that the bot shows nothing odd while it waits (it sees only
-  `{"stage": "retrieving"}` repeated). Known gap: `/outreach` does not take the lock, so an
-  outreach that runs while a turn of the same user runs can still resume the same session twice.
+  `{"stage": "retrieving"}` repeated). The `/outreach` gap is closed by task t-59640195 (entry
+  below).
   Check after the coach ship, on the sandbox profile: two `channel: "test"` turns of one user sent
   a few seconds apart with `curl -N`; the second shows retrieving keep-alives until the first ends.
+- **Turn lock released before the memory write; `/outreach` and `/reset` take the lock; waiting
+  stream turns whose client left are dropped (decisions 2026-12-07, task t-59640195).** Not shipped
+  yet; proven only with fakes under a local uvicorn server (6 s fake memory write: second message
+  to its `generating` line 6.00 s before, 0.02 s after). Unproven on prod: (1) the latency gain on
+  real Telegram turns; (2) that a real mem0 search made while a real add of the same user runs
+  behaves as the mem0ai 2.0.4 source reads (misses or ranks lower the newest facts, never errors),
+  and that the chained writes keep facts free of duplicates; (3) that the scheduler's handling of
+  the 409 (logged with a traceback as a failed generation) is quiet enough in the bot logs, and
+  that a skipped outreach is not sent later when it should not be; (4) how long a real `/restart`
+  waits during a running turn and whether the bot user sees that wait; (5) that the Telegram bot's
+  stream close at its 240 s limit is seen by the coach while the turn waits, so the resend is the
+  only turn that runs. Check after the coach ship, on the sandbox profile with `channel: "test"`
+  turns: two turns of one user a few seconds apart (the second starts as the first sends `done`);
+  a `curl` to `/outreach` during a turn (409); a waiting `curl -N` turn killed with Ctrl-C
+  (`stream turn dropped` in the coach log and no `agent_stream` perf line for it).
 - **Telegram reader closes its stream at the 240 s limit on prod (decisions 2026-12-07, task t-3c6ff6bf).**
   Not shipped yet; proven with mock transports and one loopback socket that stalls (the shutdown wakes a
   read blocked in `recv()`). Unproven on prod: that a real turn past 240 s frees the bot's worker thread

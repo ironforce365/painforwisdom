@@ -1,0 +1,399 @@
+"""What the per-user turn lock covers, under a real uvicorn server (same set-up
+as test_agent_turn_serialization.py; TestClient cannot show a client leaving).
+
+- The lock is released once a turn has stored its session and written its
+  inbox entry; its memory write runs on without the lock, so the next turn of
+  the user does not wait for it. Memory writes of one user still run in order.
+- /outreach takes the lock; while a turn of the user runs or waits it is
+  skipped (409), not queued.
+- /reset takes the lock: it waits for the running turn (bounded by
+  RESET_WAIT_S) and for its memory write, then resets.
+- A /turn/stream turn still waiting for the lock when its client leaves is
+  dropped: no agent run, no inbox entry, no memory write; it leaves the queue.
+  /turn (non-stream) keeps running in that case.
+
+The agent, gate, inbox and memory are fakes: no model, no embeddings, no
+memory service, no credentials.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import socket
+import threading
+import time
+
+import httpx
+import pytest
+
+pytest.importorskip("uvicorn")
+
+import uvicorn
+
+import agent.service as svc
+
+pytestmark = pytest.mark.integration
+
+RETRIEVING = {"stage": "retrieving"}
+GENERATING = {"stage": "generating"}
+CHECKING = {"stage": "checking"}
+DONE = {"done": True, "crisis": False}
+
+
+@pytest.fixture
+def server(monkeypatch, tmp_path):
+    """The coach app in a real uvicorn server on a free local port."""
+    monkeypatch.setenv("COACH_INBOX_ROOT", str(tmp_path / "inbox"))
+    monkeypatch.setenv("COACH_DEBUG", "false")
+    monkeypatch.setenv("COACH_GROUNDING_GATE", "1")
+    monkeypatch.setenv("COACH_TOPIC_GUARD", "0")
+    monkeypatch.delenv("COACH_STREAM_RATIONALE", raising=False)
+    monkeypatch.delenv("COACH_STREAM_BUDGET_S", raising=False)
+    monkeypatch.setattr(svc, "STAGE_KEEPALIVE_S", 0.1)
+    monkeypatch.setattr(svc, "detect_validation_signals", lambda *a, **k: [])
+
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    config = uvicorn.Config(svc.app, log_level="warning", lifespan="off")
+    srv = uvicorn.Server(config)
+    thread = threading.Thread(target=srv.run, kwargs={"sockets": [sock]}, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 10
+    while not srv.started:
+        assert time.monotonic() < deadline, "uvicorn did not start"
+        time.sleep(0.01)
+    try:
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        srv.should_exit = True
+        thread.join(timeout=10)
+        sock.close()
+
+
+class Coach:
+    """Fake agent, gate, inbox and memory that log every step. The text of a
+    turn names it ("A", "B"; an outreach runs as "OUT"); ``slow_gen[text]`` is
+    how long its generation takes, ``slow_memory[text]`` its memory write."""
+
+    def __init__(self, monkeypatch, *, slow_gen=None, slow_memory=None):
+        self.events: list[tuple[str, str]] = []
+        self.resumed: dict[str, str | None] = {}
+        self.active: dict[str, int] = {}
+        self.peak: dict[str, int] = {}
+        self.inbox: list[str] = []
+        self.memory: list[str] = []
+        self.slow_gen = slow_gen or {}
+        self.slow_memory = slow_memory or {}
+        self._lock = threading.Lock()
+        monkeypatch.setattr(svc, "_stream_agent", self.stream_agent)
+        monkeypatch.setattr(svc, "_chat_with_agent", self.chat_agent)
+        monkeypatch.setattr(svc, "_gate_and_guard", self.gate)
+        monkeypatch.setattr(svc, "write_inbox_entry", self.write_inbox)
+        monkeypatch.setattr(svc, "write_user_memory", self.write_memory)
+        monkeypatch.setattr(svc, "delete_user_memory", self.delete_memory)
+        monkeypatch.setattr(svc, "_compose_outreach_directive", lambda *a: "OUT")
+
+    def _log(self, what: str, text: str) -> None:
+        with self._lock:
+            self.events.append((what, text))
+
+    def _enter(self, user_id: str, text: str) -> None:
+        # What the real agent would resume, read when it starts.
+        self.resumed[text] = svc._sessions.get(user_id)
+        self.active[user_id] = self.active.get(user_id, 0) + 1
+        self.peak[user_id] = max(self.peak.get(user_id, 0), self.active[user_id])
+        self._log("agent start", text)
+
+    def _leave(self, user_id: str, text: str) -> None:
+        svc._sessions.set(user_id, "sid-" + text)  # where the real agent stores it
+        self.active[user_id] -= 1
+        self._log("agent end", text)
+
+    async def stream_agent(self, user_id, text):
+        self._enter(user_id, text)
+        try:
+            yield ("stage", "generating")
+            await asyncio.sleep(self.slow_gen.get(text, 0.0))
+        finally:
+            self._leave(user_id, text)
+        yield f"Answer {text}."
+
+    async def chat_agent(self, user_id, text):
+        self._enter(user_id, text)
+        try:
+            await asyncio.sleep(self.slow_gen.get(text, 0.0))
+        finally:
+            self._leave(user_id, text)
+        return f"Answer {text}.", []
+
+    async def gate(self, reply, **kw):
+        return reply
+
+    def write_inbox(self, **k):
+        self.inbox.append(k["user_text"])
+        self._log("inbox", k["user_text"])
+
+    def write_memory(self, user_id, text):
+        time.sleep(self.slow_memory.get(text, 0.0))
+        self.memory.append(text)
+        self._log("memory", text)
+
+    def delete_memory(self, user_id):
+        self._log("memory deleted", user_id)
+
+
+def _wait_for(cond, timeout=5.0) -> None:
+    deadline = time.monotonic() + timeout
+    while not cond():
+        assert time.monotonic() < deadline, "condition not met in time"
+        time.sleep(0.01)
+
+
+def _idle() -> bool:
+    return not (svc._turn_tasks or svc._bg_tasks or len(svc._user_turns))
+
+
+def _stream(base, user, text, *, leave_after=None, t0=None):
+    """One /turn/stream turn; returns [(seconds since t0, line)]. With
+    ``leave_after`` the client closes the connection once that many lines
+    matched it."""
+    t0 = t0 if t0 is not None else time.monotonic()
+    seen = []
+    with httpx.stream(
+        "POST", f"{base}/turn/stream", timeout=20,
+        json={"user_id": user, "text": text, "channel": "live"},
+    ) as r:
+        assert r.status_code == 200
+        for raw in r.iter_lines():
+            if not raw.strip():
+                continue
+            line = json.loads(raw)
+            seen.append((round(time.monotonic() - t0, 2), line))
+            if leave_after and [ln for _, ln in seen].count(leave_after[0]) == leave_after[1]:
+                break
+    return seen
+
+
+def _lines(timed):
+    return [ln for _, ln in timed]
+
+
+def _collapse(lines):
+    """Consecutive repeats of a stage line (keep-alives) shown once."""
+    out = []
+    for ln in lines:
+        if "stage" in ln and out and out[-1] == ln:
+            continue
+        out.append(ln)
+    return out
+
+
+def _print_timed(name, timed):
+    print(f"\n{name}:")
+    for t, ln in timed:
+        print(f"  {t:5.2f}s  {json.dumps(ln)}")
+
+
+def _first_at(timed, line):
+    """Seconds at which ``line`` first arrived."""
+    return next(t for t, ln in timed if ln == line)
+
+
+# --- What the lock covers (task t-59640195) --------------------------------
+
+
+def test_next_turn_not_blocked_by_the_memory_write(server, monkeypatch):
+    """A has ended (done line read) and its memory write takes 6 s. B, sent
+    right after, starts at once: the lock is released once A has stored its
+    session and written its inbox entry. B resumes A's session, and the memory
+    writes still land in turn order (B's waits for A's)."""
+    user = "quick-second"
+    coach = Coach(monkeypatch, slow_memory={"A": 6.0})
+    try:
+        a = _stream(server, user, "A")
+        assert _lines(a)[-1] == DONE
+        assert coach.memory == []  # A's write is still running
+        b = _stream(server, user, "B")
+        waited = _first_at(b, GENERATING)
+        print(f"\nsecond message to its generating line: {waited:.2f}s "
+              f"(previous turn's memory write: 6 s)")
+        _print_timed("B (sent right after A's done line)", b)
+        assert waited < 1.0, waited
+        assert _collapse(_lines(b)) == [
+            RETRIEVING, GENERATING, CHECKING,
+            {"delta": "Answer B."}, DONE,
+        ]
+        assert coach.resumed["B"] == "sid-A"
+        assert coach.inbox == ["A", "B"]
+        _wait_for(_idle, timeout=15)
+        assert coach.memory == ["A", "B"]
+        assert svc._sessions.get(user) == "sid-B"
+    finally:
+        svc._sessions.reset(user)
+
+
+def _post_outreach(base, user):
+    return httpx.post(f"{base}/outreach", timeout=10, json={"user_id": user})
+
+
+@pytest.mark.parametrize("other", ["running", "waiting"])
+def test_outreach_skipped_while_a_turn_runs_or_waits(server, monkeypatch, other):
+    """An outreach that arrives while a turn of its user runs (or runs and
+    another waits) is skipped: 409, the agent never runs for it, and the turns
+    end normally with their own sessions."""
+    user = f"outreach-{other}"
+    coach = Coach(monkeypatch, slow_gen={"A": 0.8})
+    try:
+        threads = [threading.Thread(target=_stream, args=(server, user, "A"))]
+        threads[0].start()
+        _wait_for(lambda: ("agent start", "A") in coach.events)
+        if other == "waiting":
+            threads.append(threading.Thread(target=_stream, args=(server, user, "B")))
+            threads[1].start()
+            _wait_for(lambda: svc._user_turns.waiting_or_running(user) == 2)
+        r = _post_outreach(server, user)
+        print(f"\noutreach while a turn is {other}: {r.status_code} {r.json()}")
+        assert r.status_code == 409
+        assert r.json() == {"detail": "a turn of this user is running; outreach skipped"}
+        for th in threads:
+            th.join(timeout=10)
+        _wait_for(_idle)
+        assert "OUT" not in coach.resumed
+        expected = ["A"] if other == "running" else ["A", "B"]
+        assert coach.inbox == expected
+        assert svc._sessions.get(user) == "sid-" + expected[-1]
+    finally:
+        svc._sessions.reset(user)
+
+
+def test_outreach_with_no_turn_runs_under_the_lock(server, monkeypatch):
+    """No turn running: the outreach proceeds and holds the user's lock, so a
+    message that arrives meanwhile waits for it and resumes its session."""
+    user = "outreach-free"
+    coach = Coach(monkeypatch, slow_gen={"OUT": 0.8})
+    result = {}
+    try:
+        o = threading.Thread(target=lambda: result.update(r=_post_outreach(server, user)))
+        o.start()
+        _wait_for(lambda: ("agent start", "OUT") in coach.events)
+        b = _stream(server, user, "B")
+        o.join(timeout=10)
+        _wait_for(_idle)
+        assert result["r"].status_code == 200
+        assert result["r"].json() == {"reply": "Answer OUT.", "crisis": False}
+        assert _lines(b)[:2] == [RETRIEVING, RETRIEVING]  # B waited
+        assert coach.resumed["B"] == "sid-OUT"
+        assert coach.events.index(("agent start", "B")) > coach.events.index(("agent end", "OUT"))
+        assert coach.peak[user] == 1
+        assert coach.inbox == ["B"] and coach.memory == ["B"]  # outreach writes neither
+    finally:
+        svc._sessions.reset(user)
+
+
+def test_reset_waits_for_the_running_turn(server, monkeypatch):
+    """/reset during a running turn waits until the turn has stored its
+    session, written its inbox entry and its memory, then resets: the session
+    is gone and the memory delete comes after the turn's memory write."""
+    user = "reset-waits"
+    coach = Coach(monkeypatch, slow_gen={"A": 0.8}, slow_memory={"A": 0.5})
+    try:
+        a = threading.Thread(target=_stream, args=(server, user, "A"))
+        a.start()
+        _wait_for(lambda: ("agent start", "A") in coach.events)
+        t = time.monotonic()
+        r = httpx.post(f"{server}/reset", timeout=10, json={"user_id": user})
+        waited = time.monotonic() - t
+        a.join(timeout=10)
+        _wait_for(_idle)
+        print(f"\nreset during a running turn returned after {waited:.2f}s; events: {coach.events}")
+        assert r.json() == {"status": "reset", "user_id": user}
+        assert 0.9 <= waited < 3.0, waited
+        ev = coach.events
+        assert ev.index(("memory deleted", user)) > ev.index(("memory", "A"))
+        assert ev.index(("memory deleted", user)) > ev.index(("inbox", "A"))
+        assert svc._sessions.get(user) is None
+    finally:
+        svc._sessions.reset(user)
+
+
+def test_reset_wait_is_bounded(server, monkeypatch):
+    """A turn that runs past RESET_WAIT_S: the reset stops waiting at the bound
+    and resets anyway."""
+    user = "reset-bounded"
+    monkeypatch.setattr(svc, "RESET_WAIT_S", 0.3)
+    coach = Coach(monkeypatch, slow_gen={"A": 1.5})
+    try:
+        a = threading.Thread(target=_stream, args=(server, user, "A"))
+        a.start()
+        _wait_for(lambda: ("agent start", "A") in coach.events)
+        t = time.monotonic()
+        r = httpx.post(f"{server}/reset", timeout=10, json={"user_id": user})
+        waited = time.monotonic() - t
+        a.join(timeout=10)
+        _wait_for(_idle)
+        print(f"\nreset bounded at 0.3 s returned after {waited:.2f}s")
+        assert r.json() == {"status": "reset", "user_id": user}
+        assert 0.25 <= waited < 1.0, waited
+        ev = coach.events
+        assert ev.index(("memory deleted", user)) < ev.index(("agent end", "A"))
+    finally:
+        svc._sessions.reset(user)
+
+
+def test_waiting_turn_whose_client_left_is_dropped(server, monkeypatch):
+    """A runs slowly; B waits for it and its client leaves; C arrives. B never
+    runs (no agent run, no inbox entry, no memory write) and leaves the queue,
+    so C starts right after A."""
+    user = "drop-waiting"
+    coach = Coach(monkeypatch, slow_gen={"A": 1.5})
+    done = {}
+    try:
+        t0 = time.monotonic()
+        a = threading.Thread(target=lambda: done.update(a=_stream(server, user, "A", t0=t0)))
+        a.start()
+        _wait_for(lambda: ("agent start", "A") in coach.events)
+        b = _stream(server, user, "B", leave_after=(RETRIEVING, 3), t0=t0)
+        assert _lines(b) == [RETRIEVING] * 3
+        # B's client is gone: B leaves the queue while A still runs.
+        _wait_for(lambda: svc._user_turns.waiting_or_running(user) == 1, timeout=2)
+        assert coach.active[user] == 1 and ("agent end", "A") not in coach.events
+        c = _stream(server, user, "C", t0=t0)
+        a.join(timeout=10)
+        _wait_for(_idle)
+        _print_timed("A (slow)", done["a"])
+        _print_timed("B (waits, client leaves)", b)
+        _print_timed("C (arrives after B left)", c)
+        a_done = _first_at(done["a"], DONE)
+        c_gen = _first_at(c, GENERATING)
+        print(f"C's generating line {c_gen - a_done:.2f}s after A's done line")
+        assert "B" not in coach.resumed
+        assert coach.inbox == ["A", "C"] and coach.memory == ["A", "C"]
+        assert coach.resumed["C"] == "sid-A"
+        assert c_gen - a_done < 0.5
+        assert svc._sessions.get(user) == "sid-C"
+    finally:
+        svc._sessions.reset(user)
+
+
+def test_turn_endpoint_client_that_leaves_while_waiting_still_runs(server, monkeypatch):
+    """/turn (non-stream) keeps its behaviour: a turn whose client gives up
+    while it waits still runs once the lock is free, to its end (session,
+    inbox entry, memory)."""
+    user = "plain-leaves"
+    coach = Coach(monkeypatch, slow_gen={"A": 0.8})
+    try:
+        a = threading.Thread(target=_stream, args=(server, user, "A"))
+        a.start()
+        _wait_for(lambda: ("agent start", "A") in coach.events)
+        with pytest.raises(httpx.ReadTimeout):
+            httpx.post(f"{server}/turn", timeout=0.2,
+                       json={"user_id": user, "text": "B", "channel": "live"})
+        a.join(timeout=10)
+        _wait_for(lambda: ("memory", "B") in coach.events)
+        _wait_for(_idle)
+        assert coach.resumed["B"] == "sid-A"
+        assert coach.inbox == ["A", "B"] and coach.memory == ["A", "B"]
+        assert svc._sessions.get(user) == "sid-B"
+    finally:
+        svc._sessions.reset(user)
