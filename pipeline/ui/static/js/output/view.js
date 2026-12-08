@@ -25,8 +25,23 @@ export function createView(ctx, runId, shared) {
     apply(body);
     render();
   }, () => {});
+  // Package reads, writes and write answers are numbered as they happen. A read's answer is applied only if no write
+  // started or answered after the read was sent, and no read sent after it was applied: a read sent before a save can
+  // be answered after it, and would put the older package back. An older answer still lands when the newer read has
+  // not answered or failed. Every write reads again when it ends, refused or not (decisions 2026-12-06).
+  let started = 0;
+  let written = 0;
+  let applied = 0;
+  const writing = () => {
+    started += 1;
+    written = started;
+  };
   function refreshPublish() {
+    started += 1;
+    const mine = started;
     return load(api.publishPackages(runId), (body) => {
+      if (mine < Math.max(written, applied)) return;
+      applied = mine;
       data.targets = body.targets;
       data.prepare = body.prepare;
       data.warnings = body.warnings ?? []; // a server older than readiness sends none
@@ -48,8 +63,10 @@ export function createView(ctx, runId, shared) {
     goTo: (name) => select(name),
     chip: (name) => chips(data)[name],
     reloadPublish: () => refreshPublish(),
+    writing, // a save, publish, unpublish or prepare is sent: package reads sent before it are stale
     runChanged: () => ctx.bus.emit('run:refresh'), // the banner and DAG read package status from the run record
     setPackage: (pkg) => {
+      writing(); // a write's answer is newer than every read sent before it arrived
       data.targets = { ...data.targets, [pkg.target]: pkg };
       return refreshPublish();
     },
