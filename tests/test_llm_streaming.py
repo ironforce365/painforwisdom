@@ -174,3 +174,46 @@ def test_client_is_closed_when_the_wait_is_interrupted(monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         llm._stream_completion({"model": "m", "messages": []}, {"chunks": 0, "chars": 0})
     assert closed == [True]
+
+
+_TRACEBACK_1429 = ('Traceback (most recent call last):\n  File ".../litellm/main.py", line 1429, in completion\n'
+                   'httpx.ConnectError: [Errno 111] Connection refused')
+
+
+def test_connection_error_with_1429_in_its_traceback_is_not_a_rate_limit(monkeypatch):
+    # litellm puts a traceback into APIConnectionError's message; a line number like 1429
+    # must not start call_llm's inner backoff (4 retries, ~60 s of sleep).
+    error = litellm.APIConnectionError(message=_TRACEBACK_1429, llm_provider="anthropic", model="m")
+    assert "1429" in str(error) and not llm._is_rate_limit(error)
+    calls = _fake(monkeypatch, error, stream())
+    with pytest.raises(litellm.APIConnectionError):
+        llm.call_llm("m", "sys", "user")
+    assert len(calls) == 1
+
+
+def test_connection_error_with_1429_midway_is_not_a_rate_limit(monkeypatch):
+    def cut() -> Iterator[ModelResponseStream]:
+        yield chunk("x")
+        raise MidStreamFallbackError(
+            message="mid-stream", model="m", llm_provider="anthropic",
+            original_exception=litellm.APIConnectionError(message=_TRACEBACK_1429, llm_provider="anthropic",
+                                                          model="m"))
+
+    calls = _fake(monkeypatch, cut(), stream())
+    with pytest.raises(litellm.APIConnectionError):
+        llm.call_llm("m", "sys", "user")
+    assert len(calls) == 1
+
+
+def test_rate_limit_is_decided_by_class_or_status_code_not_by_text():
+    assert llm._is_rate_limit(litellm.RateLimitError(message="Slow down", llm_provider="anthropic", model="m"))
+    status_429 = Exception("Too many requests")
+    status_429.status_code = 429  # type: ignore[attr-defined]
+    assert llm._is_rate_limit(status_429)
+    response_429 = httpx.HTTPStatusError("x", request=httpx.Request("POST", "https://x"),
+                                         response=httpx.Response(429))
+    assert llm._is_rate_limit(response_429)
+    for not_one in (Exception("429 rate_limit RateLimitError"),
+                    litellm.InternalServerError(message="rate_limit_error 429", llm_provider="anthropic", model="m"),
+                    litellm.APIConnectionError(message="rate_limit 429", llm_provider="anthropic", model="m")):
+        assert not llm._is_rate_limit(not_one), not_one

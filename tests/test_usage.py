@@ -90,7 +90,7 @@ def test_write_failure_does_not_raise(tmp_path):
 
 
 def test_call_llm_records_each_attempt(tmp_path, monkeypatch):
-    results = [Exception("429 rate_limit"), _response()]
+    results = [llm.litellm.RateLimitError(message="rate_limit_error", llm_provider="anthropic", model="m"), _response()]
 
     def fake_completion(**_):
         out = results.pop(0)

@@ -143,9 +143,26 @@ def _is_auth_error(exc: Exception) -> bool:
     )
 
 
+def _status_code(exc: BaseException) -> Optional[int]:
+    """The HTTP status litellm put on the error (its own field, else its response's); None if none."""
+    for code in (getattr(exc, "status_code", None),
+                 getattr(getattr(exc, "response", None), "status_code", None)):
+        if isinstance(code, int) and not isinstance(code, bool):
+            return code
+    return None
+
+
 def _is_rate_limit(exc: Exception) -> bool:
-    msg = str(exc).lower()
-    return "rate_limit" in msg or "ratelimiterror" in msg or "429" in msg
+    """A rate limit only by class or status code, never by the error text.
+
+    litellm 1.83 maps a 429 answered before the stream to litellm.RateLimitError
+    (status_code 429, response.status_code 429). Its text says nothing reliable:
+    APIConnectionError (status_code 500) can carry a traceback whose line numbers hold
+    "429" (e.g. 1429). A mid-stream SSE `error` event of type rate_limit_error arrives
+    as InternalServerError (status_code 500, the event's type dropped, only its message
+    kept): not a rate limit here, the node RetryPolicy retries it (docs/os/decisions.md).
+    """
+    return isinstance(exc, litellm.RateLimitError) or _status_code(exc) == 429
 
 
 # Longest legitimate call seen: kb_curator, ~101 s (2026-11-22). The deadline is a
@@ -155,6 +172,13 @@ DEFAULT_DEADLINE_S = 600.0
 # read only waits this long when the connection is really dead.
 READ_TIMEOUT_S = 120.0
 CONNECT_TIMEOUT_S = 30.0
+# Smallest PIPELINE_LLM_DEADLINE_S taken as meant. Below one second no request can get even
+# its first byte back, so every call would fail on the deadline and burn all its retries: such
+# a value (0.001, or a unit mixed up) is a mistake. 1 s still lets the tests run the deadline
+# fast against the local fake server.
+MIN_DEADLINE_S = 1.0
+# Bad PIPELINE_LLM_DEADLINE_S values already warned about: _deadline_s runs on every request.
+_DEADLINE_WARNED: set = set()
 
 
 def _deadline_s() -> float:
@@ -165,9 +189,11 @@ def _deadline_s() -> float:
         value = float(raw)
     except ValueError:
         value = math.nan
-    if not (0 < value < math.inf):  # also rejects nan
-        print(f"[llm] WARNING: PIPELINE_LLM_DEADLINE_S={raw!r} is not a positive finite number; "
-              f"using {DEFAULT_DEADLINE_S:.0f} s", file=sys.stderr)
+    if not (MIN_DEADLINE_S <= value < math.inf):  # also rejects nan
+        if raw not in _DEADLINE_WARNED:  # once per process for a given bad value
+            _DEADLINE_WARNED.add(raw)
+            print(f"[llm] WARNING: PIPELINE_LLM_DEADLINE_S={raw!r} is not a finite number of at least "
+                  f"{MIN_DEADLINE_S:.0f} s; using {DEFAULT_DEADLINE_S:.0f} s", file=sys.stderr)
         return DEFAULT_DEADLINE_S
     return value
 
@@ -322,7 +348,8 @@ def _unwrap(exc: BaseException) -> BaseException:
     # litellm wraps errors raised after the first chunk in MidStreamFallbackError, a class
     # graph._is_transient does not know; the original is what it classifies. In litellm 1.83
     # every mid-stream SSE `error` event (rate_limit_error and invalid_request too) arrives
-    # as InternalServerError (500), so the node RetryPolicy retries it, not the inner backoff.
+    # as InternalServerError (500), so the node RetryPolicy retries it, not the inner backoff
+    # (_is_rate_limit decides by status code, whatever the event's message says).
     original = getattr(exc, "original_exception", None)
     if type(exc).__name__ == "MidStreamFallbackError" and isinstance(original, Exception):
         return original
@@ -507,12 +534,16 @@ def call_llm(
                 # Anthropic's documented continuation: send the paused assistant content
                 # (server_tool_use / web_search_tool_result blocks included) back as the
                 # assistant turn, same tools, and let the model go on.
-                assistant_blocks = assistant_blocks + _content_blocks(events)
-                if not assistant_blocks:
-                    # Nothing to send back (no blocks, or whitespace-only text): litellm drops an
-                    # empty assistant turn, so a continuation would resend the original request.
+                added = _content_blocks(events)
+                if not added:
+                    # This reply paused and added nothing (no blocks, or whitespace-only text).
+                    # On the first request litellm drops the empty assistant turn and would resend
+                    # the original request; on a continuation the same request would be re-sent
+                    # until the bound. Either way: fail now, like a cut stream.
                     raise IncompleteStreamError(
-                        "LLM turn paused (pause_turn) with no assistant content to continue from (reply cut)")
+                        f"LLM turn paused (pause_turn) with no new assistant content to continue from "
+                        f"(request {len(responses)}, reply cut)")
+                assistant_blocks = assistant_blocks + added
                 if assistant_blocks and assistant_blocks[-1].get("type") == "text":
                     # The API rejects a final assistant turn that ends in whitespace.
                     assistant_blocks[-1]["text"] = assistant_blocks[-1].get("text", "").rstrip()
@@ -560,8 +591,8 @@ def call_llm(
                 # Token may have rotated — re-read on next loop iteration.
                 attempt += 1
                 continue
-            # Our own stream errors are never rate limits, though their message may hold
-            # "429" (e.g. "after 1429 chunks"); the node RetryPolicy handles them.
+            # Our own stream errors are never rate limits (they carry no status code either);
+            # the node RetryPolicy handles them.
             if (not isinstance(exc, (IncompleteStreamError, LLMDeadlineError))
                     and _is_rate_limit(exc) and attempt < max_retries):
                 wait = base_backoff_s * (2 ** attempt)
