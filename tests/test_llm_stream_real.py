@@ -77,15 +77,31 @@ def test_error_event_raises_the_original_transient_error(tmp_path):
 
 def test_mid_stream_rate_limit_event_becomes_internal_server_error(monkeypatch):
     # What litellm 1.83 really does: every mid-stream SSE `error` event, rate_limit_error
-    # included, arrives as InternalServerError (500). call_llm's inner backoff does not see
-    # a rate limit; the node RetryPolicy retries it as transient.
-    calls = []
+    # included, arrives as InternalServerError (500) with only the event's message. call_llm's
+    # inner backoff does not see a rate limit, even when that message says rate_limit and 429;
+    # the node RetryPolicy retries it as transient.
+    calls, sleeps = [], []
     real = litellm.completion
     monkeypatch.setattr(llm.litellm, "completion", lambda **kw: calls.append(1) or real(**kw))
+    monkeypatch.setattr(llm.time, "sleep", sleeps.append)
     with pytest.raises(litellm.InternalServerError) as info:
         llm.call_llm(MODEL, "sys", "RATELIMIT", max_tokens=100)  # default max_retries
-    assert info.value.status_code == 500 and len(calls) == 1
+    assert "rate_limit" in str(info.value) and "429" in str(info.value)
+    assert info.value.status_code == 500 and len(calls) == 1 and sleeps == []
+    assert not isinstance(info.value, litellm.RateLimitError) and not llm._is_rate_limit(info.value)
     assert pgraph._is_transient(info.value)
+
+
+def test_rate_limit_before_the_stream_is_a_rate_limit():
+    # A 429 answered before any SSE byte: litellm 1.83 raises RateLimitError with status 429.
+    fake_anthropic.RATE_LIMITED.clear()
+    msgs = [{"role": "user", "content": "PAUSE429"}, {"role": "assistant", "content": "x"}]  # a continuation
+    with pytest.raises(litellm.RateLimitError) as info:
+        for _ in litellm.completion(model=f"anthropic/{MODEL}", messages=msgs, max_tokens=100, stream=True):
+            pass
+    assert info.value.status_code == 429 and info.value.response.status_code == 429
+    assert llm._is_rate_limit(info.value)
+    fake_anthropic.RATE_LIMITED.clear()
 
 
 def test_max_tokens_stop_is_length():
@@ -136,6 +152,37 @@ def test_deadline_default_and_override(monkeypatch):
 
 @pytest.mark.parametrize("raw", ["0", "-5", "inf", "nan", "junk"])
 def test_bad_deadline_falls_back_with_a_warning(monkeypatch, capsys, raw):
+    monkeypatch.setattr(llm, "_DEADLINE_WARNED", set())
     monkeypatch.setenv("PIPELINE_LLM_DEADLINE_S", raw)
     assert llm._deadline_s() == llm.DEFAULT_DEADLINE_S
     assert "PIPELINE_LLM_DEADLINE_S" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("raw", ["0.001", "0.5", "0.999"])
+def test_deadline_below_the_minimum_falls_back_with_a_warning(monkeypatch, capsys, raw):
+    monkeypatch.setattr(llm, "_DEADLINE_WARNED", set())
+    monkeypatch.setenv("PIPELINE_LLM_DEADLINE_S", raw)
+    assert llm._deadline_s() == llm.DEFAULT_DEADLINE_S
+    err = capsys.readouterr().err
+    assert "PIPELINE_LLM_DEADLINE_S" in err and raw in err
+
+
+def test_deadline_at_the_minimum_is_used(monkeypatch, capsys):
+    monkeypatch.setattr(llm, "_DEADLINE_WARNED", set())
+    monkeypatch.setenv("PIPELINE_LLM_DEADLINE_S", str(llm.MIN_DEADLINE_S))
+    assert llm.MIN_DEADLINE_S == 1.0 and llm._deadline_s() == 1.0
+    assert capsys.readouterr().err == ""
+
+
+def test_bad_deadline_warns_once_per_value(monkeypatch, capsys):
+    monkeypatch.setattr(llm, "_DEADLINE_WARNED", set())
+    monkeypatch.setenv("PIPELINE_LLM_DEADLINE_S", "junk")
+    assert [llm._deadline_s() for _ in range(3)] == [llm.DEFAULT_DEADLINE_S] * 3
+    assert capsys.readouterr().err.count("PIPELINE_LLM_DEADLINE_S") == 1
+    # A whole call reads it for the attempt and again for each request: still no new warning.
+    assert _call("plain")["text"] == "Hello world."
+    assert capsys.readouterr().err == ""
+    # Another bad value is warned about once too.
+    monkeypatch.setenv("PIPELINE_LLM_DEADLINE_S", "0.01")
+    assert llm._deadline_s() == llm._deadline_s() == llm.DEFAULT_DEADLINE_S
+    assert capsys.readouterr().err.count("'0.01'") == 1

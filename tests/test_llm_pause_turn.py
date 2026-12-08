@@ -256,6 +256,32 @@ def test_paused_reply_with_nothing_to_send_back_fails_at_once(scenario, tmp_path
     assert err["cost_usd"] == pytest.approx(one_cost)
 
 
+@pytest.mark.parametrize("scenario", ["PAUSETHENNONE", "PAUSETHENBLANK"])
+def test_continuation_that_pauses_and_adds_nothing_fails_at_once(scenario, tmp_path):
+    # The first reply paused with content; its continuation pauses again with nothing new (no
+    # block, or whitespace-only text). Re-sending the same continuation until the bound would
+    # waste requests and end in LLMPausedError: fail at once like a cut stream instead, with
+    # both billed requests on the error record, each counted once.
+    first, _ = _one_request("PAUSEALWAYS")  # same usage as the first PAUSETHEN* request
+    empty, _ = _one_request("PAUSENOCONTENT")  # same usage as its continuation
+    first_usage, empty_usage = llm._extract_usage(first), llm._extract_usage(empty)
+    cost = litellm.completion_cost(completion_response=first) + litellm.completion_cost(completion_response=empty)
+    fake_anthropic.REQUESTS.clear()
+
+    with usage.bind(str(tmp_path), "research", 1), pytest.raises(llm.IncompleteStreamError) as info:
+        llm.call_llm(MODEL, "sys", scenario, max_tokens=100, web_search=True)  # default max_retries
+    assert not isinstance(info.value, llm.LLMPausedError) and pgraph._is_transient(info.value)
+    assert "pause_turn" in str(info.value)
+    assert len(fake_anthropic.REQUESTS) == 2  # the first request and one continuation, no more
+    assert fake_anthropic.REQUESTS[1]["messages"][-1]["role"] == "assistant"
+    events = [json.loads(ln) for ln in (tmp_path / "usage.jsonl").read_text().splitlines()]
+    assert [e["event"] for e in events] == ["start", "error"]
+    err = events[-1]
+    assert err["completed_requests"] == 2 and err["web_search_requests"] == 1
+    assert {k: err[k] for k in first_usage} == {k: first_usage[k] + empty_usage[k] for k in first_usage}
+    assert cost > 0 and err["cost_usd"] == pytest.approx(cost)
+
+
 def test_web_search_fails_closed_when_no_message_delta_is_seen(monkeypatch):
     # Raw events are read, but a litellm that routes message_delta elsewhere must not turn a
     # paused turn into a success: same error as when no event can be read.

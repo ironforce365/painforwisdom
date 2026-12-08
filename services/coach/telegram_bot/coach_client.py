@@ -2,6 +2,8 @@
 from __future__ import annotations
 import json
 import os
+import socket
+import threading
 import time
 from typing import Iterator
 
@@ -26,8 +28,9 @@ DEFAULT_TIMEOUT = httpx.Timeout(connect=10.0, read=240.0, write=10.0, pool=10.0)
 # Each line resets the per-read timeout above, so on its own that timeout no
 # longer bounds a turn. This limit restores the old user-visible behaviour: past
 # 240s from the start of the turn, whatever lines arrive, the turn ends as a read
-# timeout ("Still with you"). Enforced by stream_turn (per line) and by its
-# caller in bot.py (strict deadline, independent of lines).
+# timeout ("Still with you"). Enforced by stream_turn (a timer that closes the
+# stream at the limit, independent of lines) and by its caller in bot.py (strict
+# deadline, independent of lines).
 TURN_LIMIT_S = 240.0
 
 
@@ -140,17 +143,32 @@ class CoachClient:
         yields plain strings) valid; the thinking tuples are additive. Any other
         line (`{"stage": ...}` progress and keep-alives) is skipped.
 
-        Once `turn_limit_s` has passed since the turn started, the next line read
-        (keep-alive or not) raises TurnTimeout (a ReadTimeout) instead.
+        Once `turn_limit_s` has passed since the turn started, the turn ends with
+        TurnTimeout (a ReadTimeout): a timer closes the stream at the limit, so a
+        read blocked on a stalled stream returns at once instead of waiting for
+        the next line; a line read past the limit raises it too.
 
         No single ~56s request is held open beyond the read deadline because chunks
         flush incrementally; iteration ends at `done`.
 
         Instrumented for p95 monitoring the same way as turn(): the clock spans
         the whole stream, recording "ok" once the stream completes, "timeout" on
-        httpx read/write/pool timeouts, "down" on anything else, then re-raising.
+        httpx read/write/pool timeouts (the turn limit included), "down" on
+        anything else, then re-raising. Exactly one record per turn: a caller that
+        abandons the generator after the limit (closes it, or throws TurnTimeout
+        into it) still gets the turn recorded as a timeout.
         """
         start = time.monotonic()
+        limit_hit = threading.Event()
+        recorded = False
+
+        def _record(outcome: str) -> None:
+            nonlocal recorded
+            if not recorded:
+                recorded = True
+                metrics.record(time.monotonic() - start, outcome)
+
+        timer: threading.Timer | None = None
         try:
             with self._client.stream(
                 "POST",
@@ -158,22 +176,68 @@ class CoachClient:
                 json={"user_id": user_id, "text": text, "language_code": language_code},
             ) as r:
                 r.raise_for_status()
-                for line in r.iter_lines():
-                    if time.monotonic() - start >= self.turn_limit_s:
-                        raise TurnTimeout(self.turn_limit_s)
-                    if not line.strip():
-                        continue
-                    obj = json.loads(line)
-                    if obj.get("done"):
-                        break
-                    if "thinking" in obj:
-                        yield ("thinking", obj["thinking"])
-                    elif "delta" in obj:
-                        yield obj["delta"]
+                remaining = max(0.0, self.turn_limit_s - (time.monotonic() - start))
+                timer = threading.Timer(remaining, _abort_stream, args=(r, limit_hit))
+                timer.daemon = True
+                timer.start()
+                done = False
+                try:
+                    for line in r.iter_lines():
+                        if limit_hit.is_set() or time.monotonic() - start >= self.turn_limit_s:
+                            raise TurnTimeout(self.turn_limit_s)
+                        if not line.strip():
+                            continue
+                        obj = json.loads(line)
+                        if obj.get("done"):
+                            done = True
+                            break
+                        if "thinking" in obj:
+                            yield ("thinking", obj["thinking"])
+                        elif "delta" in obj:
+                            yield obj["delta"]
+                except TurnTimeout:
+                    raise
+                except Exception as exc:
+                    # The timer closed the stream under the read: whatever the
+                    # read raised, the turn ended at its limit.
+                    if limit_hit.is_set():
+                        raise TurnTimeout(self.turn_limit_s) from exc
+                    raise
+                if not done and limit_hit.is_set():
+                    # The close ended the body as a clean EOF.
+                    raise TurnTimeout(self.turn_limit_s)
         except (httpx.ReadTimeout, httpx.WriteTimeout, httpx.PoolTimeout):
-            metrics.record(time.monotonic() - start, "timeout")
+            _record("timeout")
+            raise
+        except GeneratorExit:
+            # The caller stopped reading. Past the limit that is a timed-out turn
+            # (bot.py gives up at its own deadline); before it, no outcome.
+            if limit_hit.is_set() or time.monotonic() - start >= self.turn_limit_s:
+                _record("timeout")
             raise
         except Exception:
-            metrics.record(time.monotonic() - start, "down")
+            _record("down")
             raise
-        metrics.record(time.monotonic() - start, "ok")
+        finally:
+            if timer is not None:
+                timer.cancel()
+        _record("ok")
+
+
+def _abort_stream(response: httpx.Response, limit_hit: threading.Event) -> None:
+    """Turn-limit timer: mark the turn as over its limit and close the stream so
+    a reader blocked on it returns now. Shut the socket down first: closing a
+    socket does not wake a recv() blocked on it in another thread, a shutdown
+    does. Never raises (it runs on the timer thread)."""
+    limit_hit.set()
+    try:
+        network_stream = response.extensions.get("network_stream")
+        sock = network_stream.get_extra_info("socket") if network_stream is not None else None
+        if sock is not None:
+            sock.shutdown(socket.SHUT_RDWR)
+    except Exception:
+        pass
+    try:
+        response.close()
+    except Exception:
+        pass

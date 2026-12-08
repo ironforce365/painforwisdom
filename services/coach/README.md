@@ -77,21 +77,21 @@ object per line (`agent/service.py:turn_stream`). The line types:
 
 | Line | Meaning |
 |---|---|
-| `{"stage": "retrieving"}` | Retrieval (doctrine, memory) starts. First line of every non-crisis turn, sent before any retrieval work. |
+| `{"stage": "retrieving"}` | Retrieval (doctrine, memory) starts. First line of every non-crisis turn, sent before any retrieval work and before waiting for the same user's previous turn (see "One turn per user at a time" below). |
 | `{"stage": "generating"}` | Retrieval is done and the model starts. |
 | `{"stage": "checking"}` | Generation has ended and the grounding gate or the topic guard will run. Sent only when one of them is on (`COACH_GROUNDING_GATE`, `COACH_TOPIC_GUARD`). It goes out when generation ends, before the turn waits for validation detection (up to 60 s) and before the gate starts. |
-| `{"stage": "<same name>"}` again | Keep-alive: while generating or checking runs and no other line was sent for 15 s (`STAGE_KEEPALIVE_S`). |
+| `{"stage": "<same name>"}` again | Keep-alive: while generating or checking runs, or while the turn waits for the same user's previous turn (then it is `retrieving`), and no other line was sent for 15 s (`STAGE_KEEPALIVE_S`). |
 | `{"thinking": "<text>"}` | Zero or more, live, while the model reasons (unless `COACH_STREAM_RATIONALE=0`). Summarized reasoning, not gated: never show or store it as the answer. A turn may have none at all (the model decides whether to think). |
 | `{"delta": "<text>"}` | Answer text. With gate or guard on: one delta, after the gate. With both off: token by token as generated. Also the canned reply of a crisis or a failure, and the debug footer. |
-| `{"done": true, "crisis": <bool>}` | End of the turn. After a caught failure it also has `"error"`: `"api_unreachable"` (the CLI's API error text came back as the reply), `"budget_exceeded"` (the 150 s budget fired) or `"agent_failed"` (the agent raised, e.g. its CLI did not start). |
+| `{"done": true, "crisis": <bool>}` | End of the turn. After a caught failure it also has `"error"`: `"api_unreachable"` (the CLI's API error text came back as the reply), `"budget_exceeded"` (the 150 s budget fired) or `"agent_failed"` (the agent raised, e.g. its CLI did not start, or composing the prompt failed). |
 
 Rules for clients:
 
 - There is no separate error line: `error` is a field of the `done` line.
 - Stage lines only report progress. They carry no text and are never answer text. They come in
   the order retrieving, generating, checking, each repeated only as a keep-alive.
-- No keep-alive is sent while retrieving, after generation when gate and guard are off, or after
-  the gate.
+- No keep-alive is sent while retrieving (except while the turn waits for the same user's previous
+  turn), after generation when gate and guard are off, or after the gate.
 - Ignore keys you do not know: new line types may be added.
 - A stream that ends without a `done` line is a failed turn. That still happens when:
   - something outside generation raises and nothing catches it, for example writing the inbox
@@ -100,6 +100,22 @@ Rules for clients:
   - the connection breaks between the coach and the client.
 - A client that disconnects stops only the sending. The turn runs to its end anyway: gate, guard,
   session store, inbox entry, memory write.
+- A client that reads slowly or stops reading does not slow the turn: the lines it has not read yet
+  are queued, up to 256 lines and 64 KiB (`STREAM_QUEUE_MAX_LINES`, `STREAM_QUEUE_MAX_BYTES`).
+  Past that bound the oldest queued `thinking` lines are dropped first, and with gate and guard
+  off a new answer delta is merged into the one queued before it. Stage lines, answer deltas and
+  `done` are never dropped (answer text is never cut, so it alone may take the queue past
+  64 KiB). So a slow reader may get fewer thinking lines, or fewer and larger answer deltas;
+  joining the deltas always gives the same answer. Line types and order do not change.
+- One turn per user at a time, on `/turn/stream` and `/turn` alike. A turn whose user already has a
+  turn running (also one whose client has left) waits until that turn has stored its session and
+  written its inbox entry and memory, or has failed; then it resumes that session. Turns of one
+  user run in arrival order; turns of different users never wait on each other. On
+  `/turn/stream` the waiting turn has sent `{"stage": "retrieving"}` and repeats it as a
+  keep-alive while it waits; no other line type is involved. The wait counts against the waiting
+  turn's own budget (`COACH_STREAM_BUDGET_S`): if the budget runs out while waiting, the turn ends
+  as case 5 with error `budget_exceeded`, having done nothing (`/turn` answers the canned
+  connection-trouble reply). A crisis reply never waits.
 
 The line sequence per case:
 
@@ -132,20 +148,27 @@ The line sequence per case:
 
    No checking line, no debug footer, no inbox entry and no memory write. With gate and guard
    off, the answer deltas already sent come before the canned delta.
-5. Budget expiry during retrieval:
-   1. `{"stage": "retrieving"}`
-   2. `{"delta": "<canned connection-trouble reply>"}`
-   3. `{"done": true, "crisis": false, "error": "budget_exceeded"}`
+5. Caught failure before generating (no generating line was sent):
+   1. `{"stage": "retrieving"}`, then zero or more `{"stage": "retrieving"}` keep-alives while the
+      turn waits for the same user's previous turn
+   2. `{"delta": "<canned connection-trouble reply>"}`, exactly one
+   3. `{"done": true, "crisis": false, "error": "<cause>"}`
+
+   The cause is `budget_exceeded` when the budget runs out while waiting or during retrieval, and
+   `agent_failed` when composing the prompt (retrieval included) raises. No inbox entry and no
+   memory write.
 
 What bounds a turn:
 
-- `COACH_STREAM_BUDGET_S` (150 s) covers retrieval plus generation. When it fires, the turn ends
-  as case 4 (or case 5 during retrieval).
+- `COACH_STREAM_BUDGET_S` (150 s) covers the wait for the same user's previous turn, retrieval
+  and generation. When it fires, the turn ends as case 4 (or case 5 while waiting or retrieving).
 - `COACH_LLM_TIMEOUT_S` (60 s) covers each single LLM call of validation detection, the gate and
   the guard. A call that times out fails open. It is not a limit on the checking stage as a whole.
 - The Telegram bot's stream reader has a 240 s wall-clock limit on the whole turn, independent of
   keep-alives. Keep-alives reset a per-read timeout, so a client cannot rely on one to end a
-  stuck turn.
+  stuck turn. At the limit the bot closes the connection itself (it does not wait for the next
+  line), answers the user with its timeout reply and records the turn once as `timeout` in its
+  turn metrics. On the coach side that is a client leaving: the turn still runs to its end.
 
 Example (gate and guard on, the model sent no thinking text; from a test run with fakes and the
 keep-alive shortened to 1 s):
