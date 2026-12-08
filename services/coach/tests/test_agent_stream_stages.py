@@ -573,3 +573,104 @@ def test_sanitiser_still_holds_a_split_protocol_tag():
     assert "<" not in a + b + san.flush()
     assert san.feed("x < y and <about_this") == "x < y and "
     assert san.feed("_user>z") == "z"
+
+
+
+@pytest.mark.parametrize("gate", [True, False], ids=["gate_on", "gate_off"])
+def test_agent_failure_ends_with_done(client, monkeypatch, gate):
+    """Any exception from the agent (the SDK raises plain Exception for e.g. an
+    initialize timeout) ends like a caught failure: answer deltas already sent
+    (gate off) stay, then the canned delta and done with error "agent_failed";
+    no checking line and no debug footer."""
+    _set_gate(monkeypatch, gate, False)
+    monkeypatch.setenv("COACH_DEBUG", "true")
+
+    async def failing(user_id, text):
+        yield ("stage", "generating")
+        yield "Partial "
+        raise Exception("Control request timeout: initialize")  # noqa: TRY002 - as the SDK does
+
+    monkeypatch.setattr(svc, "_stream_agent", failing)
+    lines = _post(client)
+    assert lines == [RETRIEVING, GENERATING] + ([] if gate else [{"delta": "Partial "}]) + [
+        {"delta": svc.conn_trouble_reply(None)},
+        {"done": True, "crisis": False, "error": "agent_failed"},
+    ]
+
+# ------------------------------------------------- the body runs as its own task
+
+
+async def _drain(it, n=None):
+    out = []
+    async for line in it:
+        out.append(line)
+        if n is not None and len(out) == n:
+            break
+    return out
+
+
+def test_uncaught_body_failure_ends_the_stream_without_done(caplog):
+    """A failure the body does not catch reaches the server (which logs it and
+    ends the response); no done line follows, and it is not logged twice."""
+    async def body(ch):
+        ch.emit("one\n")
+        raise RuntimeError("boom")
+
+    async def run():
+        got = []
+        with pytest.raises(RuntimeError, match="boom"):
+            async for line in svc._run_stream_body(body, svc._StageState()):
+                got.append(line)
+        return got
+
+    assert asyncio.run(run()) == ["one\n"]
+    assert not svc._turn_tasks
+    assert not [r for r in caplog.records if "client left" in r.getMessage()]
+
+
+def test_reader_leaving_does_not_stop_the_body(caplog):
+    """The reader closes after one line: the body is not cancelled, runs to its
+    end, its later lines are dropped, and nothing is left running or logged."""
+    finished = []
+
+    async def body(ch):
+        ch.emit("one\n")
+        await asyncio.sleep(0.05)
+        ch.emit("two\n")
+        await ch.sent()  # returns at once: the reader is gone
+        finished.append(True)
+
+    async def run():
+        it = svc._run_stream_body(body, svc._StageState())
+        got = await _drain(it, n=1)
+        await it.aclose()
+        for _ in range(100):
+            if not svc._turn_tasks:
+                break
+            await asyncio.sleep(0.01)
+        return got
+
+    assert asyncio.run(run()) == ["one\n"]
+    assert finished == [True]
+    assert not svc._turn_tasks
+    assert not [r for r in caplog.records if r.levelname == "ERROR"]
+
+
+def test_body_failure_after_the_reader_left_is_logged_once(caplog):
+    async def body(ch):
+        ch.emit("one\n")
+        await asyncio.sleep(0.05)
+        raise RuntimeError("late boom")
+
+    async def run():
+        it = svc._run_stream_body(body, svc._StageState())
+        await _drain(it, n=1)
+        await it.aclose()
+        for _ in range(100):
+            if not svc._turn_tasks:
+                break
+            await asyncio.sleep(0.01)
+
+    asyncio.run(run())
+    logged = [r for r in caplog.records if "client left" in r.getMessage()]
+    assert len(logged) == 1 and "late boom" in str(logged[0].exc_info[1])
