@@ -232,3 +232,83 @@ def test_client_leaving_does_not_abandon_the_turn(
         assert errors == [], [rec.getMessage() for rec in errors]
     finally:
         svc._sessions.reset(user)
+
+
+def test_reader_that_stops_reading_keeps_the_queue_bounded(server, monkeypatch, caplog):
+    """A client sends the request and then does not read for a while (a raw
+    socket: the server's writes back up once the socket buffers fill). The
+    agent sends about 10 MB of thinking. The per-turn line queue stays within
+    its bound, the body finishes on its own (session, inbox entry, memory), and
+    when the client reads again the gated answer delta and done are there."""
+    monkeypatch.setenv("COACH_GROUNDING_GATE", "1")
+    monkeypatch.setenv("COACH_TOPIC_GUARD", "0")
+    monkeypatch.delenv("COACH_STREAM_BUDGET_S", raising=False)
+    user = "stops-reading"
+    n = 50_000
+    channels = []
+
+    class Recorded(svc._LineChannel):
+        def __init__(self) -> None:
+            super().__init__()
+            channels.append(self)
+
+    async def agent(user_id, text):
+        yield ("stage", "generating")
+        for i in range(n):
+            yield ("thinking", f"thought {i:05d} " + "x" * 180)
+            if i % 1000 == 0:
+                await asyncio.sleep(0)
+        svc._sessions.set(user_id, "sid-stall")
+        yield "Draft answer."
+
+    async def gate(reply, **kw):
+        return "GATED: " + reply
+
+    memory, inbox = [], []
+    monkeypatch.setattr(svc, "_LineChannel", Recorded)
+    monkeypatch.setattr(svc, "_stream_agent", agent)
+    monkeypatch.setattr(svc, "_gate_and_guard", gate)
+    monkeypatch.setattr(svc, "write_user_memory", lambda uid, text: memory.append(uid))
+    monkeypatch.setattr(svc, "write_inbox_entry", lambda **k: inbox.append(k))
+    caplog.set_level(logging.WARNING)
+
+    host, port = server.removeprefix("http://").split(":")
+    body = json.dumps({"user_id": user, "text": "hi", "channel": "live"}).encode()
+    sock = socket.create_connection((host, int(port)))
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+    try:
+        sock.sendall(
+            b"POST /turn/stream HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
+            + f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode()
+            + body
+        )
+        t0 = time.monotonic()
+        while not (memory and inbox) and time.monotonic() - t0 < 30:
+            time.sleep(0.05)
+        body_s = time.monotonic() - t0
+        assert inbox and memory == [user], "the body did not finish while the client stalled"
+        assert svc._sessions.get(user) == "sid-stall"
+        ch = channels[0]
+        print(f"\nstalled client, {n} thinking lines: body done in {body_s:.1f}s, "
+              f"queue peak {ch.peak_lines} lines / {ch.peak_bytes} bytes, "
+              f"{ch.dropped_thinking} thinking lines dropped")
+        assert ch.dropped_thinking > 0  # the writes really backed up
+        assert ch.peak_lines <= svc.STREAM_QUEUE_MAX_LINES
+        assert ch.peak_bytes <= svc.STREAM_QUEUE_MAX_BYTES
+
+        sock.settimeout(10)
+        raw = b""
+        while chunk := sock.recv(65536):
+            raw += chunk
+    finally:
+        sock.close()
+        svc._sessions.reset(user)
+    # Chunked transfer encoding: keep only the JSON lines.
+    lines = [json.loads(ln) for ln in raw.split(b"\r\n") if ln.startswith(b"{")]
+    assert lines[-3:] == [
+        {"stage": "checking"},
+        {"delta": "GATED: Draft answer."},
+        {"done": True, "crisis": False},
+    ]
+    errors = [rec for rec in caplog.records if rec.levelno >= logging.ERROR]
+    assert errors == [], [rec.getMessage() for rec in errors]
