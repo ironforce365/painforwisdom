@@ -210,10 +210,99 @@ def _rationale_enabled() -> bool:
 _bg_tasks: set[asyncio.Task] = set()
 
 
-def _detach(coro, label: str) -> None:
+def _detach(coro, label: str) -> asyncio.Task:
     task = asyncio.create_task(coro, name=label)
     _bg_tasks.add(task)
     task.add_done_callback(_bg_tasks.discard)
+    return task
+
+
+# One turn of a user at a time (/turn and /turn/stream). Every turn resumes the
+# user's single agent session and ends by storing the new session id, writing
+# the inbox entry and writing memory; two turns of one user running at once
+# resume the same session in two CLI processes and the later store wins, so one
+# exchange drops out of the conversation. A turn takes its user's lock before
+# any work (compose, retrieval, generation) and keeps it until its session,
+# inbox entry and memory write are done or it failed. Turns of different users
+# never wait on each other. The lock is FIFO (asyncio.Lock), so turns of one
+# user run in arrival order. The wait counts against the waiting turn's own
+# budget (COACH_STREAM_BUDGET_S).
+MEMORY_HOLD_S = 30.0  # longest a detached memory write keeps its user's lock
+
+
+class _TurnHold:
+    """A held per-user turn lock. ``end`` releases it at once, or, given a task
+    still running (the detached memory write), when that task ends or after
+    MEMORY_HOLD_S, whichever comes first. Releasing twice is a no-op."""
+
+    def __init__(self, release) -> None:
+        self._release = release
+        self._released = False
+        self._timer: asyncio.TimerHandle | None = None
+
+    def release(self) -> None:
+        if self._released:
+            return
+        self._released = True
+        if self._timer is not None:
+            self._timer.cancel()
+        self._release()
+
+    def end(self, after: asyncio.Task | None = None) -> None:
+        if after is None or after.done():
+            self.release()
+            return
+        after.add_done_callback(lambda _t: self.release())
+        self._timer = asyncio.get_running_loop().call_later(MEMORY_HOLD_S, self.release)
+
+
+class _UserTurnLocks:
+    """Per-user turn locks. A user's entry exists only while one of their turns
+    holds or waits for the lock; the last one out drops it, so the map does not
+    grow with the number of users ever seen."""
+
+    def __init__(self) -> None:
+        # user_id -> [lock, number of turns holding or waiting]
+        self._entries: dict[str, list] = {}
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+    def waiting_or_running(self, user_id: str) -> int:
+        entry = self._entries.get(user_id)
+        return entry[1] if entry else 0
+
+    def _leave(self, user_id: str, entry: list) -> None:
+        entry[1] -= 1
+        if entry[1] == 0 and self._entries.get(user_id) is entry:
+            del self._entries[user_id]
+
+    async def acquire(self, user_id: str) -> _TurnHold:
+        """Wait for ``user_id``'s lock. Cancelled or timed out while waiting, the
+        turn leaves the queue and holds nothing."""
+        entry = self._entries.get(user_id)
+        if entry is None:
+            entry = self._entries[user_id] = [asyncio.Lock(), 0]
+        entry[1] += 1
+        try:
+            await entry[0].acquire()
+        except BaseException:
+            self._leave(user_id, entry)
+            raise
+
+        def _release() -> None:
+            entry[0].release()
+            self._leave(user_id, entry)
+
+        return _TurnHold(_release)
+
+
+_user_turns = _UserTurnLocks()
+
+
+async def _join_quietly(task: asyncio.Task) -> None:
+    """Wait for ``task`` without cancelling it if the waiter is cancelled."""
+    await asyncio.wait({task})
 
 
 # Rationale sanitizer: the streamed thinking is the model's reasoning, not its
@@ -300,7 +389,9 @@ _stream_sources: contextvars.ContextVar[list[str]] = contextvars.ContextVar(
 # (the model may not think, or the CLI may withhold the text), so the stage lines
 # are what tells a client the turn is alive. While generating or checking runs
 # with nothing else sent for STAGE_KEEPALIVE_S seconds, the current stage line
-# is repeated as a keep-alive. Stage lines are never answer text.
+# is repeated as a keep-alive; so is retrieving while the turn waits for the
+# user's previous turn to finish (`_user_turns`). Stage lines are never answer
+# text.
 STAGE_RETRIEVING = "retrieving"
 STAGE_GENERATING = "generating"
 STAGE_CHECKING = "checking"
@@ -314,11 +405,14 @@ def _stage_line(name: str) -> str:
 
 class _StageState:
     """The stage a /turn/stream turn is in; ``None`` outside a keep-alive stage
-    window (before the first stage, after the last one ended)."""
+    window (before the first stage, after the last one ended). ``waiting`` is
+    True while the turn waits for its user's previous turn; the current stage
+    (retrieving) is then kept alive too."""
 
     def __init__(self) -> None:
         self.current: str | None = None
         self.sent: list[str] = []
+        self.waiting = False
 
     def start(self, name: str) -> str | None:
         """Enter ``name``; return its line, or None if it was already sent."""
@@ -489,7 +583,8 @@ async def _run_stream_body(body, state: _StageState) -> AsyncIterator[str]:
     """Run ``body(channel)`` as its own task and yield the lines it emits.
 
     When no line arrives for STAGE_KEEPALIVE_S while ``state.current`` is
-    generating or checking, that stage line is sent again.
+    generating or checking, or while ``state.waiting``, that stage line is sent
+    again.
 
     The body is never cancelled from here: if the client goes away the turn
     still runs to its end (gate, guard, session store, inbox, memory) and only
@@ -544,7 +639,9 @@ async def _run_stream_body(body, state: _StageState) -> AsyncIterator[str]:
                 yield item
                 ch.task_done()
                 taken = False
-            elif state.current in _KEEPALIVE_STAGES:
+            elif state.current is not None and (
+                state.waiting or state.current in _KEEPALIVE_STAGES
+            ):
                 yield _stage_line(state.current)
     finally:
         if taken:
@@ -1016,6 +1113,31 @@ async def turn(t: Turn, background: BackgroundTasks) -> Reply:
     if hit is not None:
         return Reply(reply=hit.canned_reply, crisis=True)
 
+    # One turn of a user at a time (`_user_turns`). The wait for the user's
+    # previous turn counts against this turn's budget.
+    deadline = asyncio.get_running_loop().time() + _stream_budget_s()
+    try:
+        async with asyncio.timeout_at(deadline):
+            hold = await _user_turns.acquire(t.user_id)
+    except TimeoutError:
+        log.error("turn budget exceeded (%.0fs) waiting for the previous turn of user %s",
+                  _stream_budget_s(), t.user_id)
+        return Reply(reply=conn_trouble_reply(t.language_code), crisis=False)
+    memory_task: asyncio.Task | None = None
+    try:
+        reply, memory_task = await _turn_locked(t, deadline)
+        if memory_task is not None:
+            # The response waits for the write after it is sent, as before.
+            background.add_task(_join_quietly, memory_task)
+        return reply
+    finally:
+        # Held until the memory write ends: the next turn reads that memory.
+        hold.end(memory_task)
+
+
+async def _turn_locked(t: Turn, deadline: float) -> Tuple[Reply, asyncio.Task | None]:
+    """/turn once it holds its user's lock. Returns the reply and the detached
+    memory write, if one was started."""
     is_test = t.channel == "test"
     thread_id = _sessions.get(t.user_id) or t.user_id
     # Stream 2: match the incoming text against this thread's open validations
@@ -1041,11 +1163,13 @@ async def turn(t: Turn, background: BackgroundTasks) -> Reply:
         with perf_step("turn_total", gate=gate_enabled()):
             try:
                 with perf_step("agent_total"):
-                    # asyncio.timeout, NOT wait_for: wait_for runs the coroutine
-                    # in its own Task, whose context COPY would swallow the
-                    # doctrine/memory ContextVars _compose_turn_prompt sets for
-                    # the grounding gate. timeout() stays in this task's context.
-                    async with asyncio.timeout(_stream_budget_s()):
+                    # asyncio.timeout_at, NOT wait_for: wait_for runs the
+                    # coroutine in its own Task, whose context COPY would swallow
+                    # the doctrine/memory ContextVars _compose_turn_prompt sets
+                    # for the grounding gate. timeout_at() stays in this task's
+                    # context. The deadline is the turn's budget, which the wait
+                    # for the user's lock has already drawn on.
+                    async with asyncio.timeout_at(deadline):
                         reply_text, sources = await _chat_with_agent(t.user_id, t.text)
             except TimeoutError:
                 # Generation blew the budget (unreachable API → SDK retry storm,
@@ -1054,7 +1178,7 @@ async def turn(t: Turn, background: BackgroundTasks) -> Reply:
                 log.error("turn budget exceeded (%.0fs); failing fast", _stream_budget_s())
                 if detect_task:
                     detect_task.cancel()
-                return Reply(reply=conn_trouble_reply(t.language_code), crisis=False)
+                return Reply(reply=conn_trouble_reply(t.language_code), crisis=False), None
             if is_api_error_reply(reply_text):
                 # The draft IS a CLI API error, not coaching content. It must not
                 # reach the gate/guard (two more doomed LLM calls), the inbox, or
@@ -1062,7 +1186,7 @@ async def turn(t: Turn, background: BackgroundTasks) -> Reply:
                 log.error("agent draft is an API error; failing fast: %s", reply_text[:200])
                 if detect_task:
                     detect_task.cancel()
-                return Reply(reply=conn_trouble_reply(t.language_code), crisis=False)
+                return Reply(reply=conn_trouble_reply(t.language_code), crisis=False), None
             # Join validation-detect before the gate: both touch the pending
             # validations store for this thread, so they must not write it
             # concurrently. Generation dominates, so this await is effectively free.
@@ -1079,12 +1203,6 @@ async def turn(t: Turn, background: BackgroundTasks) -> Reply:
                     language_code=t.language_code,
                     persist=not is_test,  # gate runs; corpus/validation writes don't
                 )
-            # Conversation-only memory: persist the user's OWN words (mem0 extracts
-            # durable facts). Gate-on only; swallows failures inside. R3: runs as a
-            # response background task — the reply is sent first, the write happens
-            # after, so it never sits on the user's critical path.
-            if gate_enabled():
-                background.add_task(write_user_memory, t.user_id, t.text)
     finally:
         _turn_slug_text.reset(slug_text_token)
         _turn_doctrine_text.reset(doctrine_token)
@@ -1099,8 +1217,15 @@ async def turn(t: Turn, background: BackgroundTasks) -> Reply:
             assistant_text=reply_text,
             retrieved_sources=sources,
         )
+    # Conversation-only memory: persist the user's OWN words (mem0 extracts
+    # durable facts). Gate-on only; swallows failures inside. R3: a worker thread
+    # off the reply path, so it never sits on the user's critical path; the
+    # caller keeps the user's lock until it ends.
+    memory_task = None
+    if gate_enabled():
+        memory_task = _detach(asyncio.to_thread(write_user_memory, t.user_id, t.text), "memory_write")
     # Inbox keeps the clean reply; the client gets the debug canary appended.
-    return Reply(reply=reply_text + _debug_sources_footer(sources), crisis=False)
+    return Reply(reply=reply_text + _debug_sources_footer(sources), crisis=False), memory_task
 
 
 @app.post("/turn/stream")
@@ -1118,7 +1243,8 @@ async def turn_stream(t: Turn) -> StreamingResponse:
     The protocol, per case and with an example stream, is in
     services/coach/README.md. The body runs as a task of its own
     (`_run_stream_body`): a client that goes away stops the sending, not the
-    turn.
+    turn. One turn per user at a time (`_user_turns`): a turn waits, sending
+    retrieving keep-alives, until the user's previous turn has finished.
 
     The 'story' UX (2026-07-04 review, R7): the model's reasoning streams live as
     ``thinking`` chunks within a few seconds, so the user watches the coach think
@@ -1132,6 +1258,13 @@ async def turn_stream(t: Turn) -> StreamingResponse:
     inbox_root = Path(os.environ.get("COACH_INBOX_ROOT", "/vault/_inbox"))
     stage = _StageState()
 
+    def _fail(ch: _LineChannel, failure: str) -> None:
+        # Every caught failure ends the same way: canned delta, done with error.
+        stage.current = None
+        log.error("stream turn failed fast (%s) for user %s", failure, t.user_id)
+        ch.emit(json.dumps({"delta": conn_trouble_reply(t.language_code)}) + "\n")
+        ch.emit(json.dumps({"done": True, "crisis": False, "error": failure}) + "\n")
+
     async def _body(ch: _LineChannel) -> None:
         hit = check_message(t.text)
         if hit is not None:
@@ -1140,9 +1273,34 @@ async def turn_stream(t: Turn) -> StreamingResponse:
             return
 
         # First line of every non-crisis turn, handed to the server before any
-        # retrieval work starts.
+        # retrieval work starts, and before waiting for the user's previous turn.
         ch.emit(stage.start(STAGE_RETRIEVING))
         await ch.sent()
+        # One turn of a user at a time (`_user_turns`). The wait counts against
+        # this turn's budget; retrieving is kept alive while it lasts.
+        deadline = asyncio.get_running_loop().time() + _stream_budget_s()
+        stage.waiting = True
+        hold: _TurnHold | None = None
+        try:
+            async with asyncio.timeout_at(deadline):
+                hold = await _user_turns.acquire(t.user_id)
+        except TimeoutError:
+            pass
+        finally:
+            stage.waiting = False
+        if hold is None:  # the budget ran out while waiting
+            _fail(ch, "budget_exceeded")
+            return
+        after: list[asyncio.Task] = []
+        try:
+            await _locked(ch, deadline, after)
+        finally:
+            # Held until the detached memory write ends: the next turn reads it.
+            hold.end(after[0] if after else None)
+
+    async def _locked(ch: _LineChannel, deadline: float, after: list) -> None:
+        """The turn once it holds its user's lock; a memory write it starts is
+        appended to ``after``."""
         is_test = t.channel == "test"
         thread_id = _sessions.get(t.user_id) or t.user_id
         # Stream 2: incoming text vs this thread's open validations (see /turn).
@@ -1177,9 +1335,11 @@ async def turn_stream(t: Turn) -> StreamingResponse:
             try:
                 # Generation time only: lines are queued for the response without
                 # waiting for the client, so a slow reader never stretches it and
-                # the budget's cancellation always lands inside this block.
+                # the budget's cancellation always lands inside this block. The
+                # deadline is the turn's budget, which the wait for the user's
+                # lock has already drawn on.
                 with perf_step("agent_stream", gate=buffered):
-                    async with asyncio.timeout(_stream_budget_s()):
+                    async with asyncio.timeout_at(deadline):
                         async for item in _stream_agent(t.user_id, t.text):
                             if isinstance(item, tuple) and item and item[0] == "stage":
                                 if item[1] == STAGE_GENERATING:
@@ -1229,14 +1389,11 @@ async def turn_stream(t: Turn) -> StreamingResponse:
                 failure = "api_unreachable"
 
             if failure is not None:
-                stage.current = None
-                log.error("stream turn failed fast (%s) for user %s", failure, t.user_id)
                 if detect_task:
                     detect_task.cancel()
                 # No gate/guard (doomed LLM calls on error text), no memory write,
                 # no inbox entry — an error turn is not a coaching turn.
-                ch.emit(json.dumps({"delta": conn_trouble_reply(t.language_code)}) + "\n")
-                ch.emit(json.dumps({"done": True, "crisis": False, "error": failure}) + "\n")
+                _fail(ch, failure)
                 return
 
             # Rationale done → flush any held-back tail before the answer arrives.
@@ -1279,7 +1436,9 @@ async def turn_stream(t: Turn) -> StreamingResponse:
             # off the reply path so the `done` line (and the bot's finalize) never
             # waits on the ~6s mem0 extraction. Gate-on only; swallows failures.
             if gate_enabled() and not is_test:
-                _detach(asyncio.to_thread(write_user_memory, t.user_id, t.text), "memory_write")
+                after.append(_detach(
+                    asyncio.to_thread(write_user_memory, t.user_id, t.text), "memory_write"
+                ))
         finally:
             _turn_slug_text.reset(slug_text_token)
             _turn_doctrine_text.reset(doctrine_token)
