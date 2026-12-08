@@ -77,6 +77,19 @@ for (const [width, height] of [[1280, 720], [3440, 1440]]) {
       await expect(page.getByTestId('status-blog')).toHaveText('unpublished', { timeout: 15_000 });
       await shoot(page, `blog-unpublished-${width}`);
     });
+
+    test('shot publish saved', async ({ page, errors }) => {
+      errors.allow(/status of 404.*\/asset\//); // the fixture package names a video that does not exist
+      freshServerState();
+      await page.goto('/#/runs/fx-published/output');
+      await page.getByTestId('output-nav-youtube').click();
+      await page.getByTestId('field-youtube-title').fill('A saved title');
+      await page.getByTestId('field-youtube-description').fill('Saved from the publish panel.');
+      await page.getByTestId('save-youtube').click();
+      await expect(page.getByTestId('publish-notice-youtube')).toHaveText('Saved');
+      await expect(page.getByTestId('save-youtube')).toBeDisabled();
+      await shoot(page, `publish-saved-${width}`);
+    });
   });
 }
 

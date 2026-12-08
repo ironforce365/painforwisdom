@@ -237,6 +237,7 @@ function buildForm(first, env) {
     env.changed();
   };
   const act = (request, done) => {
+    env.writing(); // package reads already on their way may be answered after this write: the view drops them
     busy = true;
     notice.textContent = '';
     if (request.publishing) going(true); // before the answer: the request itself can take a moment
@@ -247,7 +248,10 @@ function buildForm(first, env) {
       done();
       env.runChanged();
       return env.setPackage(pkg);
-    }, (e) => show(reasonOf(e))).finally(() => {
+    }, (e) => {
+      show(reasonOf(e));
+      env.reloadPublish(); // refused, so nothing changed, but the reads it made stale were dropped: read again
+    }).finally(() => {
       busy = false;
       env.changed();
     });
@@ -350,12 +354,14 @@ function prepareEls(env, target, prep) {
   const prepare = button(`Prepare the ${targetLabel(target)} package`, { class: 'btn primary', 'data-testid': `prepare-${target}` }, 'pen');
   prepare.addEventListener('click', () => {
     prepare.disabled = true;
+    env.writing();
     env.api.preparePackage(env.runId, target).then(() => {
       env.runChanged();
       return env.reloadPublish();
     }, (e) => {
       error.textContent = reasonOf(e).join('; ');
       prepare.disabled = false;
+      return env.reloadPublish(); // the reads it made stale were dropped: read again
     });
   });
   return [title, el('p', { class: 'pub-reason' }, 'This run has no package yet. Prepare builds one from the run\'s files; nothing is published.'), prepare, error];
