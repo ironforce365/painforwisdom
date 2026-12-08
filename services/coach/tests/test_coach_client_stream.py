@@ -203,3 +203,138 @@ def test_stream_under_the_turn_limit_is_unchanged():
     items = list(CoachClient(BASE, turn_limit_s=5.0).stream_turn("1", "hi"))
 
     assert items == [("thinking", "Weighing it."), "The answer."]
+
+
+class _StallingStream(httpx.SyncByteStream):
+    """A response body that sends one keep-alive, then stalls: no next line ever
+    comes. Its read blocks until close() is called (or a 10 s safety cap), the
+    way a socket read wakes when its connection is shut down."""
+
+    def __init__(self):
+        import threading
+
+        self._closed = threading.Event()
+        self.closed_at: float | None = None
+
+    def __iter__(self):
+        yield b'{"stage": "retrieving"}\n'
+        self._closed.wait(10.0)  # stalled until closed
+        # A closed connection ends the body (EOF); no further line arrives.
+
+    def close(self):
+        import time
+
+        if self.closed_at is None:
+            self.closed_at = time.monotonic()
+        self._closed.set()
+
+
+def _stalling_client(turn_limit_s: float):
+    stream = _StallingStream()
+    cc = CoachClient(BASE, token="", turn_limit_s=turn_limit_s)
+    cc._client = httpx.Client(
+        base_url=BASE,
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, stream=stream)),
+    )
+    return cc, stream
+
+
+def _reset_metrics(monkeypatch):
+    from telegram_bot import metrics
+
+    monkeypatch.setattr(metrics.recorder, "_latencies", [])
+    monkeypatch.setattr(metrics.recorder, "_outcomes", {"ok": 0, "timeout": 0, "down": 0})
+    return metrics.recorder
+
+
+def test_turn_limit_closes_a_stalled_stream_and_records_a_timeout(monkeypatch):
+    """The coach sends one line, then nothing. At turn_limit_s the reader closes
+    the stream itself, so the reading thread returns right after the limit (not
+    at a next line, which never comes), with TurnTimeout, and the turn is
+    recorded once as a timeout."""
+    import threading
+    import time
+
+    from telegram_bot.coach_client import TurnTimeout
+
+    recorder = _reset_metrics(monkeypatch)
+    cc, stream = _stalling_client(turn_limit_s=0.2)
+    result = {}
+
+    def _read():
+        try:
+            result["items"] = list(cc.stream_turn("1", "hi"))
+        except BaseException as exc:  # noqa: BLE001 - the test inspects it
+            result["exc"] = exc
+        result["returned_at"] = time.monotonic()
+
+    t0 = time.monotonic()
+    reader = threading.Thread(target=_read, daemon=True)
+    reader.start()
+    reader.join(timeout=5.0)
+
+    assert not reader.is_alive(), "reader still blocked on the stalled stream"
+    assert isinstance(result.get("exc"), TurnTimeout)
+    assert 0.2 <= result["returned_at"] - t0 < 1.0  # the stall would last 10 s
+    assert stream.closed_at is not None and stream.closed_at - t0 >= 0.2
+    assert recorder._outcomes == {"ok": 0, "timeout": 1, "down": 0}
+    assert len(recorder._latencies) == 1 and recorder._latencies[0] >= 0.2
+
+
+def test_a_turn_abandoned_past_the_limit_is_recorded_once_as_timeout(monkeypatch):
+    """A caller that stops reading after the limit (bot.py at its own deadline)
+    throws TurnTimeout into, or closes, a generator suspended on a chunk: the
+    turn is still recorded, once, as a timeout."""
+    import time
+
+    import pytest
+
+    from telegram_bot.coach_client import TurnTimeout
+
+    def _body():
+        yield b'{"delta": "partial"}\n'
+        time.sleep(0.3)
+        yield b'{"done": true}\n'
+
+    for end in ("throw", "close"):
+        recorder = _reset_metrics(monkeypatch)
+        cc = CoachClient(BASE, token="", turn_limit_s=0.1)
+        cc._client = httpx.Client(
+            base_url=BASE,
+            transport=httpx.MockTransport(lambda req: httpx.Response(200, content=_body())),
+        )
+        it = cc.stream_turn("1", "hi")
+        assert next(it) == "partial"
+        time.sleep(0.15)  # past the limit, generator suspended at its yield
+        if end == "throw":
+            with pytest.raises(TurnTimeout):
+                it.throw(TurnTimeout(0.1))
+        else:
+            it.close()
+        assert recorder._outcomes == {"ok": 0, "timeout": 1, "down": 0}, end
+        assert len(recorder._latencies) == 1, end
+
+
+def test_a_turn_stopped_early_before_the_limit_is_not_recorded(monkeypatch):
+    """Unchanged: a caller that stops reading before the limit records nothing."""
+    recorder = _reset_metrics(monkeypatch)
+    body = _ndjson({"delta": "a"}, {"delta": "b"}, {"done": True})
+    cc = CoachClient(BASE, token="", turn_limit_s=5.0)
+    cc._client = httpx.Client(
+        base_url=BASE,
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, content=body)),
+    )
+    it = cc.stream_turn("1", "hi")
+    assert next(it) == "a"
+    it.close()
+    assert recorder._outcomes == {"ok": 0, "timeout": 0, "down": 0}
+
+
+@respx.mock
+def test_a_completed_turn_is_recorded_once_as_ok(monkeypatch):
+    recorder = _reset_metrics(monkeypatch)
+    respx.post(f"{BASE}/turn/stream").mock(
+        return_value=httpx.Response(200, content=_ndjson({"delta": "x"}, {"done": True}))
+    )
+    assert list(CoachClient(BASE, turn_limit_s=5.0).stream_turn("1", "hi")) == ["x"]
+    assert recorder._outcomes == {"ok": 1, "timeout": 0, "down": 0}
