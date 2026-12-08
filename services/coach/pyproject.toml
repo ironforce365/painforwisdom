@@ -3,7 +3,7 @@ name = "painforwisdom-coach"
 version = "0.1.15"
 requires-python = ">=3.11"
 dependencies = [
-  "claude-agent-sdk>=0.2.87",
+  "claude-agent-sdk>=0.2.189",
   "python-telegram-bot[ext]>=22.0",
   "faster-whisper>=1.0.3",
   "av<19",
@@ -35,6 +35,9 @@ test = [
 asyncio_mode = "auto"
 testpaths = ["tests"]
 pythonpath = ["."]
+markers = [
+  "integration: uses a server, a subprocess or an external binary",
+]
 
 [build-system]
 requires = ["setuptools>=68"]

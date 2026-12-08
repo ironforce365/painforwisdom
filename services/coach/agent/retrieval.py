@@ -19,6 +19,8 @@ import os
 import threading
 from pathlib import Path
 
+from shared.perf import perf_step
+
 log = logging.getLogger("coach.retrieval")
 
 _retriever = None  # process-wide singleton; built lazily on first turn
@@ -113,14 +115,21 @@ def search_vault_warm(query: str, *, doctrine: bool) -> list[dict]:
     pre-retrieval, so a mid-turn dig-deeper never re-pays the cold cross-encoder
     load the per-turn MCP stdio subprocess incurred (~30s/call). Never raises: a
     retrieval failure degrades to no results rather than taking down the turn.
+
+    Emits ``perf step=search_vault ms=<n> chunks=<n>``, plus
+    ``error=<ExceptionClass>`` when the call failed (numbers and class names only).
     """
-    try:
-        retriever = _get_doctrine_retriever() if doctrine else _get_retriever()
-        nodes = retriever.retrieve(query)
-    except Exception:
-        log.exception("warm search_vault retrieval failed; returning no results")
-        return []
-    return [_node_to_dict(n) for n in nodes]
+    with perf_step("search_vault") as fields:
+        fields["chunks"] = 0
+        try:
+            retriever = _get_doctrine_retriever() if doctrine else _get_retriever()
+            results = [_node_to_dict(n) for n in retriever.retrieve(query)]
+        except Exception as exc:
+            fields["error"] = type(exc).__name__
+            log.exception("warm search_vault retrieval failed; returning no results")
+            return []
+        fields["chunks"] = len(results)
+        return results
 
 
 def format_vault_context(results: list[dict]) -> str:
@@ -159,13 +168,19 @@ def retrieve_for_turn_rich(text: str) -> tuple[str, list[str], dict[str, str]]:
 
     Never raises: a retrieval failure degrades the turn to no-context (the system
     prompt handles "nothing relevant") rather than taking down the coach.
+
+    Emits ``perf step=vault_retrieve ms=<n> chunks=<n>``, plus
+    ``error=<ExceptionClass>`` when retrieval failed (numbers and class names only).
     """
-    try:
-        nodes = _get_retriever().retrieve(text)
-    except Exception:
-        log.exception("vault pre-retrieval failed; proceeding without context")
-        return "", [], {}
-    results = [_node_to_dict(n) for n in nodes]
+    with perf_step("vault_retrieve") as fields:
+        fields["chunks"] = 0
+        try:
+            results = [_node_to_dict(n) for n in _get_retriever().retrieve(text)]
+        except Exception as exc:
+            fields["error"] = type(exc).__name__
+            log.exception("vault pre-retrieval failed; proceeding without context")
+            return "", [], {}
+        fields["chunks"] = len(results)
     slugs = [r["source"] for r in results if r.get("source")]
     slug_text: dict[str, str] = {}
     for r in results:
@@ -207,18 +222,30 @@ def format_doctrine_context(results: list[dict]) -> str:
     )
 
 
-def retrieve_doctrine_for_turn(text: str) -> tuple[str, list[str], str]:
+def retrieve_doctrine_for_turn(
+    text: str, *, stats: dict | None = None
+) -> tuple[str, list[str], str]:
     """Retrieve distilled doctrine for a turn → (block, slugs, joined_text).
 
     ``joined_text`` is the concatenated principle text for the grounding judge's
     D1 source. Never raises: a failure (e.g. no doctrine index yet) degrades to
     empty, and the system prompt handles "nothing relevant".
+
+    ``stats``, when given, receives ``chunks`` (number of retrieved chunks) and,
+    on a swallowed failure, ``error`` (the exception class name). The caller puts
+    them on the ``doctrine_retrieve`` perf line, so a failed retrieval is visible
+    there instead of only as a traceback. Numbers and class names only.
     """
+    if stats is None:
+        stats = {}
+    stats["chunks"] = 0
     try:
         nodes = _get_doctrine_retriever().retrieve(text)
-    except Exception:
+    except Exception as exc:
+        stats["error"] = type(exc).__name__
         log.exception("doctrine pre-retrieval failed; proceeding without doctrine")
         return "", [], ""
+    stats["chunks"] = len(nodes)
     results = [_node_to_dict(n) for n in nodes]
     slugs = [r["source"] for r in results if r.get("source")]
     texts = [(r.get("text") or "").strip() for r in results]
