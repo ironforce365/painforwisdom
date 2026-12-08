@@ -166,8 +166,9 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
   behaves as the mem0ai 2.0.4 source reads (misses or ranks lower the newest facts, never errors),
   and that the chained writes keep facts free of duplicates; (3) that the scheduler's handling of
   the 409 (logged with a traceback as a failed generation) is quiet enough in the bot logs, and
-  that a skipped outreach is not sent later when it should not be; (4) how long a real `/restart`
-  waits during a running turn and whether the bot user sees that wait; (5) that the Telegram bot's
+  that a skipped outreach is not sent later when it should not be; (4) that a real `/restart`
+  during a running turn answers at once and the background reset lands after that turn, with
+  the next message on a fresh session; (5) that the Telegram bot's
   stream close at its 240 s limit is seen by the coach while the turn waits, so the resend is the
   only turn that runs. Check after the coach ship, on the sandbox profile with `channel: "test"`
   turns: two turns of one user a few seconds apart (the second starts as the first sends `done`);

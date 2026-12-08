@@ -6,8 +6,9 @@ as test_agent_turn_serialization.py; TestClient cannot show a client leaving).
   the user does not wait for it. Memory writes of one user still run in order.
 - /outreach takes the lock; while a turn of the user runs or waits it is
   skipped (409), not queued.
-- /reset takes the lock: it waits for the running turn (bounded by
-  RESET_WAIT_S) and for its memory write, then resets.
+- /reset answers at once. With a turn or memory write of the user in flight
+  it resets in the background under the lock, once they end (bounded by
+  RESET_WAIT_S); with nothing in flight it resets before answering.
 - A /turn/stream turn still waiting for the lock when its client leaves is
   dropped: no agent run, no inbox entry, no memory write; it leaves the queue.
   /turn (non-stream) keeps running in that case.
@@ -291,11 +292,14 @@ def test_outreach_with_no_turn_runs_under_the_lock(server, monkeypatch):
         svc._sessions.reset(user)
 
 
-def test_reset_waits_for_the_running_turn(server, monkeypatch):
-    """/reset during a running turn waits until the turn has stored its
-    session, written its inbox entry and its memory, then resets: the session
-    is gone and the memory delete comes after the turn's memory write."""
-    user = "reset-waits"
+def test_reset_during_a_running_turn_answers_at_once_and_resets_after_it(server, monkeypatch):
+    """/reset during a running turn answers at once (the bot awaits it inline
+    and handles updates one at a time, so it must not wait) with pending true.
+    The reset itself runs once the turn has stored its session, written its
+    inbox entry and its memory: the session is gone and the memory delete comes
+    after the turn's memory write. A message sent after the reply runs after the
+    reset, on a fresh session."""
+    user = "reset-pending"
     coach = Coach(monkeypatch, slow_gen={"A": 0.8}, slow_memory={"A": 0.5})
     try:
         a = threading.Thread(target=_stream, args=(server, user, "A"))
@@ -303,23 +307,42 @@ def test_reset_waits_for_the_running_turn(server, monkeypatch):
         _wait_for(lambda: ("agent start", "A") in coach.events)
         t = time.monotonic()
         r = httpx.post(f"{server}/reset", timeout=10, json={"user_id": user})
-        waited = time.monotonic() - t
+        answered = time.monotonic() - t
+        b = _stream(server, user, "B")
         a.join(timeout=10)
         _wait_for(_idle)
-        print(f"\nreset during a running turn returned after {waited:.2f}s; events: {coach.events}")
-        assert r.json() == {"status": "reset", "user_id": user}
-        assert 0.9 <= waited < 3.0, waited
+        print(f"\nreset during a running turn answered after {answered:.2f}s; "
+              f"events: {coach.events}")
+        assert r.json() == {"status": "reset", "user_id": user, "pending": True}
+        assert answered < 0.3, answered
         ev = coach.events
-        assert ev.index(("memory deleted", user)) > ev.index(("memory", "A"))
-        assert ev.index(("memory deleted", user)) > ev.index(("inbox", "A"))
-        assert svc._sessions.get(user) is None
+        deleted = ev.index(("memory deleted", user))
+        assert deleted > ev.index(("memory", "A"))
+        assert deleted > ev.index(("inbox", "A"))
+        assert deleted < ev.index(("agent start", "B"))
+        assert coach.resumed["B"] is None  # fresh thread after the reset
+        assert _lines(b)[-1] == DONE
     finally:
         svc._sessions.reset(user)
 
 
-def test_reset_wait_is_bounded(server, monkeypatch):
-    """A turn that runs past RESET_WAIT_S: the reset stops waiting at the bound
-    and resets anyway."""
+def test_reset_with_nothing_running_resets_before_answering(server, monkeypatch):
+    user = "reset-idle"
+    coach = Coach(monkeypatch)
+    svc._sessions.set(user, "sid-old")
+    try:
+        r = httpx.post(f"{server}/reset", timeout=10, json={"user_id": user})
+        assert r.json() == {"status": "reset", "user_id": user}
+        assert ("memory deleted", user) in coach.events
+        assert svc._sessions.get(user) is None
+        _wait_for(_idle)
+    finally:
+        svc._sessions.reset(user)
+
+
+def test_background_reset_wait_is_bounded(server, monkeypatch):
+    """A turn that runs past RESET_WAIT_S: the background reset stops waiting
+    at the bound and resets anyway."""
     user = "reset-bounded"
     monkeypatch.setattr(svc, "RESET_WAIT_S", 0.3)
     coach = Coach(monkeypatch, slow_gen={"A": 1.5})
@@ -329,11 +352,12 @@ def test_reset_wait_is_bounded(server, monkeypatch):
         _wait_for(lambda: ("agent start", "A") in coach.events)
         t = time.monotonic()
         r = httpx.post(f"{server}/reset", timeout=10, json={"user_id": user})
+        assert r.json()["pending"] is True
+        _wait_for(lambda: ("memory deleted", user) in coach.events)
         waited = time.monotonic() - t
         a.join(timeout=10)
         _wait_for(_idle)
-        print(f"\nreset bounded at 0.3 s returned after {waited:.2f}s")
-        assert r.json() == {"status": "reset", "user_id": user}
+        print(f"\nbackground reset bounded at 0.3 s ran after {waited:.2f}s")
         assert 0.25 <= waited < 1.0, waited
         ev = coach.events
         assert ev.index(("memory deleted", user)) < ev.index(("agent end", "A"))

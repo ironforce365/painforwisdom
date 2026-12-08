@@ -233,9 +233,10 @@ def _detach(coro, label: str) -> asyncio.Task:
 # against the waiting turn's own budget (COACH_STREAM_BUDGET_S).
 #
 # /outreach is skipped (409) while a turn of its user runs or waits, and holds
-# the lock while it runs. /reset waits for the lock (at most RESET_WAIT_S) and
-# for the user's memory write, then resets.
-RESET_WAIT_S = 180.0  # longest /reset waits for the user's running turn
+# the lock while it runs. /reset answers at once; when a turn or memory write of
+# the user is in flight it resets in the background once they end (at most
+# RESET_WAIT_S), under the lock.
+RESET_WAIT_S = 180.0  # longest a background reset waits for the user's turn
 MEMORY_CHAIN_WAIT_S = 30.0  # longest a memory write waits for the previous one
 
 
@@ -1623,28 +1624,56 @@ async def reset(t: ResetRequest) -> dict:
     longer remembers them. Conversation-log clearing happens bot-side. The vault
     inbox is intentionally NOT touched (it feeds the content pipeline).
 
-    Takes the user's turn lock first, so a reset never lands mid-turn: it waits
-    for the running turn (and the turns queued before it) and then for the
-    user's memory write, at most RESET_WAIT_S in all. Past that bound it resets
-    anyway, without the lock (logged)."""
+    The reset runs under the user's turn lock, so it never lands mid-turn. It
+    never makes the caller wait for a turn: the Telegram bot awaits this call
+    inline and handles updates one at a time, so a wait here would stall every
+    user. With nothing of the user running (no turn, outreach or memory write)
+    it resets at once and answers ``{"status": "reset", ...}``, as before.
+    Otherwise it answers at once with ``"pending": true`` and resets in the
+    background (`_reset_when_free`); it has already joined the lock queue then,
+    so a message sent after the reply runs after the reset."""
+    user_id = t.user_id
+    if _user_turns.waiting_or_running(user_id) or user_id in _memory_writes:
+        _detach(_reset_when_free(user_id), "reset")
+        await asyncio.sleep(0)  # the reset takes its place in the lock queue
+        return {"status": "reset", "user_id": user_id, "pending": True}
+    # Nobody holds or waits for the lock, so this does not wait.
+    hold = await _user_turns.acquire(user_id)
+    try:
+        await _reset_now(user_id)
+    finally:
+        hold.release()
+    return {"status": "reset", "user_id": user_id}
+
+
+async def _reset_now(user_id: str) -> None:
+    _sessions.reset(user_id)
+    await asyncio.to_thread(delete_user_memory, user_id)
+
+
+async def _reset_when_free(user_id: str) -> None:
+    """A reset requested while the user had a turn running or waiting, or a
+    memory write in flight: wait for the lock (the turns queued before it) and
+    for the memory write, at most RESET_WAIT_S in all, then reset under the lock.
+    Past the bound it resets anyway, without the lock (logged)."""
     deadline = asyncio.get_running_loop().time() + RESET_WAIT_S
     hold: _TurnHold | None = None
     try:
         async with asyncio.timeout_at(deadline):
-            hold = await _user_turns.acquire(t.user_id)
-            pending = _memory_writes.get(t.user_id)
+            hold = await _user_turns.acquire(user_id)
+            pending = _memory_writes.get(user_id)
             if pending is not None:
                 await asyncio.wait({pending})  # never cancels the write
     except TimeoutError:
         log.warning("reset of user %s waited %.0fs for the running turn; resetting anyway",
-                    t.user_id, RESET_WAIT_S)
+                    user_id, RESET_WAIT_S)
     try:
-        _sessions.reset(t.user_id)
-        await asyncio.to_thread(delete_user_memory, t.user_id)
+        await _reset_now(user_id)
+    except Exception:  # noqa: BLE001 - detached: log, never raise into the loop
+        log.exception("background reset of user %s failed", user_id)
     finally:
         if hold is not None:
             hold.release()
-    return {"status": "reset", "user_id": t.user_id}
 
 
 @app.get("/health")

@@ -134,11 +134,15 @@ Rules for clients:
   (the message reset their inactivity clock). Otherwise the outreach holds the lock while it
   runs, and a message that arrives meanwhile waits for it (the wait counts against that turn's
   budget).
-- `POST /reset` takes the same lock: it waits for the running turn (and turns queued before it)
-  and for that user's memory write, then drops the session and deletes the memory, so a reset
-  never lands mid-turn. The wait is bounded by `RESET_WAIT_S` (180 s); past it the reset goes
-  ahead without the lock (logged as a warning). The reply is unchanged:
-  `{"status": "reset", "user_id": ...}`.
+- `POST /reset` answers at once and never makes its caller wait for a turn: the bot awaits it
+  inline and handles updates one at a time, so a wait would stall every user. With no turn,
+  outreach or memory write of that user in flight it drops the session and deletes the memory
+  under the lock and answers `{"status": "reset", "user_id": ...}` (unchanged). Otherwise it
+  answers `{"status": "reset", "user_id": ..., "pending": true}` and resets in the background:
+  it has already joined the lock queue, so it runs after the running turn (and turns queued
+  before it) and its memory write, and before any message sent after the reply. A reset never
+  lands mid-turn. The background wait is bounded by `RESET_WAIT_S` (180 s); past it the reset
+  goes ahead without the lock (logged as a warning).
 
 The line sequence per case:
 
