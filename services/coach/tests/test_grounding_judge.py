@@ -175,3 +175,191 @@ def test_block_without_a_line_for_the_grounded_claim(monkeypatch):
     ]}) + "\nQUESTIONS:\nc2: Were you testing yourself out there?\n"
     verdicts, _ = _judge(monkeypatch, reply)
     assert [v.question for v in verdicts] == [None, "Were you testing yourself out there?"]
+
+
+# ---- follow-up review of PR #204: a question belongs to exactly its claim ---
+
+
+def _verdict_json(ids):
+    return json.dumps({"verdicts": [
+        {"claim_id": cid, "derived_type": "fact", "grounded": False, "grounded_by": [],
+         "contradicts": False, "rationale": ""} for cid in ids]})
+
+
+def _judge_ids(monkeypatch, ids, reply):
+    claims = [Claim(id=cid, type=ClaimType.FACT, text=f"text {cid}.", cites=["M1"]) for cid in ids]
+    monkeypatch.setattr(gj, "call_llm", lambda **kw: reply)
+    return {v.claim_id: v.question for v in gj.judge_claims(claims, _SOURCES)}
+
+
+def test_colon_in_claim_id_never_files_a_question_under_its_prefix(monkeypatch):
+    # The review's draft: before the fix c1 got "a: Did you quit your job in March?".
+    ids = ["c1:a", "c1"]
+    reply = _verdict_json(ids) + (
+        "\nQUESTIONS:\nc1:a: Did you quit your job in March?\nc1: Did you move to Madrid?\n")
+    assert _judge_ids(monkeypatch, ids, reply) == {"c1:a": None, "c1": "Did you move to Madrid?"}
+
+
+def test_colon_line_alone_gives_the_prefix_claim_nothing(monkeypatch):
+    ids = ["c1:a", "c1"]
+    reply = _verdict_json(ids) + "\nQUESTIONS:\nc1:a: Did you quit your job in March?\n"
+    assert _judge_ids(monkeypatch, ids, reply) == {"c1:a": None, "c1": None}
+
+
+@pytest.mark.parametrize("line", [
+    "c1|a: Did you quit your job in March?",
+    "c1:a | Did you quit your job in March?",
+    "c1:x: Did you quit your job in March?",     # an id the draft does not have
+])
+def test_line_whose_whole_id_is_not_a_draft_id_is_dropped(monkeypatch, line):
+    ids = ["c1"]
+    reply = _verdict_json(ids) + "\nQUESTIONS:\n" + line + "\n"
+    assert _judge_ids(monkeypatch, ids, reply) == {"c1": None}
+
+
+def test_prefix_id_does_not_take_the_longer_ids_question(monkeypatch):
+    ids = ["c1", "c10"]
+    reply = _verdict_json(ids) + (
+        "\nQUESTIONS:\nc10: Did you sleep ten hours?\nc1: Did you sleep at all?\n")
+    assert _judge_ids(monkeypatch, ids, reply) == {
+        "c1": "Did you sleep at all?", "c10": "Did you sleep ten hours?"}
+    only_c10 = _verdict_json(ids) + "\nQUESTIONS:\nc10: Did you sleep ten hours?\n"
+    assert _judge_ids(monkeypatch, ids, only_c10) == {"c1": None, "c10": "Did you sleep ten hours?"}
+
+
+def test_parse_questions_only_files_safe_known_ids():
+    text = "c1:a: x y?\nc2: Is it so?\nc9: Who is it?\nc 1: Was it?\n"
+    assert gj.parse_questions(text) == {"c2": "Is it so?", "c9": "Who is it?"}
+    assert gj.parse_questions(text, ["c1:a", "c2"]) == {"c2": "Is it so?"}
+
+
+_SHAPES = [
+    "1. c1: Was lap 3 your fastest?\n2. c2: Were you testing yourself?",
+    "1) c1: Was lap 3 your fastest?\n2) c2: Were you testing yourself?",
+    "**c1**: Was lap 3 your fastest?\n**c2**: Were you testing yourself?",
+    "**c1:** Was lap 3 your fastest?\n**c2:** Were you testing yourself?",
+    "<c1>: Was lap 3 your fastest?\n<c2>: Were you testing yourself?",
+    "<c1>: <Was lap 3 your fastest?>\n<c2>: <Were you testing yourself?>",
+    "[c1] Was lap 3 your fastest?\n[c2] Were you testing yourself?",
+    "[c1]: Was lap 3 your fastest?\n[c2]: Were you testing yourself?",
+    "c1 — Was lap 3 your fastest?\nc2 — Were you testing yourself?",   # em dash
+    "c1 – Was lap 3 your fastest?\nc2 – Were you testing yourself?",   # en dash
+    "- **c1**: Was lap 3 your fastest?\n* [c2] Were you testing yourself?",
+]
+
+
+@pytest.mark.parametrize("block", _SHAPES)
+def test_question_line_shapes_are_parsed(monkeypatch, block):
+    good, _ = _judge(monkeypatch, _VERDICT_JSON)
+    verdicts, _ = _judge(monkeypatch, _VERDICT_JSON + "\nQUESTIONS:\n" + block + "\n")
+    assert _decision_fields(verdicts) == _decision_fields(good)
+    assert [v.question for v in verdicts] == ["Was lap 3 your fastest?", "Were you testing yourself?"]
+
+
+@pytest.mark.parametrize("marker", ["QUESTIONS: ", "**QUESTIONS:** ", "Questions: "])
+def test_marker_and_first_line_on_one_line(monkeypatch, marker):
+    good, _ = _judge(monkeypatch, _VERDICT_JSON)
+    reply = _VERDICT_JSON + "\n" + marker + "c1: Was lap 3 your fastest?\nc2: Were you testing yourself?\n"
+    verdicts, _ = _judge(monkeypatch, reply)
+    assert _decision_fields(verdicts) == _decision_fields(good)
+    assert [v.question for v in verdicts] == ["Was lap 3 your fastest?", "Were you testing yourself?"]
+
+
+def test_inline_marker_with_a_brace_keeps_the_verdicts(monkeypatch):
+    good, _ = _judge(monkeypatch, _VERDICT_JSON)
+    reply = _VERDICT_JSON + "\nQUESTIONS: c1: Was {lap 3} your fastest?\nc2: }}{{\n"
+    verdicts, _ = _judge(monkeypatch, reply)
+    assert _decision_fields(verdicts) == _decision_fields(good)
+    assert verdicts[0].question == "Was {lap 3} your fastest?"
+
+
+@pytest.mark.parametrize("line", [
+    "1. c1:a: Did you quit your job in March?",
+    "**c1:a**: Did you quit your job in March?",
+    "**c1:a:** Did you quit your job in March?",
+    "<c1:a>: Did you quit your job in March?",
+    "<c1:a>: <Did you quit your job in March?>",
+    "[c1:a] Did you quit your job in March?",
+    "c1:a — Did you quit your job in March?",
+    "c1:a – Did you quit your job in March?",
+    "QUESTIONS: c1:a: Did you quit your job in March?",
+])
+def test_every_shape_keeps_the_whole_id_rule(monkeypatch, line):
+    ids = ["c1:a", "c1"]
+    block = line if line.startswith("QUESTIONS:") else "QUESTIONS:\n" + line
+    reply = _verdict_json(ids) + "\n" + block + "\n"
+    assert _judge_ids(monkeypatch, ids, reply) == {"c1:a": None, "c1": None}
+
+
+@pytest.mark.parametrize("line, expected", [
+    ("[c1] Was lap 3 your fastest?", {"c1": "Was lap 3 your fastest?"}),
+    ("[c10] Was lap 3 your fastest?", {}),
+    ("c1 — c10 — Was it?", {"c1": "c10 — Was it?"}),   # filed; the gate rejects it (opens with a draft id)
+    ("c1-a — Was it hard?", {}),                                # hyphen is an id char
+    ("c1:Was it hard?", {}),                                         # no space after the separator
+])
+def test_parse_questions_shapes_with_known_ids(line, expected):
+    assert gj.parse_questions(line, ["c1", "c2"]) == expected
+
+
+# ---- review of PR #212: leading separators, bold id after an inline marker --
+
+
+@pytest.mark.parametrize("line", [
+    "[c1] - Did you quit?",
+    "c1: — Did you quit?",
+    "c1: – Did you quit?",
+    "c1: - Did you quit?",
+    "**c1**: | Did you quit?",
+])
+def test_leading_separator_before_the_question_is_removed(monkeypatch, line):
+    verdicts, _ = _judge(monkeypatch, _VERDICT_JSON + "\nQUESTIONS:\n" + line + "\n")
+    assert [v.question for v in verdicts] == ["Did you quit?", None]
+
+
+@pytest.mark.parametrize("first", [
+    "QUESTIONS: **c1**: Did you quit?",
+    "QUESTIONS: <c1>: Did you quit?",
+    "QUESTIONS: [c1] Did you quit?",
+    "**QUESTIONS**: c1: Did you quit?",
+])
+def test_inline_marker_keeps_the_ids_wrapper(monkeypatch, first):
+    good, _ = _judge(monkeypatch, _VERDICT_JSON)
+    reply = _VERDICT_JSON + "\n" + first + "\nc2: Were you testing yourself?\n"
+    verdicts, _ = _judge(monkeypatch, reply)
+    assert _decision_fields(verdicts) == _decision_fields(good)
+    assert [v.question for v in verdicts] == ["Did you quit?", "Were you testing yourself?"]
+
+
+# ---- review of PR #215: single-star and unclosed-bold inline markers ------
+
+
+@pytest.mark.parametrize("first", [
+    "**QUESTIONS: c1: Did you quit?",        # bold left open
+    "*QUESTIONS:* c1: Did you quit?",        # italic, closed after the colon
+    "*QUESTIONS*: c1: Did you quit?",        # italic, closed before the colon
+    "*QUESTIONS: c1: Did you quit?",         # italic left open
+    "*QUESTIONS:* **c1**: Did you quit?",    # closed italic, then a bold id
+    "**QUESTIONS:** **c1**: Did you quit?",  # closed bold, then a bold id
+    # second review of PR #215: stars after the colon that close more (or other)
+    # stars than the marker opened are still eaten, as on PR 210
+    "***QUESTIONS:*** c1: Did you quit?",
+    "QUESTIONS:** c1: Did you quit?",
+    "*QUESTIONS:** c1: Did you quit?",
+    "**QUESTIONS:* c1: Did you quit?",
+    "QUESTIONS:** **c1**: Did you quit?",
+    "***QUESTIONS:*** <c1>: Did you quit?",
+])
+def test_inline_marker_star_forms(monkeypatch, first):
+    good, _ = _judge(monkeypatch, _VERDICT_JSON)
+    reply = _VERDICT_JSON + "\n" + first + "\nc2: Were you testing yourself?\n"
+    verdicts, _ = _judge(monkeypatch, reply)
+    assert _decision_fields(verdicts) == _decision_fields(good)
+    assert [v.question for v in verdicts] == ["Did you quit?", "Were you testing yourself?"]
+
+
+@pytest.mark.parametrize("marker", ["*QUESTIONS:*", "**QUESTIONS:", "*QUESTIONS*", "QUESTIONS"])
+def test_marker_alone_on_its_line_star_forms(monkeypatch, marker):
+    reply = _VERDICT_JSON + "\n" + marker + "\nc1: Did you quit?\nc2: Were you testing yourself?\n"
+    verdicts, _ = _judge(monkeypatch, reply)
+    assert [v.question for v in verdicts] == ["Did you quit?", "Were you testing yourself?"]

@@ -9,6 +9,11 @@ OUTSIDE the JSON on purpose: a question with a stray quote or brace can never
 break the verdict parse (a parse error fails the whole gate open, see
 integration.maybe_gate). The block is parsed leniently and never raises; a claim
 without a usable question falls back to one rewrite call in the gate.
+
+A question line is filed under a claim only when the whole id written on the line
+is exactly one of the draft's claim ids and that id uses only ``[A-Za-z0-9_.-]``.
+Claim ids come from the coach model and may hold ``:`` or ``|``: with ids ``c1:a``
+and ``c1``, the line ``c1:a: q`` must never give ``c1`` the question ``a: q``.
 """
 from __future__ import annotations
 
@@ -43,9 +48,46 @@ _SYSTEM = (
     "the verdict. Plain text, not JSON, one line each."
 )
 
-_MARKER_RE = re.compile(r"^[ \t]*\**[ \t]*QUESTIONS:?[ \t]*\**[ \t]*$", re.MULTILINE | re.IGNORECASE)
-_QLINE_RE = re.compile(r"^[ \t]*(?:[-*][ \t]+)?([A-Za-z0-9_.\-]+)[ \t]*[:|][ \t]*(.*?)[ \t]*$")
+# The marker on its own line, or followed on the same line by the first question
+# line ("QUESTIONS: c1: q"); the inline form needs the colon. Stars after the
+# colon are eaten as on PR 210 ("**QUESTIONS:** c1: q", "***QUESTIONS:*** c1: q",
+# "QUESTIONS:** c1: q") unless they open a bold id: "QUESTIONS: **c1**: q"
+# leaves "**c1**: q" to the line parser. Stars may also close before the colon
+# ("**QUESTIONS**: c1: q").
+_MARKER_RE = re.compile(
+    r"^[ \t]*(?:"
+    r"\**[ \t]*QUESTIONS:?[ \t]*\**[ \t]*$"
+    r"|\**[ \t]*QUESTIONS(?:[ \t]*\*+)?:[ \t]*"
+    r"(?:(?!\*\*[^*\s]+\*\*)\*+)?[ \t]*(?=\S)"
+    r")",
+    re.MULTILINE | re.IGNORECASE,
+)
+# The only characters a line's id may have to be filed by parse_questions. The
+# gate is stricter: it uses judge questions only when every id of the draft also
+# begins and ends with a letter or digit and no two are equal ignoring case
+# (gate.draft_ids_take_judge_questions).
+SAFE_CLAIM_ID_RE = re.compile(r"[A-Za-z0-9_.\-]+")
+# A separator left in front of the question text ("[c1] - q", "c1: — q").
+_LEAD_SEP_RE = re.compile(r"^(?:[:|—–][ \t]*|-[ \t]+)+")
 
+
+def strip_leading_separator(q: str) -> str:
+    return _LEAD_SEP_RE.sub("", q.strip(), count=1).strip()
+# An optional list marker: "- ", "* ", "• ", "1. ", "1) ".
+_LIST_RE = re.compile(r"^(?:[-*•][ \t]+|\d+[.)][ \t]+)")
+# Between id and question: ":" or "|" (spaces optional before, required after),
+# or an em/en dash with spaces around it.
+_SEP = r"(?:[ \t]*[:|]|[ \t]+[—–])[ \t]+"
+# Shapes of the id at the start of a line. Every shape captures the WHOLE id as
+# written (any non-space characters), so an id holding ":" or "|" is read whole
+# and then compared with the draft ids, never cut at its first separator.
+_QLINE_RES = (
+    re.compile(r"^\*\*([^\s*]+)\*\*" + _SEP + r"(.*)$"),                  # **c1**: q
+    re.compile(r"^\*\*([^\s*]+?)[ \t]*[:|]\*\*[ \t]+(.*)$"),              # **c1:** q
+    re.compile(r"^<([^\s<>]+)>" + _SEP + r"(.*)$"),                       # <c1>: q
+    re.compile(r"^\[([^\s\[\]]+)\](?:" + _SEP + r"|[ \t]+)(.*)$"),       # [c1] q, [c1]: q
+    re.compile(r"^(\S+?)" + _SEP + r"(.*)$"),                              # c1: q, c1 | q, c1 — q
+)
 
 def _fmt_sources(sources: list[Source]) -> str:
     if not sources:
@@ -69,7 +111,7 @@ def judge_claims(
     raw = call_llm(system=_SYSTEM, user=user, model=model, kind="judge")
     verdict_part, question_part = split_reply(raw)
     data = _parse_verdict_json(verdict_part)
-    questions = parse_questions(question_part)
+    questions = parse_questions(question_part, [c.id for c in claims])
     verdicts: list[Verdict] = []
     for v in data["verdicts"]:
         gb = v.get("grounded_by") or []
@@ -128,21 +170,43 @@ def _parse_verdict_json(text: str) -> dict:
         return data
 
 
-def parse_questions(text: str) -> dict[str, str]:
+def parse_questions(text: str, claim_ids=None) -> dict[str, str]:
     """``{claim_id: question}`` from the QUESTIONS block. Never raises.
 
-    Lenient by design: unknown lines are skipped, the first line per claim wins,
-    and whether a question is usable is the gate's call, not the parser's.
+    Lenient about the shape of a line (list markers, ``**c1**:``, ``<c1>: <q>``,
+    ``[c1] q``, ``c1 — q``), strict about its id: a line counts only when the
+    whole id on it is a safe id (``SAFE_CLAIM_ID_RE``) and, when ``claim_ids`` is
+    given, exactly one of them. Unknown lines are skipped, the first line per
+    claim wins, and whether a question is usable is the gate's call.
     """
     out: dict[str, str] = {}
     try:
+        known = None if claim_ids is None else {str(c) for c in claim_ids}
         for line in (text or "").splitlines():
-            m = _QLINE_RE.match(line)
-            if not m:
+            parsed = _parse_line(line)
+            if parsed is None:
                 continue
-            cid, q = m.group(1), m.group(2)
+            cid, q = parsed
+            if not SAFE_CLAIM_ID_RE.fullmatch(cid):
+                continue
+            if known is not None and cid not in known:
+                continue
             if cid not in out:
                 out[cid] = q
     except Exception:  # noqa: BLE001 - a bad question must never cost the verdicts
         return {}
     return out
+
+
+def _parse_line(line: str):
+    """``(id as written, question)`` for one question line, or None."""
+    line = _LIST_RE.sub("", line.strip(), count=1)
+    for rx in _QLINE_RES:
+        m = rx.match(line)
+        if m:
+            q = strip_leading_separator(m.group(2))
+            # the prompt's own template echoed: "<c1>: <question>"
+            if len(q) > 1 and q.startswith("<") and q.endswith(">"):
+                q = q[1:-1].strip()
+            return m.group(1), q
+    return None
