@@ -100,6 +100,13 @@ Rules for clients:
   - the connection breaks between the coach and the client.
 - A client that disconnects stops only the sending. The turn runs to its end anyway: gate, guard,
   session store, inbox entry, memory write.
+- A client that reads slowly or stops reading does not slow the turn: the lines it has not read yet
+  are queued, up to 256 lines and 64 KiB (`STREAM_QUEUE_MAX_LINES`, `STREAM_QUEUE_MAX_BYTES`).
+  Past that bound the oldest queued `thinking` lines are dropped first, and with gate and guard
+  off a new answer delta is merged into the one queued before it. Stage lines, answer deltas and
+  `done` are never dropped (answer text is never cut, so it alone may take the queue past
+  64 KiB). So a slow reader may get fewer thinking lines, or fewer and larger answer deltas;
+  joining the deltas always gives the same answer. Line types and order do not change.
 - One turn per user at a time, on `/turn/stream` and `/turn` alike. A turn whose user already has a
   turn running (also one whose client has left) waits until that turn has stored its session and
   written its inbox entry and memory, or has failed; then it resumes that session. Turns of one
@@ -159,7 +166,9 @@ What bounds a turn:
   the guard. A call that times out fails open. It is not a limit on the checking stage as a whole.
 - The Telegram bot's stream reader has a 240 s wall-clock limit on the whole turn, independent of
   keep-alives. Keep-alives reset a per-read timeout, so a client cannot rely on one to end a
-  stuck turn.
+  stuck turn. At the limit the bot closes the connection itself (it does not wait for the next
+  line), answers the user with its timeout reply and records the turn once as `timeout` in its
+  turn metrics. On the coach side that is a client leaving: the turn still runs to its end.
 
 Example (gate and guard on, the model sent no thinking text; from a test run with fakes and the
 keep-alive shortened to 1 s):
