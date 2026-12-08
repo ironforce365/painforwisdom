@@ -207,8 +207,8 @@ def test_gate_off_line_has_no_gate_fields(monkeypatch):
 
 def test_colon_claim_id_question_never_reaches_the_prefix_claim(monkeypatch, tmp_path):
     """End to end through maybe_gate with the real judge parser: with claim ids
-    c1:a and c1, the line "c1:a: ..." must not give c1 the question "a: ...";
-    c1:a goes to the rewriter, c1 keeps its own question."""
+    c1:a and c1, the line "c1:a: ..." must not give c1 the question "a: ...".
+    c1:a makes the draft's ids unsafe, so both claims go to the rewriter."""
     import json
 
     import eval.grounding.judge as gj
@@ -230,6 +230,6 @@ def test_colon_claim_id_question_never_reaches_the_prefix_claim(monkeypatch, tmp
         "[[claim id=c1 type=fact cite=M1]] You moved to Madrid.",
         sources=[], user_id="u", thread_id="t", persist=False,
     )
-    assert out == "When did you leave that job?\nDid you move to Madrid?"
-    assert "a: Did you" not in out
-    assert rewrites == ["c1:a"]
+    assert out == "When did you leave that job?\nWhen did you leave that job?"
+    assert "a: Did you" not in out and "Did you move to Madrid?" not in out
+    assert rewrites == ["c1:a", "c1"]

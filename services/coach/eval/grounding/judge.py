@@ -62,31 +62,13 @@ _MARKER_RE = re.compile(
     r")",
     re.MULTILINE | re.IGNORECASE,
 )
-# The only characters a claim id may have to take a judge question.
+# The only characters a line's id may have to be filed by parse_questions. The
+# gate is stricter: it uses judge questions only when every id of the draft also
+# begins and ends with a letter or digit and no two are equal ignoring case
+# (gate.draft_ids_take_judge_questions).
 SAFE_CLAIM_ID_RE = re.compile(r"[A-Za-z0-9_.\-]+")
-# Wrapper characters a line shape strips around an id (**c1**, <c1>, [c1]).
-_ID_WRAP_CHARS = "*<>[]"
 # A separator left in front of the question text ("[c1] - q", "c1: — q").
 _LEAD_SEP_RE = re.compile(r"^(?:[:|—–][ \t]*|-[ \t]+)+")
-
-
-def claim_id_core(cid: str) -> str:
-    """The id with any wrapper characters stripped from both ends: ``<c1>``,
-    ``**c1**`` and ``[c1`` all have the core ``c1``."""
-    return str(cid).strip().strip(_ID_WRAP_CHARS).strip()
-
-
-def ambiguous_claim_ids(claim_ids) -> set[str]:
-    """Draft ids that share a core with another, different draft id.
-
-    A line shape strips the wrapper before the id is compared, so with draft ids
-    ``c1`` and ``<c1>`` the line ``<c1>: q`` is filed under ``c1``. No question
-    can be told apart between such ids: none of them takes a judge question.
-    """
-    by_core: dict[str, set[str]] = {}
-    for cid in claim_ids:
-        by_core.setdefault(claim_id_core(cid), set()).add(str(cid))
-    return {cid for ids in by_core.values() if len(ids) > 1 for cid in ids}
 
 
 def strip_leading_separator(q: str) -> str:
