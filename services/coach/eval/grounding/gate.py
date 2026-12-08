@@ -4,15 +4,15 @@ judge_fn / rewrite_fn are injectable so tests run offline. Defaults use the real
 subscription-backed judge and rewriter.
 
 A demoted claim takes the demotion question the judge wrote for it in its one
-call (``Verdict.question``) when that question is usable, the claim id is safe
-and not repeated, and the judge was asked for a question for that verdict; only
-otherwise is ``rewrite_fn`` called (one more sequential ``claude -p`` per claim). A claim with
-no verdict at all keeps the old fail-safe: demote via ``rewrite_fn``.
+call (``Verdict.question``) when every claim id of the draft is safe
+(``draft_ids_take_judge_questions``), the judge was asked for a question for that
+verdict and the question is usable; only otherwise is ``rewrite_fn`` called (one
+more sequential ``claude -p`` per claim). A claim with no verdict at all keeps
+the old fail-safe: demote via ``rewrite_fn``.
 """
 from __future__ import annotations
 
 import re
-from collections import Counter
 from typing import Callable, Optional
 
 from shared.perf import perf_annotate
@@ -20,13 +20,7 @@ from shared.perf import perf_annotate
 from .corpus import RegressionCorpus
 from .decide import decide
 from .judge import _SYSTEM as _JUDGE_SYSTEM
-from .judge import (
-    SAFE_CLAIM_ID_RE,
-    ambiguous_claim_ids,
-    claim_id_core,
-    judge_claims,
-    strip_leading_separator,
-)
+from .judge import judge_claims, strip_leading_separator
 from .rewriter import demote_to_question
 from .segmenter import segment, strip_claim_tags
 from .types import Action, ClaimType, Decision, GateResult, Source
@@ -36,6 +30,22 @@ from .validations import PendingValidations
 # short, open question". A judge question is held to an explicit cap instead:
 # anything longer is treated as unusable and the claim falls back to the rewriter.
 MAX_QUESTION_CHARS = 200
+
+
+# A claim id that can take a judge question: only [A-Za-z0-9_.-], beginning and
+# ending with a letter or digit. Judge questions are used for a draft only when
+# EVERY claim id of the draft is such an id and no two are equal ignoring case
+# (draft_ids_take_judge_questions). One id that fails, and every demoted claim of
+# the draft goes to the rewriter, exactly as before the judge wrote questions:
+# with ids "c1" and "c1:" the judge's lines cannot be told apart safely.
+DRAFT_CLAIM_ID_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9_.\-]*[A-Za-z0-9])?")
+
+
+def draft_ids_take_judge_questions(claim_ids) -> bool:
+    ids = [str(c) for c in claim_ids]
+    if not all(DRAFT_CLAIM_ID_RE.fullmatch(c) for c in ids):
+        return False
+    return len({c.casefold() for c in ids}) == len(ids)
 
 
 # Words = whitespace-separated tokens that contain a letter, so "¿Qué sentiste?"
@@ -95,14 +105,21 @@ def _leaks_source_id(q: str, source_ids) -> bool:
     return any(tok.upper() in known for tok in _ID_TOKEN_RE.findall(q))
 
 
+# The first word of the question: leading wrappers and punctuation skipped, then
+# letters, digits, "_", "." and "-" up to the first other character (a space, a
+# wrapper, ":", "|", a dash), then a trailing ".", "_" or "-" dropped. "[c2] q",
+# "**c2**: q", "C2: q", "c2 q", "c2. q", "c2|q" all give "c2".
+_FIRST_WORD_RE = re.compile(r"[\W_]*([\w.\-]+)")
+
+
 def _starts_with_claim_id(q: str, claim_ids) -> bool:
-    """The text opens with a draft claim id (bare or wrapped) and a separator
-    (":", "|", em or en dash): a question line inside the question."""
-    head = q.lstrip("*<[ \t")
-    for core in {claim_id_core(c) for c in claim_ids if claim_id_core(c)}:
-        if re.match(re.escape(core) + r"[*>\]]*[ \t]*[:|—–]", head):
-            return True
-    return False
+    """The question's first word is a draft claim id, ignoring case: it would
+    show the user a claim id, whatever follows it."""
+    m = _FIRST_WORD_RE.match(q)
+    if not m:
+        return False
+    first = m.group(1).rstrip("._-").casefold()
+    return bool(first) and first in {str(c).casefold() for c in claim_ids}
 
 
 def _word_count(q: str) -> int:
@@ -120,8 +137,9 @@ def usable_question(q: object, *, source_ids=(), claim_ids=()) -> Optional[str]:
     user: no claim tag, no angle-bracket markup, no upper-case source id (M1, D3,
     S1) and no token that upper-cased is one of ``source_ids`` or of
     PROMPT_SOURCE_IDS (ids in the judge's system prompt), none of the words
-    claim(s), source(s), verdict, and no opening "<draft claim id>:" (``claim_ids``;
-    also with "|", an em or en dash). None sends the claim to the rewriter.
+    claim(s), source(s), verdict, and a first token that is not a draft claim id
+    (``claim_ids``; ignoring case, wrappers and punctuation around it). None sends
+    the claim to the rewriter.
     """
     if not isinstance(q, str):
         return None
@@ -151,16 +169,14 @@ def _asked_for_question(v) -> bool:
     return (not v.grounded) or v.contradicts or v.derived_type is ClaimType.INTERPRETATION
 
 
-def _judge_question(c, v, *, unsafe_ids, claim_ids, source_ids) -> Optional[str]:
-    """The judge's question for demoted claim ``c``, or None (-> rewriter).
+def _judge_question(v, *, ids_safe, claim_ids, source_ids) -> Optional[str]:
+    """The judge's question for a demoted claim, or None (-> rewriter).
 
-    None when the id is in ``unsafe_ids`` (repeated in the draft, or sharing its
-    core with another draft id, e.g. ``c1`` and ``<c1>``), when the id has a
-    character outside ``[A-Za-z0-9_.-]`` (the parser cannot file a line under it
-    safely), when the judge was not asked for a question for this verdict, or
-    when the question is not usable.
+    None when the draft's ids are not all safe (``ids_safe`` is
+    ``draft_ids_take_judge_questions`` of the draft), when the judge was not
+    asked for a question for this verdict, or when the question is not usable.
     """
-    if c.id in unsafe_ids or not SAFE_CLAIM_ID_RE.fullmatch(c.id or ""):
+    if not ids_safe:
         return None
     if not _asked_for_question(v):
         return None
@@ -205,14 +221,13 @@ def _run(
         return rewrite_fn(c, sources)
 
     verdicts = {v.claim_id: v for v in judge_fn(claims, sources)}
-    # Claim ids come from the coach model and can repeat. A judge question is
-    # keyed by id, so it cannot be told apart between claims sharing one: those
-    # claims never take a judge question and each gets its own rewrite.
-    repeated_ids = {cid for cid, n in Counter(c.id for c in claims).items() if n > 1}
-    # Same for ids that differ only by a wrapper (c1 and <c1>, **c1**, [c1): the
-    # line parser strips the wrapper, so their lines cannot be told apart either.
+    # Claim ids come from the coach model. A judge question is keyed by id: when
+    # any id of the draft is unsafe (a character outside [A-Za-z0-9_.-], a
+    # non-alphanumeric first or last character, or equal to another ignoring
+    # case, which covers a repeated id), no claim of the draft takes a judge
+    # question and every demoted claim gets its own rewrite.
     claim_ids = [c.id for c in claims]
-    unsafe_ids = repeated_ids | ambiguous_claim_ids(claim_ids)
+    ids_safe = draft_ids_take_judge_questions(claim_ids)
     # Every id the judge saw: the sources and each claim's cite list (the judge
     # prompt shows "cites=M7" even when M7 is not among the sources).
     source_ids = [s.id for s in sources] + [cid for c in claims for cid in c.cites]
@@ -252,7 +267,7 @@ def _run(
                 })
         else:  # DEMOTE
             counts["demoted"] += 1
-            judge_q = _judge_question(c, v, unsafe_ids=unsafe_ids, claim_ids=claim_ids,
+            judge_q = _judge_question(v, ids_safe=ids_safe, claim_ids=claim_ids,
                                       source_ids=source_ids)
             q = judge_q or rewrite(c)
             d.question = q
