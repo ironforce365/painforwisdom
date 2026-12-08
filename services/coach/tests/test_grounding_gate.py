@@ -324,10 +324,12 @@ def test_gate_line_counts_through_a_worker_thread():
 # ---- review fixes: repeated ids, stricter questions, grounded-fact fallback --
 
 
-def test_repeated_claim_id_never_takes_a_judge_question(tmp_path):
+def test_repeated_claim_id_sends_the_whole_draft_to_the_rewriter(tmp_path):
     # Two demoted claims share id c1, the judge wrote a question line for each
-    # (the parser keeps the first, the gate keeps one verdict per id). Neither
-    # may take a judge question: each gets its own rewrite, as before.
+    # (the parser keeps the first, the gate keeps one verdict per id). A repeated
+    # id makes the draft's ids unsafe: no claim of the draft takes a judge
+    # question, c2 included, and each gets its own rewrite, as before the judge
+    # wrote questions.
     from eval.grounding.judge import judge_claims
     import eval.grounding.judge as gj
     import json
@@ -357,11 +359,11 @@ def test_repeated_claim_id_never_takes_a_judge_question(tmp_path):
         result = run_gate(draft, _MEM, temperature=5, judge_fn=judge_claims, rewrite_fn=rw)
     finally:
         gj.call_llm = orig
-    assert rw.calls == ["You ran lap 3 faster.", "You skipped the warm-up."]
+    assert rw.calls == ["You ran lap 3 faster.", "You skipped the warm-up.", "You ran six laps."]
     assert [(d.claim_id, d.question) for d in result.decisions] == [
         ("c1", "Rewrite of: You ran lap 3 faster?"),
         ("c1", "Rewrite of: You skipped the warm-up?"),
-        ("c2", "How many laps did you run?"),
+        ("c2", "Rewrite of: You ran six laps?"),
     ]
 
 
@@ -375,7 +377,6 @@ def test_repeated_claim_id_never_takes_a_judge_question(tmp_path):
     "Does the source say you ran?",
     "What is the verdict on your run?",
     "Was that S1 lap hard?",
-    "Fast run?",                             # two words
 ])
 def test_question_that_talks_about_the_judging_falls_back(tmp_path, bad):
     rw = _Rewriter()
@@ -385,7 +386,8 @@ def test_question_that_talks_about_the_judging_falls_back(tmp_path, bad):
 
 
 @pytest.mark.parametrize("good", [
-    "Was it hard?",                          # three words, the minimum
+    "Was it hard?",
+    "Fast run?",                             # two words, the minimum since the 2026-12-06 review
     "Did the Monday session feel heavy?",
     "¿Te costó la última vuelta?",           # Spanish claim, Spanish question
     "Did three laps feel easier?",
@@ -421,3 +423,437 @@ def test_source_id_rule_also_rejects_a_road_name():
     from eval.grounding.gate import usable_question
 
     assert usable_question("Was the M25 detour planned?") is None
+
+
+# ---- follow-up review of PR #204: fewer needless rewrites, no looser leaks ---
+
+
+@pytest.mark.parametrize("raw, used", [
+    ("¿Qué sentiste?", "¿Qué sentiste?"),                     # two words
+    ("Fast run?", "Fast run?"),                               # two words
+    ("What helps you feel grounded right now?",
+     "What helps you feel grounded right now?"),              # "grounded" is a coaching word
+    ("**¿Te dolió mucho?**", "¿Te dolió mucho?"),             # bold stripped
+    ("“Was it hard?”", "Was it hard?"),             # curly double quotes stripped
+    ("‘Was it hard?’", "Was it hard?"),             # curly single quotes stripped
+    ("«¿Te dolió mucho?»", "¿Te dolió mucho?"),     # guillemets stripped
+    ("(Did you rest on Sunday?)", "Did you rest on Sunday?"),  # parentheses stripped
+    ('"**¿Te dolió mucho?**"', "¿Te dolió mucho?"),           # straight quotes, then one layer
+])
+def test_wrapped_and_short_questions_are_used(raw, used):
+    from eval.grounding.gate import usable_question
+
+    assert usable_question(raw) == used
+
+
+@pytest.mark.parametrize("bad", [
+    "?",                                     # no word
+    "N/A?",                                  # one token
+    "**?**",                                 # wrapped, still no word
+    "«N/A?»",                      # wrapped, still one token
+    "¿Sí?",                                  # one word
+    "**Is the claim true?**",                # leak inside the stripped wrapper
+    "(Is M1 right about you?)",              # source id inside the stripped wrapper
+    "“Does the source say you ran?”",
+    "«What is the verdict on your run?»",
+    "**Are you <i>tired</i>?**",             # markup inside the stripped wrapper
+    "Are the claims about you true?",        # plural judging word
+    "Do the sources say you ran?",
+    "**“Was it hard?”**",          # two layers: only one is stripped
+])
+def test_short_or_leaking_questions_are_still_rejected(bad):
+    from eval.grounding.gate import usable_question
+
+    assert usable_question(bad) is None
+
+
+def test_grounded_fact_demoted_ignores_a_judge_question_written_anyway(tmp_path):
+    # The prompt asks for no line for a grounded fact. If the judge writes one
+    # anyway and decide demotes the fact (typed mode, doctrine only), the line is
+    # not shown: the rewriter writes the question, as decisions.md says.
+    draft = "[[claim id=c1 type=fact cite=D1]] You always fade in the last lap."
+    sources = _MEM + [Source(id="D1", tier=2, kind="doctrine", text="fatigue principle")]
+    verdicts = [Verdict("c1", ClaimType.FACT, True, False, "", grounded_by=["D1"],
+                        question="Do you fade in the last lap?")]
+    rw = _Rewriter()
+    result = run_gate(draft, sources, temperature=6, judge_fn=lambda c, s: verdicts, rewrite_fn=rw)
+    assert result.decisions[0].action is Action.DEMOTE
+    assert rw.calls == ["c1"]
+    assert result.decisions[0].question == "Rewritten c1?"
+    assert "Do you fade in the last lap?" not in result.message
+
+
+def test_grounded_conceptual_demoted_ignores_a_judge_question_written_anyway(tmp_path):
+    # Same rule for a grounded conceptual claim decide still demotes (typed mode,
+    # grounded=true but no grounded_by).
+    draft = "[[claim id=c1 type=conceptual cite=D1]] Fatigue shows first in form."
+    sources = _MEM + [Source(id="D1", tier=2, kind="doctrine", text="fatigue principle")]
+    verdicts = [Verdict("c1", ClaimType.CONCEPTUAL, True, False, "", grounded_by=[],
+                        question="Does your form go first when you tire?")]
+    rw = _Rewriter()
+    result = run_gate(draft, sources, temperature=6, judge_fn=lambda c, s: verdicts, rewrite_fn=rw)
+    assert result.decisions[0].action is Action.DEMOTE
+    assert rw.calls == ["c1"]
+
+
+@pytest.mark.parametrize("cid", ["c1:a", "c1|a", "c 1", "c1>", "c1é", "",
+                                 "c1:", "c1|", "c1.", "-c1", "_c1", "<c1>"])
+def test_unsafe_claim_id_never_takes_a_judge_question(monkeypatch, cid):
+    # Even if a verdict carries a question, a claim id with a character outside
+    # [A-Za-z0-9_.-], or not beginning and ending with a letter or digit, goes to
+    # the rewriter: its question line cannot be filed safely.
+    from eval.grounding.types import Claim
+
+    claim = Claim(id=cid, type=ClaimType.FACT, text="You quit your job in March.", cites=["M1"])
+    import eval.grounding.gate as gate_mod
+
+    verdicts = [Verdict(cid, ClaimType.FACT, False, False, "",
+                        question="Did you quit your job in March?")]
+    rw = _Rewriter()
+    monkeypatch.setattr(gate_mod, "segment", lambda draft: ([claim], ""))
+    result = run_gate("ignored", _MEM, temperature=5, judge_fn=lambda c, s: verdicts,
+                      rewrite_fn=rw)
+    assert rw.calls == [cid]
+    assert result.decisions[0].question == f"Rewritten {cid}?"
+
+
+def test_colon_claim_id_end_to_end_through_the_real_parser(monkeypatch):
+    # The review's draft: ids c1:a and c1. Before PR 210, c1 took
+    # "a: Did you quit your job in March?". Now c1:a makes the draft's ids unsafe:
+    # both claims go to the rewriter and no judge question is shown.
+    import json
+
+    import eval.grounding.judge as gj
+    from eval.grounding.judge import judge_claims
+
+    draft = ("[[claim id=c1:a type=fact cite=M1]] You quit your job in March.\n"
+             "[[claim id=c1 type=fact cite=M1]] You moved to Madrid.")
+    reply = json.dumps({"verdicts": [
+        {"claim_id": "c1:a", "derived_type": "fact", "grounded": False, "grounded_by": [],
+         "contradicts": False, "rationale": ""},
+        {"claim_id": "c1", "derived_type": "fact", "grounded": False, "grounded_by": [],
+         "contradicts": False, "rationale": ""},
+    ]}) + "\nQUESTIONS:\nc1:a: Did you quit your job in March?\nc1: Did you move to Madrid?\n"
+    monkeypatch.setattr(gj, "call_llm", lambda **kw: reply)
+    rw = _Rewriter()
+    result = run_gate(draft, _MEM, temperature=5, judge_fn=judge_claims, rewrite_fn=rw)
+    assert rw.calls == ["c1:a", "c1"]
+    assert [(d.claim_id, d.question) for d in result.decisions] == [
+        ("c1:a", "Rewritten c1:a?"), ("c1", "Rewritten c1?")]
+
+
+# ---- review of PR #212: wrapped ids, id-shaped openings, clean pairs, sources --
+
+
+_JOB_Q = "What led you to leave your job?"
+_MADRID_Q = "Did moving to Madrid change things for you?"
+
+
+@pytest.mark.parametrize("wrapped_id, wrapped_line", [
+    ("<c1>", "<c1>: " + _MADRID_Q),
+    ("**c1**", "**c1**: " + _MADRID_Q),
+    ("[c1", "[c1]: " + _MADRID_Q),
+])
+@pytest.mark.parametrize("wrapped_first", [True, False])
+def test_ids_equal_after_unwrapping_never_take_a_judge_question(
+        monkeypatch, wrapped_id, wrapped_line, wrapped_first):
+    # Draft ids c1 and <c1> (or **c1**, [c1): the parser strips the wrapper, so
+    # the line for <c1> is filed under c1. Neither may take a judge question.
+    import json
+
+    import eval.grounding.judge as gj
+    from eval.grounding.judge import judge_claims
+
+    draft = (f"[[claim id=c1 type=fact cite=M1]] You left your job.\n"
+             f"[[claim id={wrapped_id} type=fact cite=M1]] Moving to Madrid changed things.")
+    lines = [wrapped_line, "c1: " + _JOB_Q]
+    if not wrapped_first:
+        lines.reverse()
+    reply = json.dumps({"verdicts": [
+        {"claim_id": cid, "derived_type": "fact", "grounded": False, "grounded_by": [],
+         "contradicts": False, "rationale": ""} for cid in ("c1", wrapped_id)]}
+    ) + "\nQUESTIONS:\n" + "\n".join(lines) + "\n"
+    monkeypatch.setattr(gj, "call_llm", lambda **kw: reply)
+    rw = _Rewriter()
+    result = run_gate(draft, _MEM, temperature=5, judge_fn=judge_claims, rewrite_fn=rw)
+    assert rw.calls == ["c1", wrapped_id]
+    assert [d.question for d in result.decisions] == ["Rewritten c1?", f"Rewritten {wrapped_id}?"]
+    assert _MADRID_Q not in result.message and _JOB_Q not in result.message
+
+
+@pytest.mark.parametrize("ids, safe", [
+    (["c1", "c2", "c3"], True),
+    (["c1"], True),
+    ([], True),
+    (["a.b-c_d", "X9", "7"], True),
+    (["c1", "c1:"], False),
+    (["c1", "c1|"], False),
+    (["c1", "<c1>"], False),
+    (["c1", "**c1**"], False),
+    (["c1", "[c1"], False),
+    (["c1", "c1"], False),       # repeated
+    (["c1", "C1"], False),       # equal ignoring case
+    (["c1", "c2", "c1:a"], False),
+    (["c1", "c2", "c3."], False),
+    (["c1", "c2", "_c3"], False),
+    (["c1", "c2", "c 3"], False),
+    (["c1", "c2", "c3é"], False),
+    (["c1", ""], False),
+])
+def test_draft_ids_take_judge_questions(ids, safe):
+    from eval.grounding.gate import draft_ids_take_judge_questions
+
+    assert draft_ids_take_judge_questions(ids) is safe
+
+
+@pytest.mark.parametrize("other_id", ["c1:", "c1|"])
+@pytest.mark.parametrize("other_first", [True, False])
+def test_id_with_a_trailing_separator_sends_the_draft_to_the_rewriter(
+        monkeypatch, other_id, other_first):
+    # Second review of PR 212: draft ids c1 and "c1:" (or "c1|"). The line
+    # written for "c1:" is filed under c1 (its leftover separator is stripped),
+    # so neither line may be shown: both claims are rewritten, in both orders.
+    import json
+
+    import eval.grounding.judge as gj
+    from eval.grounding.judge import judge_claims
+
+    other_q = f"Was it hard for you {other_id}?"
+    own_q = "Was it hard for you c1?"
+    draft = (f"[[claim id=c1 type=fact cite=M1]] It was hard for you.\n"
+             f"[[claim id={other_id} type=fact cite=M1]] It was hard for you too.")
+    lines = [f"{other_id} : {other_q}", f"c1: {own_q}"]
+    if not other_first:
+        lines.reverse()
+    reply = json.dumps({"verdicts": [
+        {"claim_id": cid, "derived_type": "fact", "grounded": False, "grounded_by": [],
+         "contradicts": False, "rationale": ""} for cid in ("c1", other_id)]}
+    ) + "\nQUESTIONS:\n" + "\n".join(lines) + "\n"
+    monkeypatch.setattr(gj, "call_llm", lambda **kw: reply)
+    rw = _Rewriter()
+    result = run_gate(draft, _MEM, temperature=5, judge_fn=judge_claims, rewrite_fn=rw)
+    assert [d.claim_id for d in result.decisions] == ["c1", other_id]
+    assert rw.calls == ["c1", other_id]
+    assert [d.question for d in result.decisions] == ["Rewritten c1?", f"Rewritten {other_id}?"]
+    assert "Was it hard" not in result.message
+
+
+def _three_claims(third_id):
+    return "\n".join([
+        "[[claim id=c1 type=fact cite=M1]] You ran lap 1 faster.",
+        "[[claim id=c2 type=fact cite=M1]] You ran lap 2 faster.",
+        f"[[claim id={third_id} type=fact cite=M1]] You ran lap 3 faster.",
+    ])
+
+
+def _questions_for(ids):
+    return lambda c, s: [Verdict(cid, ClaimType.FACT, False, False, "",
+                                 question=f"Was lap {n} hard for you?")
+                         for n, cid in enumerate(ids, start=1)]
+
+
+@pytest.mark.parametrize("third_id", ["c3:", "c3>", "C1", "c1"])
+def test_one_unsafe_id_among_safe_ones_no_judge_question_for_any_claim(third_id):
+    rw = _Rewriter()
+    result = run_gate(_three_claims(third_id), _MEM, temperature=5,
+                      judge_fn=_questions_for(["c1", "c2", third_id]), rewrite_fn=rw)
+    assert rw.calls == ["c1", "c2", third_id]
+    assert "hard for you" not in result.message
+
+
+def test_normal_draft_uses_the_judge_questions():
+    rw = _Rewriter()
+    result = run_gate(_three_claims("c3"), _MEM, temperature=5,
+                      judge_fn=_questions_for(["c1", "c2", "c3"]), rewrite_fn=rw)
+    assert rw.calls == []
+    assert [d.question for d in result.decisions] == [
+        "Was lap 1 hard for you?", "Was lap 2 hard for you?", "Was lap 3 hard for you?"]
+
+
+@pytest.mark.parametrize("q, used", [
+    ("[c2] Did you rest?", False),
+    ("C2: Did you rest?", False),
+    ("c2 Did you rest?", False),
+    ("c2. Did you rest?", False),
+    ("Honestly: did you rest?", True),
+    ("Sobre c2: ¿descansaste?", True),
+])
+def test_question_whose_first_word_is_a_claim_id_is_rejected(q, used):
+    from eval.grounding.gate import usable_question
+
+    assert (usable_question(q, claim_ids=["c1", "c2"]) == q) is used
+    assert (usable_question(q, claim_ids=["c1", "c2"]) is None) is (not used)
+    rw = _Rewriter()
+    draft = ("[[claim id=c1 type=fact cite=M1]] You rested.\n"
+             "[[claim id=c2 type=fact cite=M1]] You ran six laps.")
+    verdicts = [Verdict("c1", ClaimType.FACT, False, False, "", question=q),
+                Verdict("c2", ClaimType.FACT, False, False, "", question="How many laps did you run?")]
+    result = run_gate(draft, _MEM, temperature=5, judge_fn=lambda c, s: verdicts, rewrite_fn=rw)
+    assert rw.calls == ([] if used else ["c1"])
+    assert result.decisions[0].question == (q if used else "Rewritten c1?")
+
+
+_IDS_DRAFT = "\n".join([
+    "[[claim id=c1 type=fact cite=M1]] You ran lap 1 faster.",
+    "[[claim id=c2 type=fact cite=M1]] You ran lap 2 faster.",
+    "[[claim id=c10 type=fact cite=M1]] You ran lap 10 faster.",
+    "[[claim id=x type=fact cite=M1]] You ran lap x faster.",
+])
+
+
+@pytest.mark.parametrize("bad", [
+    "c2: really?",
+    "c10 — Was it?",
+    "c10 – Was it?",
+    "x: q?",
+    "c2 | really now?",
+    "**c2**: really now?",
+    "<c10>: Was it hard?",
+    "c1: Was it hard?",
+])
+def test_question_opening_with_a_draft_claim_id_falls_back(bad):
+    rw = _Rewriter()
+    verdicts = [Verdict(cid, ClaimType.FACT, False, False, "",
+                        question=bad if cid == "c1" else "Was that lap hard?")
+                for cid in ("c1", "c2", "c10", "x")]
+    result = run_gate(_IDS_DRAFT, _MEM, temperature=5, judge_fn=lambda c, s: verdicts,
+                      rewrite_fn=rw)
+    assert rw.calls == ["c1"]
+    assert result.decisions[0].question == "Rewritten c1?"
+
+
+@pytest.mark.parametrize("good", [
+    "Madrid: did it help you settle?",     # not a draft id
+    "c3: was that the hard part?",         # not a draft id of this draft
+    "Was c10 the lap that hurt?",          # an id not at the start
+])
+def test_question_opening_with_a_non_id_token_is_used(good):
+    rw = _Rewriter()
+    verdicts = [Verdict(cid, ClaimType.FACT, False, False, "",
+                        question=good if cid == "c1" else "Was that lap hard?")
+                for cid in ("c1", "c2", "c10", "x")]
+    result = run_gate(_IDS_DRAFT, _MEM, temperature=5, judge_fn=lambda c, s: verdicts,
+                      rewrite_fn=rw)
+    assert rw.calls == []
+    assert result.decisions[0].question == good
+
+
+def test_parsed_line_whose_question_opens_with_an_id_is_rejected_by_the_gate(monkeypatch):
+    # "c1 — c10 — Was it?" is filed under c1 by the parser; the gate rejects it.
+    import json
+
+    import eval.grounding.judge as gj
+    from eval.grounding.judge import judge_claims
+
+    draft = ("[[claim id=c1 type=fact cite=M1]] You ran lap 1 faster.\n"
+             "[[claim id=c10 type=fact cite=M1]] You ran lap 10 faster.")
+    reply = json.dumps({"verdicts": [
+        {"claim_id": cid, "derived_type": "fact", "grounded": False, "grounded_by": [],
+         "contradicts": False, "rationale": ""} for cid in ("c1", "c10")]}
+    ) + "\nQUESTIONS:\nc1 — c10 — Was it?\nc10: Was lap 10 your fastest?\n"
+    monkeypatch.setattr(gj, "call_llm", lambda **kw: reply)
+    rw = _Rewriter()
+    result = run_gate(draft, _MEM, temperature=5, judge_fn=judge_claims, rewrite_fn=rw)
+    assert rw.calls == ["c1"]
+    assert [d.question for d in result.decisions] == ["Rewritten c1?", "Was lap 10 your fastest?"]
+
+
+@pytest.mark.parametrize("raw, used", [
+    ("**Is it** fine?**", None),                 # not one clean pair: checked as is
+    ("(Is it) fine (now?)", None),               # not one clean pair: checked as is
+    ("‘Didn’t it hurt?’", "Didn’t it hurt?"),  # apostrophe is not a closing quote
+    ("“Was it” hard “now?”", None),
+    ("— Did you quit?", "Did you quit?"),   # leading separator removed
+    ("- Did you quit?", "Did you quit?"),
+])
+def test_unwrap_takes_one_clean_outer_pair_only(raw, used):
+    from eval.grounding.gate import usable_question
+
+    assert usable_question(raw) == used
+
+
+@pytest.mark.parametrize("q, source_ids, used", [
+    ("¿Cuántos m2 tiene tu piso?", ["M1"], True),         # m2 is square metres here
+    ("¿Cuántos m2 tiene tu piso?", ["M1", "M2"], False),  # ... unless M2 was a source
+    ("Is M1 right?", [], False),                          # upper case: always
+    ("Is M1 right?", ["M1"], False),
+    ("Was the M25 detour planned?", [], False),           # upper case: always (as on main)
+    ("Is m1 right that you are burned out?", ["M1"], False),
+    # M1 is in the judge's system prompt (its grounded_by example) on every
+    # call, so "m1" counts even when the draft had no M1 source
+    ("Is m1 right that you are burned out?", ["D1"], False),
+    ("Is m1 right that you are burned out?", [], False),
+    ("Was that m3 talk useful?", ["D1"], True),
+    ("Was that d3 rule hard on you?", ["M1", "D3"], False),
+    ("Was that d3 rule hard on you?", ["M1"], True),
+    ("Did s1 say you ran?", ["S1"], False),
+    ("Did s1 say you ran?", [], True),
+])
+def test_source_id_rule_upper_case_always_lower_case_only_if_a_source(q, source_ids, used):
+    from eval.grounding.gate import usable_question
+
+    assert (usable_question(q, source_ids=source_ids) == q) is used
+    assert (usable_question(q, source_ids=source_ids) is None) is (not used)
+
+
+def test_lower_case_source_id_of_this_draft_falls_back_in_the_gate():
+    rw = _Rewriter()
+    result = run_gate(_draft(2), _MEM, temperature=5,
+                      judge_fn=lambda c, s: _ungrounded(2, lambda i: (
+                          "Is m1 right that you are burned out?" if i == 1
+                          else "¿Cuántos m2 tiene tu piso?")),
+                      rewrite_fn=rw)
+    assert rw.calls == ["c1"]
+    assert [d.question for d in result.decisions] == ["Rewritten c1?", "¿Cuántos m2 tiene tu piso?"]
+
+
+def test_prompt_example_id_m1_is_rejected_on_a_doctrine_only_turn():
+    # A doctrine-only turn: the only source is D1, but the judge's system prompt
+    # shows M1 on every call, so "m1" in a question leaks the judge's input.
+    from eval.grounding.gate import PROMPT_SOURCE_IDS
+
+    assert "M1" in PROMPT_SOURCE_IDS
+    draft = ("[[claim id=c1 type=interpretation]] You are burned out.\n"
+             "[[claim id=c2 type=interpretation]] You fade late.")
+    sources = [Source(id="D1", tier=2, kind="doctrine", text="fatigue principle")]
+    verdicts = [
+        Verdict("c1", ClaimType.INTERPRETATION, False, True, "",
+                question="Is m1 right that you are burned out?"),
+        Verdict("c2", ClaimType.INTERPRETATION, False, True, "",
+                question="Do you fade late in a session?"),
+    ]
+    rw = _Rewriter()
+    result = run_gate(draft, sources, temperature=6, judge_fn=lambda c, s: verdicts, rewrite_fn=rw)
+    assert [d.action for d in result.decisions] == [Action.DEMOTE, Action.DEMOTE]
+    assert rw.calls == ["c1"]
+    assert [d.question for d in result.decisions] == ["Rewritten c1?", "Do you fade late in a session?"]
+
+
+def test_grounded_and_contradicted_fact_uses_the_judge_question():
+    # The prompt asks for a question for every contradicted claim, grounded or
+    # not. decide demotes this fact (typed mode, doctrine only): the judge's
+    # question is used, no rewrite.
+    draft = "[[claim id=c1 type=fact cite=D1]] You always fade in the last lap."
+    sources = _MEM + [Source(id="D1", tier=2, kind="doctrine", text="fatigue principle")]
+    verdicts = [Verdict("c1", ClaimType.FACT, True, True, "", grounded_by=["D1"],
+                        question="Do you fade in the last lap?")]
+    rw = _Rewriter()
+    result = run_gate(draft, sources, temperature=6, judge_fn=lambda c, s: verdicts, rewrite_fn=rw)
+    assert result.decisions[0].action is Action.DEMOTE
+    assert rw.calls == []
+    assert result.decisions[0].question == "Do you fade in the last lap?"
+
+
+def test_lower_case_cite_id_not_among_the_sources_is_still_rejected():
+    # The judge prompt shows each claim's cite list ("cites=M7"), even when M7 is
+    # not a source: "m7" in the question leaks it and must fall back.
+    draft = ("[[claim id=c1 type=fact cite=M7]] You are burned out.\n"
+             "[[claim id=c2 type=fact cite=M1]] You ran six laps.")
+    verdicts = [
+        Verdict("c1", ClaimType.FACT, False, False, "", question="Is m7 right about you?"),
+        Verdict("c2", ClaimType.FACT, False, False, "", question="¿Cuántos m2 tiene tu piso?"),
+    ]
+    rw = _Rewriter()
+    result = run_gate(draft, _MEM, temperature=5, judge_fn=lambda c, s: verdicts, rewrite_fn=rw)
+    assert rw.calls == ["c1"]
+    assert [d.question for d in result.decisions] == ["Rewritten c1?", "¿Cuántos m2 tiene tu piso?"]
