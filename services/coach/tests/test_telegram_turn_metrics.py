@@ -58,9 +58,17 @@ def _records(recorder) -> tuple[dict, int]:
     return dict(recorder._outcomes), len(recorder._latencies)
 
 
+@pytest.fixture
+def fast_typing(monkeypatch):
+    """Re-send the typing action every 10 ms (4 s in production), so a typing
+    task left running shows up as more sends within _typing_stopped's window."""
+    real = bot._keep_typing
+    monkeypatch.setattr(bot, "_keep_typing", lambda b, chat_id: real(b, chat_id, interval=0.01))
+
+
 async def _typing_stopped(ctx) -> bool:
     before = ctx.bot.send_chat_action.await_count
-    await asyncio.sleep(0.05)
+    await asyncio.sleep(0.1)  # ten intervals of fast_typing
     return ctx.bot.send_chat_action.await_count == before
 
 
@@ -90,7 +98,7 @@ async def test_success_with_a_fake_iterator_records_exactly_one_ok(built, record
 
 
 @pytest.mark.asyncio
-async def test_placeholder_edit_raising_mid_turn_records_one_error(built, recorder):  # noqa: F811
+async def test_placeholder_edit_raising_mid_turn_records_one_error(built, recorder, fast_typing):  # noqa: F811
     """The first edit of the placeholder raises while the stream is still open
     (generator suspended on a chunk). The turn ends with the down reply and is
     recorded once as an error, not zero times and not as ok."""
@@ -103,8 +111,8 @@ async def test_placeholder_edit_raising_mid_turn_records_one_error(built, record
 
     # The error edit failed too, so the down reply came as a fresh message.
     assert msg.reply_text.await_args_list[-1].args[0] == DOWN_REPLY
-    assert _records(recorder) == ({"ok": 0, "timeout": 0, "down": 1}, 1)
     assert await _typing_stopped(ctx)
+    assert _records(recorder) == ({"ok": 0, "timeout": 0, "down": 1}, 1)
 
 
 @pytest.mark.asyncio
@@ -130,7 +138,7 @@ async def test_final_edit_raising_after_the_stream_ended_records_one_error(built
 
 
 @pytest.mark.asyncio
-async def test_placeholder_send_raising_records_one_error(built, recorder):  # noqa: F811
+async def test_placeholder_send_raising_records_one_error(built, recorder, fast_typing):  # noqa: F811
     """Sending the placeholder fails: the coach is never called, the failure
     propagates as before, the typing indicator stops, one error record."""
     built.coach.stream_turn.return_value = iter(["never read"])
@@ -142,8 +150,8 @@ async def test_placeholder_send_raising_records_one_error(built, recorder):  # n
         await built.on_message(update, ctx)
 
     assert not built.coach.stream_turn.called
-    assert _records(recorder) == ({"ok": 0, "timeout": 0, "down": 1}, 1)
     assert await _typing_stopped(ctx)
+    assert _records(recorder) == ({"ok": 0, "timeout": 0, "down": 1}, 1)
 
 
 @pytest.mark.asyncio
