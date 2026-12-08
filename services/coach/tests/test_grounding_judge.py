@@ -329,3 +329,29 @@ def test_inline_marker_keeps_the_ids_wrapper(monkeypatch, first):
     verdicts, _ = _judge(monkeypatch, reply)
     assert _decision_fields(verdicts) == _decision_fields(good)
     assert [v.question for v in verdicts] == ["Did you quit?", "Were you testing yourself?"]
+
+
+# ---- review of PR #215: single-star and unclosed-bold inline markers ------
+
+
+@pytest.mark.parametrize("first", [
+    "**QUESTIONS: c1: Did you quit?",        # bold left open
+    "*QUESTIONS:* c1: Did you quit?",        # italic, closed after the colon
+    "*QUESTIONS*: c1: Did you quit?",        # italic, closed before the colon
+    "*QUESTIONS: c1: Did you quit?",         # italic left open
+    "*QUESTIONS:* **c1**: Did you quit?",    # closed italic, then a bold id
+    "**QUESTIONS:** **c1**: Did you quit?",  # closed bold, then a bold id
+])
+def test_inline_marker_star_forms(monkeypatch, first):
+    good, _ = _judge(monkeypatch, _VERDICT_JSON)
+    reply = _VERDICT_JSON + "\n" + first + "\nc2: Were you testing yourself?\n"
+    verdicts, _ = _judge(monkeypatch, reply)
+    assert _decision_fields(verdicts) == _decision_fields(good)
+    assert [v.question for v in verdicts] == ["Did you quit?", "Were you testing yourself?"]
+
+
+@pytest.mark.parametrize("marker", ["*QUESTIONS:*", "**QUESTIONS:", "*QUESTIONS*", "QUESTIONS"])
+def test_marker_alone_on_its_line_star_forms(monkeypatch, marker):
+    reply = _VERDICT_JSON + "\n" + marker + "\nc1: Did you quit?\nc2: Were you testing yourself?\n"
+    verdicts, _ = _judge(monkeypatch, reply)
+    assert [v.question for v in verdicts] == ["Did you quit?", "Were you testing yourself?"]

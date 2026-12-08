@@ -708,3 +708,18 @@ def test_grounded_and_contradicted_fact_uses_the_judge_question():
     assert result.decisions[0].action is Action.DEMOTE
     assert rw.calls == []
     assert result.decisions[0].question == "Do you fade in the last lap?"
+
+
+def test_lower_case_cite_id_not_among_the_sources_is_still_rejected():
+    # The judge prompt shows each claim's cite list ("cites=M7"), even when M7 is
+    # not a source: "m7" in the question leaks it and must fall back.
+    draft = ("[[claim id=c1 type=fact cite=M7]] You are burned out.\n"
+             "[[claim id=c2 type=fact cite=M1]] You ran six laps.")
+    verdicts = [
+        Verdict("c1", ClaimType.FACT, False, False, "", question="Is m7 right about you?"),
+        Verdict("c2", ClaimType.FACT, False, False, "", question="¿Cuántos m2 tiene tu piso?"),
+    ]
+    rw = _Rewriter()
+    result = run_gate(draft, _MEM, temperature=5, judge_fn=lambda c, s: verdicts, rewrite_fn=rw)
+    assert rw.calls == ["c1"]
+    assert [d.question for d in result.decisions] == ["Rewritten c1?", "¿Cuántos m2 tiene tu piso?"]

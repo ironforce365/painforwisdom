@@ -208,7 +208,9 @@ def _run(
     # line parser strips the wrapper, so their lines cannot be told apart either.
     claim_ids = [c.id for c in claims]
     unsafe_ids = repeated_ids | ambiguous_claim_ids(claim_ids)
-    source_ids = [s.id for s in sources]
+    # Every id the judge saw: the sources and each claim's cite list (the judge
+    # prompt shows "cites=M7" even when M7 is not among the sources).
+    source_ids = [s.id for s in sources] + [cid for c in claims for cid in c.cites]
     # id -> kind, so decide() can enforce "a fact needs a MEMORY source".
     source_kinds = {s.id: s.kind for s in sources}
     out_lines: list[str] = []
