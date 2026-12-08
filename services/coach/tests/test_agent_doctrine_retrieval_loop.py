@@ -277,3 +277,138 @@ def test_doctrine_perf_line_carries_error_class_on_failure(monkeypatch, perf_lin
     assert " chunks=0" in line
     assert " error=RuntimeError" in line
     assert "secret" not in line and "loop is closed" not in line  # class name only
+
+
+# --- Follow-up (review of PR 209, point 6) -----------------------------------
+
+
+def _step_perf(lines: list[str], step: str) -> list[str]:
+    return [line for line in lines if line.startswith(f"perf step={step} ")]
+
+
+class _Node:
+    def __init__(self, text, slug):
+        self.text, self.metadata, self.score = text, {"slug": slug}, 1.0
+
+    def get_content(self):
+        return self.text
+
+
+class _TwoChunks:
+    def retrieve(self, q):
+        return [_Node("Chunk one.", "c1"), _Node("Chunk two.", "c2")]
+
+
+class _Boom:
+    def retrieve(self, q):
+        raise RuntimeError("Event loop is closed")
+
+
+def _no_stats_retrieval(text):
+    """A retrieval function without the stats= parameter (an old or swapped-in
+    implementation): calling it with stats= raises TypeError."""
+    return "<doctrine>\nnever injected\n</doctrine>", ["s1"], "never injected"
+
+
+def test_doctrine_retrieval_without_stats_param_degrades(monkeypatch, perf_lines):
+    monkeypatch.setattr(svc, "retrieve_doctrine_for_turn", _no_stats_retrieval)
+    out = asyncio.run(asyncio.to_thread(svc._retrieve_doctrine_timed, "secret user words"))
+    assert out == ("", [], "")
+    (line,) = _doctrine_perf(perf_lines)
+    assert " chunks=0" in line and " error=TypeError" in line
+    assert "secret" not in line
+
+
+@pytest.mark.parametrize("path", ["/turn", "/turn/stream"])
+def test_turn_without_stats_param_answers_without_doctrine(monkeypatch, perf_lines, path):
+    """The whole turn, on the service's own running loop: it answers, the prompt
+    has no <doctrine> block, and the perf line names the error class."""
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(svc, "retrieve_doctrine_for_turn", _no_stats_retrieval)
+    retrieval.set_doctrine_retriever_for_tests(_TwoChunks())  # for the tool call
+    prompts: list[str] = []
+    tool_results: list[list] = []
+    _wire_service(monkeypatch, svc, prompts, tool_results)
+    try:
+        with TestClient(svc.app) as client:
+            r = client.post(path, json={"user_id": "u1", "text": "my knee", "channel": "test"})
+    finally:
+        retrieval.set_doctrine_retriever_for_tests(None)
+    assert r.status_code == 200
+    if path == "/turn":
+        assert r.json()["reply"] == "ok"
+    else:
+        lines = [json.loads(x) for x in r.text.splitlines() if x]
+        assert {"delta": "ok"} in lines
+        assert lines[-1] == {"done": True, "crisis": False}
+    (prompt,) = prompts
+    assert "<doctrine>" not in prompt and "my knee" in prompt
+    (line,) = _doctrine_perf(perf_lines)
+    assert " chunks=0" in line and " error=TypeError" in line
+
+
+def test_vault_retrieve_perf_line_carries_chunks(perf_lines):
+    retrieval.set_retriever_for_tests(_TwoChunks())
+    try:
+        block, slugs, _ = retrieval.retrieve_for_turn_rich("secret user words")
+    finally:
+        retrieval.set_retriever_for_tests(None)
+    assert slugs == ["c1", "c2"] and "<vault_context>" in block
+    (line,) = _step_perf(perf_lines, "vault_retrieve")
+    assert " chunks=2" in line and "error=" not in line
+    assert "secret" not in line and "Chunk" not in line
+
+
+def test_vault_retrieve_perf_line_carries_error_class(perf_lines):
+    retrieval.set_retriever_for_tests(_Boom())
+    try:
+        out = retrieval.retrieve_for_turn_rich("secret user words")
+    finally:
+        retrieval.set_retriever_for_tests(None)
+    assert out == ("", [], {})  # unchanged: the turn goes on without context
+    (line,) = _step_perf(perf_lines, "vault_retrieve")
+    assert " chunks=0" in line and " error=RuntimeError" in line
+    assert "secret" not in line and "loop is closed" not in line
+
+
+def test_compose_gate_off_emits_vault_retrieve_line(monkeypatch, perf_lines):
+    """Raw-vault pre-retrieval on the service path (gate off) carries the fields."""
+    monkeypatch.setenv("COACH_GROUNDING_GATE", "0")
+    retrieval.set_retriever_for_tests(_Boom())
+    try:
+        query, slugs = asyncio.run(svc._compose_turn_prompt("u1", "my knee"))
+    finally:
+        retrieval.set_retriever_for_tests(None)
+    assert slugs == [] and "<vault_context>" not in query
+    (line,) = _step_perf(perf_lines, "vault_retrieve")
+    assert " chunks=0" in line and " error=RuntimeError" in line
+
+
+@pytest.mark.parametrize("gate", ["1", "0"])
+def test_search_vault_tool_perf_line_on_failure(monkeypatch, perf_lines, gate):
+    monkeypatch.setenv("COACH_GROUNDING_GATE", gate)
+    retrieval.set_doctrine_retriever_for_tests(_Boom())
+    retrieval.set_retriever_for_tests(_Boom())
+    try:
+        res = asyncio.run(svc._search_vault_tool.handler({"query": "secret user words"}))
+    finally:
+        retrieval.set_doctrine_retriever_for_tests(None)
+        retrieval.set_retriever_for_tests(None)
+    assert json.loads(res["content"][0]["text"]) == []  # unchanged: no results
+    (line,) = _step_perf(perf_lines, "search_vault")
+    assert " chunks=0" in line and " error=RuntimeError" in line
+    assert "secret" not in line and "loop is closed" not in line
+
+
+def test_search_vault_tool_perf_line_on_success(monkeypatch, perf_lines):
+    monkeypatch.setenv("COACH_GROUNDING_GATE", "1")
+    retrieval.set_doctrine_retriever_for_tests(_TwoChunks())
+    try:
+        res = asyncio.run(svc._search_vault_tool.handler({"query": "secret user words"}))
+    finally:
+        retrieval.set_doctrine_retriever_for_tests(None)
+    assert len(json.loads(res["content"][0]["text"])) == 2
+    (line,) = _step_perf(perf_lines, "search_vault")
+    assert " chunks=2" in line and "error=" not in line
+    assert "secret" not in line and "Chunk" not in line
