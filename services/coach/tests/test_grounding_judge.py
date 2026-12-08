@@ -294,9 +294,72 @@ def test_every_shape_keeps_the_whole_id_rule(monkeypatch, line):
 @pytest.mark.parametrize("line, expected", [
     ("[c1] Was lap 3 your fastest?", {"c1": "Was lap 3 your fastest?"}),
     ("[c10] Was lap 3 your fastest?", {}),
-    ("c1 — c10 — Was it?", {"c1": "c10 — Was it?"}),   # gate's usability call
+    ("c1 — c10 — Was it?", {"c1": "c10 — Was it?"}),   # filed; the gate rejects it (opens with a draft id)
     ("c1-a — Was it hard?", {}),                                # hyphen is an id char
     ("c1:Was it hard?", {}),                                         # no space after the separator
 ])
 def test_parse_questions_shapes_with_known_ids(line, expected):
     assert gj.parse_questions(line, ["c1", "c2"]) == expected
+
+
+# ---- review of PR #212: leading separators, bold id after an inline marker --
+
+
+@pytest.mark.parametrize("line", [
+    "[c1] - Did you quit?",
+    "c1: — Did you quit?",
+    "c1: – Did you quit?",
+    "c1: - Did you quit?",
+    "**c1**: | Did you quit?",
+])
+def test_leading_separator_before_the_question_is_removed(monkeypatch, line):
+    verdicts, _ = _judge(monkeypatch, _VERDICT_JSON + "\nQUESTIONS:\n" + line + "\n")
+    assert [v.question for v in verdicts] == ["Did you quit?", None]
+
+
+@pytest.mark.parametrize("first", [
+    "QUESTIONS: **c1**: Did you quit?",
+    "QUESTIONS: <c1>: Did you quit?",
+    "QUESTIONS: [c1] Did you quit?",
+    "**QUESTIONS**: c1: Did you quit?",
+])
+def test_inline_marker_keeps_the_ids_wrapper(monkeypatch, first):
+    good, _ = _judge(monkeypatch, _VERDICT_JSON)
+    reply = _VERDICT_JSON + "\n" + first + "\nc2: Were you testing yourself?\n"
+    verdicts, _ = _judge(monkeypatch, reply)
+    assert _decision_fields(verdicts) == _decision_fields(good)
+    assert [v.question for v in verdicts] == ["Did you quit?", "Were you testing yourself?"]
+
+
+# ---- review of PR #215: single-star and unclosed-bold inline markers ------
+
+
+@pytest.mark.parametrize("first", [
+    "**QUESTIONS: c1: Did you quit?",        # bold left open
+    "*QUESTIONS:* c1: Did you quit?",        # italic, closed after the colon
+    "*QUESTIONS*: c1: Did you quit?",        # italic, closed before the colon
+    "*QUESTIONS: c1: Did you quit?",         # italic left open
+    "*QUESTIONS:* **c1**: Did you quit?",    # closed italic, then a bold id
+    "**QUESTIONS:** **c1**: Did you quit?",  # closed bold, then a bold id
+    # second review of PR #215: stars after the colon that close more (or other)
+    # stars than the marker opened are still eaten, as on PR 210
+    "***QUESTIONS:*** c1: Did you quit?",
+    "QUESTIONS:** c1: Did you quit?",
+    "*QUESTIONS:** c1: Did you quit?",
+    "**QUESTIONS:* c1: Did you quit?",
+    "QUESTIONS:** **c1**: Did you quit?",
+    "***QUESTIONS:*** <c1>: Did you quit?",
+])
+def test_inline_marker_star_forms(monkeypatch, first):
+    good, _ = _judge(monkeypatch, _VERDICT_JSON)
+    reply = _VERDICT_JSON + "\n" + first + "\nc2: Were you testing yourself?\n"
+    verdicts, _ = _judge(monkeypatch, reply)
+    assert _decision_fields(verdicts) == _decision_fields(good)
+    assert [v.question for v in verdicts] == ["Did you quit?", "Were you testing yourself?"]
+
+
+@pytest.mark.parametrize("marker", ["*QUESTIONS:*", "**QUESTIONS:", "*QUESTIONS*", "QUESTIONS"])
+def test_marker_alone_on_its_line_star_forms(monkeypatch, marker):
+    reply = _VERDICT_JSON + "\n" + marker + "\nc1: Did you quit?\nc2: Were you testing yourself?\n"
+    verdicts, _ = _judge(monkeypatch, reply)
+    assert [v.question for v in verdicts] == ["Did you quit?", "Were you testing yourself?"]

@@ -19,7 +19,14 @@ from shared.perf import perf_annotate
 
 from .corpus import RegressionCorpus
 from .decide import decide
-from .judge import SAFE_CLAIM_ID_RE, judge_claims
+from .judge import _SYSTEM as _JUDGE_SYSTEM
+from .judge import (
+    SAFE_CLAIM_ID_RE,
+    ambiguous_claim_ids,
+    claim_id_core,
+    judge_claims,
+    strip_leading_separator,
+)
 from .rewriter import demote_to_question
 from .segmenter import segment, strip_claim_tags
 from .types import Action, ClaimType, Decision, GateResult, Source
@@ -34,9 +41,15 @@ MAX_QUESTION_CHARS = 200
 # Words = whitespace-separated tokens that contain a letter, so "¿Qué sentiste?"
 # counts two, and "N/A?" (one token) or a bare "?" (none) stay below the minimum.
 MIN_QUESTION_WORDS = 2
-# A source id (M1 memory, D3 doctrine, S1 legacy) leaks the judge's input, in
-# either case (m1 too).
-_SOURCE_ID_RE = re.compile(r"\b[MDS]\d+\b", re.IGNORECASE)
+# A source id (M1 memory, D3 doctrine, S1 legacy) leaks the judge's input. Upper
+# case always counts. A lower-case token counts only when upper-cased it is one of
+# the source ids the judge was shown: this draft's sources and cites, plus the
+# ids in the judge's own system prompt (its example [\"M1\"] is on every call,
+# so "m1" counts even on a doctrine-only turn). "m2" in "¿Cuántos m2 tiene tu
+# piso?" is square metres unless M2 was shown.
+_SOURCE_ID_RE = re.compile(r"\b[MDS]\d+\b")
+_ID_TOKEN_RE = re.compile(r"\b[A-Za-z]+\d+\b")
+PROMPT_SOURCE_IDS = frozenset(_SOURCE_ID_RE.findall(_JUDGE_SYSTEM))
 # Words that betray the judging rather than talk to the user. "grounded" is not
 # one: "What helps you feel grounded right now?" is a coaching question.
 _JUDGING_WORDS_RE = re.compile(
@@ -53,28 +66,62 @@ _WRAPPERS = (
 )
 
 
+# An apostrophe inside a word ("Don’t") is not a closing curly quote.
+_APOSTROPHE_RE = re.compile(r"(?<=\w)’(?=\w)")
+
+
 def _unwrap(q: str) -> str:
-    q = q.strip().strip('"').strip()
+    """Strip straight quotes, a leading separator, then one clean outer pair.
+
+    Clean = the text starts with the opening and ends with the closing, and
+    neither appears inside ("**Is it** fine?**" and "(Is it) fine (now?)" are
+    not one pair: they are left as they are and the checks see them whole).
+    """
+    q = strip_leading_separator(q.strip().strip('"').strip())
     for left, right in _WRAPPERS:
         if len(q) > len(left) + len(right) and q.startswith(left) and q.endswith(right):
-            return q[len(left):-len(right)].strip()
+            inner = q[len(left):-len(right)]
+            seen = _APOSTROPHE_RE.sub("", inner) if right == "’" else inner
+            if left in seen or right in seen:
+                return q
+            return inner.strip()
     return q
+
+
+def _leaks_source_id(q: str, source_ids) -> bool:
+    if _SOURCE_ID_RE.search(q):
+        return True
+    known = {str(s).upper() for s in (source_ids or ())} | PROMPT_SOURCE_IDS
+    return any(tok.upper() in known for tok in _ID_TOKEN_RE.findall(q))
+
+
+def _starts_with_claim_id(q: str, claim_ids) -> bool:
+    """The text opens with a draft claim id (bare or wrapped) and a separator
+    (":", "|", em or en dash): a question line inside the question."""
+    head = q.lstrip("*<[ \t")
+    for core in {claim_id_core(c) for c in claim_ids if claim_id_core(c)}:
+        if re.match(re.escape(core) + r"[*>\]]*[ \t]*[:|—–]", head):
+            return True
+    return False
 
 
 def _word_count(q: str) -> int:
     return sum(1 for tok in q.split() if any(ch.isalpha() for ch in tok))
 
 
-def usable_question(q: object) -> Optional[str]:
+def usable_question(q: object, *, source_ids=(), claim_ids=()) -> Optional[str]:
     """The judge's question normalised as the rewriter's output is, or None.
 
-    Normalised = surrounding straight quotes stripped, then one layer of
-    wrapping (curly quotes, guillemets, parentheses, **bold**). Usable = one
-    line, exactly one question mark and it ends the text, at least
-    MIN_QUESTION_WORDS words with a letter, at most MAX_QUESTION_CHARS, and
-    nothing that belongs to the gate rather than the user: no claim tag, no
-    angle-bracket markup, no source id (any case), none of the words claim(s),
-    source(s), verdict. None sends the claim to the rewriter.
+    Normalised = surrounding straight quotes and a leading separator stripped,
+    then one clean outer layer of wrapping (curly quotes, guillemets,
+    parentheses, **bold**). Usable = one line, exactly one question mark and it
+    ends the text, at least MIN_QUESTION_WORDS words with a letter, at most
+    MAX_QUESTION_CHARS, and nothing that belongs to the gate rather than the
+    user: no claim tag, no angle-bracket markup, no upper-case source id (M1, D3,
+    S1) and no token that upper-cased is one of ``source_ids`` or of
+    PROMPT_SOURCE_IDS (ids in the judge's system prompt), none of the words
+    claim(s), source(s), verdict, and no opening "<draft claim id>:" (``claim_ids``;
+    also with "|", an em or en dash). None sends the claim to the rewriter.
     """
     if not isinstance(q, str):
         return None
@@ -89,7 +136,9 @@ def usable_question(q: object) -> Optional[str]:
         return None
     if "<" in q or ">" in q:
         return None
-    if _SOURCE_ID_RE.search(q) or _JUDGING_WORDS_RE.search(q):
+    if _leaks_source_id(q, source_ids) or _JUDGING_WORDS_RE.search(q):
+        return None
+    if _starts_with_claim_id(q, claim_ids):
         return None
     return q
 
@@ -102,18 +151,21 @@ def _asked_for_question(v) -> bool:
     return (not v.grounded) or v.contradicts or v.derived_type is ClaimType.INTERPRETATION
 
 
-def _judge_question(c, v, repeated_ids) -> Optional[str]:
+def _judge_question(c, v, *, unsafe_ids, claim_ids, source_ids) -> Optional[str]:
     """The judge's question for demoted claim ``c``, or None (-> rewriter).
 
-    None when the id repeats in the draft, when the id has a character outside
-    ``[A-Za-z0-9_.-]`` (the parser cannot file a line under it safely), or when
-    the judge was not asked for a question for this verdict.
+    None when the id is in ``unsafe_ids`` (repeated in the draft, or sharing its
+    core with another draft id, e.g. ``c1`` and ``<c1>``), when the id has a
+    character outside ``[A-Za-z0-9_.-]`` (the parser cannot file a line under it
+    safely), when the judge was not asked for a question for this verdict, or
+    when the question is not usable.
     """
-    if c.id in repeated_ids or not SAFE_CLAIM_ID_RE.fullmatch(c.id or ""):
+    if c.id in unsafe_ids or not SAFE_CLAIM_ID_RE.fullmatch(c.id or ""):
         return None
     if not _asked_for_question(v):
         return None
-    return usable_question(getattr(v, "question", None))
+    return usable_question(getattr(v, "question", None),
+                           source_ids=source_ids, claim_ids=claim_ids)
 
 
 def run_gate(
@@ -157,6 +209,13 @@ def _run(
     # keyed by id, so it cannot be told apart between claims sharing one: those
     # claims never take a judge question and each gets its own rewrite.
     repeated_ids = {cid for cid, n in Counter(c.id for c in claims).items() if n > 1}
+    # Same for ids that differ only by a wrapper (c1 and <c1>, **c1**, [c1): the
+    # line parser strips the wrapper, so their lines cannot be told apart either.
+    claim_ids = [c.id for c in claims]
+    unsafe_ids = repeated_ids | ambiguous_claim_ids(claim_ids)
+    # Every id the judge saw: the sources and each claim's cite list (the judge
+    # prompt shows "cites=M7" even when M7 is not among the sources).
+    source_ids = [s.id for s in sources] + [cid for c in claims for cid in c.cites]
     # id -> kind, so decide() can enforce "a fact needs a MEMORY source".
     source_kinds = {s.id: s.kind for s in sources}
     out_lines: list[str] = []
@@ -193,7 +252,8 @@ def _run(
                 })
         else:  # DEMOTE
             counts["demoted"] += 1
-            judge_q = _judge_question(c, v, repeated_ids)
+            judge_q = _judge_question(c, v, unsafe_ids=unsafe_ids, claim_ids=claim_ids,
+                                      source_ids=source_ids)
             q = judge_q or rewrite(c)
             d.question = q
             out_lines.append(q)

@@ -49,13 +49,48 @@ _SYSTEM = (
 )
 
 # The marker on its own line, or followed on the same line by the first question
-# line ("QUESTIONS: c1: q"); the inline form needs the colon.
+# line ("QUESTIONS: c1: q"); the inline form needs the colon. Stars after the
+# colon are eaten as on PR 210 ("**QUESTIONS:** c1: q", "***QUESTIONS:*** c1: q",
+# "QUESTIONS:** c1: q") unless they open a bold id: "QUESTIONS: **c1**: q"
+# leaves "**c1**: q" to the line parser. Stars may also close before the colon
+# ("**QUESTIONS**: c1: q").
 _MARKER_RE = re.compile(
-    r"^[ \t]*\**[ \t]*QUESTIONS(?::?[ \t]*\**[ \t]*$|:[ \t]*\**[ \t]*(?=\S))",
+    r"^[ \t]*(?:"
+    r"\**[ \t]*QUESTIONS:?[ \t]*\**[ \t]*$"
+    r"|\**[ \t]*QUESTIONS(?:[ \t]*\*+)?:[ \t]*"
+    r"(?:(?!\*\*[^*\s]+\*\*)\*+)?[ \t]*(?=\S)"
+    r")",
     re.MULTILINE | re.IGNORECASE,
 )
 # The only characters a claim id may have to take a judge question.
 SAFE_CLAIM_ID_RE = re.compile(r"[A-Za-z0-9_.\-]+")
+# Wrapper characters a line shape strips around an id (**c1**, <c1>, [c1]).
+_ID_WRAP_CHARS = "*<>[]"
+# A separator left in front of the question text ("[c1] - q", "c1: — q").
+_LEAD_SEP_RE = re.compile(r"^(?:[:|—–][ \t]*|-[ \t]+)+")
+
+
+def claim_id_core(cid: str) -> str:
+    """The id with any wrapper characters stripped from both ends: ``<c1>``,
+    ``**c1**`` and ``[c1`` all have the core ``c1``."""
+    return str(cid).strip().strip(_ID_WRAP_CHARS).strip()
+
+
+def ambiguous_claim_ids(claim_ids) -> set[str]:
+    """Draft ids that share a core with another, different draft id.
+
+    A line shape strips the wrapper before the id is compared, so with draft ids
+    ``c1`` and ``<c1>`` the line ``<c1>: q`` is filed under ``c1``. No question
+    can be told apart between such ids: none of them takes a judge question.
+    """
+    by_core: dict[str, set[str]] = {}
+    for cid in claim_ids:
+        by_core.setdefault(claim_id_core(cid), set()).add(str(cid))
+    return {cid for ids in by_core.values() if len(ids) > 1 for cid in ids}
+
+
+def strip_leading_separator(q: str) -> str:
+    return _LEAD_SEP_RE.sub("", q.strip(), count=1).strip()
 # An optional list marker: "- ", "* ", "• ", "1. ", "1) ".
 _LIST_RE = re.compile(r"^(?:[-*•][ \t]+|\d+[.)][ \t]+)")
 # Between id and question: ":" or "|" (spaces optional before, required after),
@@ -187,7 +222,7 @@ def _parse_line(line: str):
     for rx in _QLINE_RES:
         m = rx.match(line)
         if m:
-            q = m.group(2).strip()
+            q = strip_leading_separator(m.group(2))
             # the prompt's own template echoed: "<c1>: <question>"
             if len(q) > 1 and q.startswith("<") and q.endswith(">"):
                 q = q[1:-1].strip()
