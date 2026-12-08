@@ -148,6 +148,37 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
   endpoint and time the lines; count turns with at least one `thinking` line and compare the time to
   the answer with `COACH_STREAM_RATIONALE=0`. The retrieval fix (entry above) is still unverified on
   prod as well.
+- **/turn/stream line queue bound on prod (decisions 2026-12-07, task t-98d1c0e6).** Not shipped yet;
+  proven with fakes and against a local uvicorn server only. Unproven on prod: that a stalled or slow
+  client (the Telegram bot, an external client behind a proxy) sees the bound hold, and how often thinking
+  lines are dropped for a reader that only lags.
+- **One turn per user at a time on prod (decisions 2026-12-07, task t-8f7e6697).** Not shipped yet;
+  proven only with fakes under a local uvicorn server. Unproven on prod: that a second Telegram
+  message sent while the first turn still runs gets its reply after the first one's, resuming the
+  first one's session, and that the bot shows nothing odd while it waits (it sees only
+  `{"stage": "retrieving"}` repeated). Known gap: `/outreach` does not take the lock, so an
+  outreach that runs while a turn of the same user runs can still resume the same session twice.
+  Check after the coach ship, on the sandbox profile: two `channel: "test"` turns of one user sent
+  a few seconds apart with `curl -N`; the second shows retrieving keep-alives until the first ends.
+- **Telegram reader closes its stream at the 240 s limit on prod (decisions 2026-12-07, task t-3c6ff6bf).**
+  Not shipped yet; proven with mock transports and one loopback socket that stalls (the shutdown wakes a
+  read blocked in `recv()`). Unproven on prod: that a real turn past 240 s frees the bot's worker thread
+  within the 5 s grace, that the user gets the timeout reply, and that the turn shows up once as
+  `timeout` in the bot's turn metrics. The 240 s limit is above the coach's 150 s budget, so on prod it
+  should fire only when the coach stalls or the connection hangs.
+- **Turn serialization, queue bound and reader timeout together (task t-9a09fc00, 2026-12-07).** On the
+  merged cluster code, the four coach CI groups pass (grounding, agent, telegram+vault_rag, rest; the three
+  vault_rag skips need an embeddings key) and the 15 integration tests pass: a real uvicorn server on
+  loopback for `/turn/stream` and `/turn`, and a stalling loopback socket for the reader. What they verify,
+  with a fake agent, gate, inbox and memory (no model, no embeddings): a second turn of a user whose first
+  client left during generation sends only repeated `{"stage": "retrieving"}` until the first turn has
+  stored its session, inbox entry and memory, then resumes that session and ends normally; two users run in
+  parallel; the wait counts against the budget; a failed turn releases the lock; a reader that stops
+  reading keeps the queue at the bound and the turn still ends with `done`; the reader closes a stalled
+  stream at its limit and records it once. Still unverified: all of it on the live stack (Docker, the real
+  CLI and model, the real Telegram bot and network), the three changes acting together on one real turn
+  (for example a reader timeout while a second turn of the same user waits), real timings (keep-alives
+  shortened to 0.1 s, fake generation under 1 s), and `/outreach`, which does not take the lock.
 - **Turn latency under 30 s** (PR #87 title). Last recorded measurement: 81 s cold / ~69 s warm,
   2026-07-04, before that PR (kn-91eb26ee).
 - **Which model the live agent container runs.** The code pins `claude-sonnet-5`, effort `medium`, since

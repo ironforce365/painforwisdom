@@ -61,6 +61,11 @@ _TYPING_INTERVAL_SECONDS = 4.0
 # call time so tests can shorten it.
 _TURN_LIMIT_S = TURN_LIMIT_S
 
+# After the turn deadline, how long the bot waits for the worker thread's read to
+# return before it ends the abandoned stream (stream_turn closes the stream at its
+# own limit, so this normally takes milliseconds).
+_STREAM_CLOSE_GRACE_S = 5.0
+
 
 async def _keep_typing(bot, chat_id, interval: float = _TYPING_INTERVAL_SECONDS) -> None:
     """Continuously send the TYPING chat action until cancelled."""
@@ -146,6 +151,9 @@ async def _stream_reply(coach, user, msg, ctx, text: str, convo=None, outreach=N
         # rationale the placeholder just shows the reply, as before.
         return f"{i18n.answer_label(lang)}\n\n{answer}" if saw_thinking else answer
 
+    it = None
+    pending = None  # the worker-thread read in flight, if any
+    timed_out = False
     try:
         it = await asyncio.to_thread(coach.stream_turn, str(user.id), text, lang)
         while True:
@@ -153,12 +161,15 @@ async def _stream_reply(coach, user, msg, ctx, text: str, convo=None, outreach=N
             try:
                 if remaining <= 0:
                     raise asyncio.TimeoutError
-                chunk = await asyncio.wait_for(
-                    asyncio.to_thread(next, it, sentinel), timeout=remaining
-                )
+                pending = asyncio.ensure_future(asyncio.to_thread(next, it, sentinel))
+                # shield: on timeout keep the read's future so the stream can be
+                # ended once the worker returns (_end_abandoned_stream).
+                chunk = await asyncio.wait_for(asyncio.shield(pending), timeout=remaining)
+                pending = None
             except asyncio.TimeoutError:
                 # The worker thread may still be blocked on a read; stream_turn
-                # ends itself on its next line (its own limit) or read timeout.
+                # closes its stream at its own limit, so it returns promptly.
+                timed_out = True
                 raise TurnTimeout(_TURN_LIMIT_S) from None
             if chunk is sentinel:
                 break
@@ -214,6 +225,32 @@ async def _stream_reply(coach, user, msg, ctx, text: str, convo=None, outreach=N
             await msg.reply_text(coach_error_reply(exc))
     finally:
         await _stop_typing()
+        if timed_out and it is not None:
+            await _end_abandoned_stream(it, pending)
+
+
+async def _end_abandoned_stream(it, pending) -> None:
+    """After the turn deadline: let the worker's read return (stream_turn closes
+    its stream at its own limit), then throw TurnTimeout into the generator so it
+    closes the response and records the turn as a timeout. Bounded by
+    ``_STREAM_CLOSE_GRACE_S``; runs after the user already has the timeout reply.
+    Never raises."""
+    if pending is not None:
+        try:
+            await asyncio.wait_for(asyncio.shield(pending), timeout=_STREAM_CLOSE_GRACE_S)
+        except asyncio.TimeoutError:
+            log.warning("coach stream worker still blocked %.0fs after the turn limit",
+                        _STREAM_CLOSE_GRACE_S)
+            return
+        except Exception:
+            pass  # the read ended with an error (TurnTimeout); stream_turn recorded it
+    throw = getattr(it, "throw", None)
+    if throw is None:
+        return
+    try:
+        await asyncio.to_thread(throw, TurnTimeout(_TURN_LIMIT_S))
+    except Exception:
+        pass  # expected: the generator re-raises what it was given
 
 
 async def scan_and_outreach(
