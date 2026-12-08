@@ -90,7 +90,7 @@ def _pause_usage(searches: int) -> Dict[str, Any]:
 
 # Pause scenarios, matched in this order against the first user message.
 PAUSE_SCENARIOS = ("PAUSE429", "PAUSEWS", "PAUSEBADJSON", "PAUSE1", "PAUSEALWAYS",
-                   "PAUSECITENULL", "PAUSENOCONTENT", "PAUSEBLANKONLY")
+                   "PAUSECITENULL", "PAUSENOCONTENT", "PAUSEBLANKONLY", "PAUSETHENNONE", "PAUSETHENBLANK")
 # Scenarios that already answered their one 429 (PAUSE429); tests clear it.
 RATE_LIMITED: set = set()
 
@@ -124,7 +124,12 @@ def _pause_stream(scenario: str, assistant: Any) -> bytes:
 def _extra_pause_stream(scenario: str, done: int) -> Any:
     """PAUSECITENULL: PAUSE1 whose paused text block starts with "citations": null and then
     gets a citations_delta. PAUSENOCONTENT: pauses with no content block at all.
-    PAUSEBLANKONLY: pauses with only a whitespace-only text block. None for other scenarios."""
+    PAUSEBLANKONLY: pauses with only a whitespace-only text block. PAUSETHENNONE / PAUSETHENBLANK:
+    the first reply pauses with content (as PAUSEALWAYS), every continuation pauses with no
+    content block / only a whitespace-only text block. None for other scenarios."""
+    if scenario in ("PAUSETHENNONE", "PAUSETHENBLANK") and done:
+        blank = _text_block(0, "\n\n") if scenario == "PAUSETHENBLANK" else b""
+        return _start() + blank + _end("pause_turn", _pause_usage(0))
     if scenario == "PAUSECITENULL" and done:
         out = _start() + _search_blocks(0, done) + _text_block(2, "Found https://example.com.")
         return out + _end("end_turn", _pause_usage(1))
@@ -204,7 +209,10 @@ class _Handler(BaseHTTPRequestHandler):
                     + _ev("error", {"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}))
         elif "RATELIMIT" in user:
             w.write(_start() + _block_start(0, {"type": "text", "text": ""}) + _text_delta(0, "half ")
-                    + _ev("error", {"type": "error", "error": {"type": "rate_limit_error", "message": "Slow down"}}))
+                    + _ev("error", {"type": "error", "error": {
+                        "type": "rate_limit_error",
+                        "message": "rate_limit_error: 429 Too Many Requests, number of request tokens has "
+                                   "exceeded your per-minute rate limit"}}))
         elif "MAXTOK" in user:
             w.write(_start() + _text_block(0, "cut at the limit") + _end("max_tokens", {"output_tokens": 100}))
         elif "STALL" in user:  # starts, then only pings: every read succeeds, the reply never comes
