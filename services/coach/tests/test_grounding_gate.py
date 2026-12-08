@@ -324,10 +324,12 @@ def test_gate_line_counts_through_a_worker_thread():
 # ---- review fixes: repeated ids, stricter questions, grounded-fact fallback --
 
 
-def test_repeated_claim_id_never_takes_a_judge_question(tmp_path):
+def test_repeated_claim_id_sends_the_whole_draft_to_the_rewriter(tmp_path):
     # Two demoted claims share id c1, the judge wrote a question line for each
-    # (the parser keeps the first, the gate keeps one verdict per id). Neither
-    # may take a judge question: each gets its own rewrite, as before.
+    # (the parser keeps the first, the gate keeps one verdict per id). A repeated
+    # id makes the draft's ids unsafe: no claim of the draft takes a judge
+    # question, c2 included, and each gets its own rewrite, as before the judge
+    # wrote questions.
     from eval.grounding.judge import judge_claims
     import eval.grounding.judge as gj
     import json
@@ -357,11 +359,11 @@ def test_repeated_claim_id_never_takes_a_judge_question(tmp_path):
         result = run_gate(draft, _MEM, temperature=5, judge_fn=judge_claims, rewrite_fn=rw)
     finally:
         gj.call_llm = orig
-    assert rw.calls == ["You ran lap 3 faster.", "You skipped the warm-up."]
+    assert rw.calls == ["You ran lap 3 faster.", "You skipped the warm-up.", "You ran six laps."]
     assert [(d.claim_id, d.question) for d in result.decisions] == [
         ("c1", "Rewrite of: You ran lap 3 faster?"),
         ("c1", "Rewrite of: You skipped the warm-up?"),
-        ("c2", "How many laps did you run?"),
+        ("c2", "Rewrite of: You ran six laps?"),
     ]
 
 
@@ -494,10 +496,12 @@ def test_grounded_conceptual_demoted_ignores_a_judge_question_written_anyway(tmp
     assert rw.calls == ["c1"]
 
 
-@pytest.mark.parametrize("cid", ["c1:a", "c1|a", "c 1", "c1>", "c1é", ""])
+@pytest.mark.parametrize("cid", ["c1:a", "c1|a", "c 1", "c1>", "c1é", "",
+                                 "c1:", "c1|", "c1.", "-c1", "_c1", "<c1>"])
 def test_unsafe_claim_id_never_takes_a_judge_question(monkeypatch, cid):
     # Even if a verdict carries a question, a claim id with a character outside
-    # [A-Za-z0-9_.-] goes to the rewriter: its question line cannot be filed safely.
+    # [A-Za-z0-9_.-], or not beginning and ending with a letter or digit, goes to
+    # the rewriter: its question line cannot be filed safely.
     from eval.grounding.types import Claim
 
     claim = Claim(id=cid, type=ClaimType.FACT, text="You quit your job in March.", cites=["M1"])
@@ -514,9 +518,9 @@ def test_unsafe_claim_id_never_takes_a_judge_question(monkeypatch, cid):
 
 
 def test_colon_claim_id_end_to_end_through_the_real_parser(monkeypatch):
-    # The review's draft: ids c1:a and c1. Before the fix, c1 took
-    # "a: Did you quit your job in March?". Now c1:a goes to the rewriter and c1
-    # takes its own question.
+    # The review's draft: ids c1:a and c1. Before PR 210, c1 took
+    # "a: Did you quit your job in March?". Now c1:a makes the draft's ids unsafe:
+    # both claims go to the rewriter and no judge question is shown.
     import json
 
     import eval.grounding.judge as gj
@@ -533,9 +537,9 @@ def test_colon_claim_id_end_to_end_through_the_real_parser(monkeypatch):
     monkeypatch.setattr(gj, "call_llm", lambda **kw: reply)
     rw = _Rewriter()
     result = run_gate(draft, _MEM, temperature=5, judge_fn=judge_claims, rewrite_fn=rw)
-    assert rw.calls == ["c1:a"]
+    assert rw.calls == ["c1:a", "c1"]
     assert [(d.claim_id, d.question) for d in result.decisions] == [
-        ("c1:a", "Rewritten c1:a?"), ("c1", "Did you move to Madrid?")]
+        ("c1:a", "Rewritten c1:a?"), ("c1", "Rewritten c1?")]
 
 
 # ---- review of PR #212: wrapped ids, id-shaped openings, clean pairs, sources --
@@ -577,12 +581,116 @@ def test_ids_equal_after_unwrapping_never_take_a_judge_question(
     assert _MADRID_Q not in result.message and _JOB_Q not in result.message
 
 
-def test_ambiguous_claim_ids():
-    from eval.grounding.judge import ambiguous_claim_ids
+@pytest.mark.parametrize("ids, safe", [
+    (["c1", "c2", "c3"], True),
+    (["c1"], True),
+    ([], True),
+    (["a.b-c_d", "X9", "7"], True),
+    (["c1", "c1:"], False),
+    (["c1", "c1|"], False),
+    (["c1", "<c1>"], False),
+    (["c1", "**c1**"], False),
+    (["c1", "[c1"], False),
+    (["c1", "c1"], False),       # repeated
+    (["c1", "C1"], False),       # equal ignoring case
+    (["c1", "c2", "c1:a"], False),
+    (["c1", "c2", "c3."], False),
+    (["c1", "c2", "_c3"], False),
+    (["c1", "c2", "c 3"], False),
+    (["c1", "c2", "c3é"], False),
+    (["c1", ""], False),
+])
+def test_draft_ids_take_judge_questions(ids, safe):
+    from eval.grounding.gate import draft_ids_take_judge_questions
 
-    assert ambiguous_claim_ids(["c1", "<c1>", "c2"]) == {"c1", "<c1>"}
-    assert ambiguous_claim_ids(["c1", "**c1**", "[c1", "c10"]) == {"c1", "**c1**", "[c1"}
-    assert ambiguous_claim_ids(["c1", "c10", "c1:a"]) == set()
+    assert draft_ids_take_judge_questions(ids) is safe
+
+
+@pytest.mark.parametrize("other_id", ["c1:", "c1|"])
+@pytest.mark.parametrize("other_first", [True, False])
+def test_id_with_a_trailing_separator_sends_the_draft_to_the_rewriter(
+        monkeypatch, other_id, other_first):
+    # Second review of PR 212: draft ids c1 and "c1:" (or "c1|"). The line
+    # written for "c1:" is filed under c1 (its leftover separator is stripped),
+    # so neither line may be shown: both claims are rewritten, in both orders.
+    import json
+
+    import eval.grounding.judge as gj
+    from eval.grounding.judge import judge_claims
+
+    other_q = f"Was it hard for you {other_id}?"
+    own_q = "Was it hard for you c1?"
+    draft = (f"[[claim id=c1 type=fact cite=M1]] It was hard for you.\n"
+             f"[[claim id={other_id} type=fact cite=M1]] It was hard for you too.")
+    lines = [f"{other_id} : {other_q}", f"c1: {own_q}"]
+    if not other_first:
+        lines.reverse()
+    reply = json.dumps({"verdicts": [
+        {"claim_id": cid, "derived_type": "fact", "grounded": False, "grounded_by": [],
+         "contradicts": False, "rationale": ""} for cid in ("c1", other_id)]}
+    ) + "\nQUESTIONS:\n" + "\n".join(lines) + "\n"
+    monkeypatch.setattr(gj, "call_llm", lambda **kw: reply)
+    rw = _Rewriter()
+    result = run_gate(draft, _MEM, temperature=5, judge_fn=judge_claims, rewrite_fn=rw)
+    assert [d.claim_id for d in result.decisions] == ["c1", other_id]
+    assert rw.calls == ["c1", other_id]
+    assert [d.question for d in result.decisions] == ["Rewritten c1?", f"Rewritten {other_id}?"]
+    assert "Was it hard" not in result.message
+
+
+def _three_claims(third_id):
+    return "\n".join([
+        "[[claim id=c1 type=fact cite=M1]] You ran lap 1 faster.",
+        "[[claim id=c2 type=fact cite=M1]] You ran lap 2 faster.",
+        f"[[claim id={third_id} type=fact cite=M1]] You ran lap 3 faster.",
+    ])
+
+
+def _questions_for(ids):
+    return lambda c, s: [Verdict(cid, ClaimType.FACT, False, False, "",
+                                 question=f"Was lap {n} hard for you?")
+                         for n, cid in enumerate(ids, start=1)]
+
+
+@pytest.mark.parametrize("third_id", ["c3:", "c3>", "C1", "c1"])
+def test_one_unsafe_id_among_safe_ones_no_judge_question_for_any_claim(third_id):
+    rw = _Rewriter()
+    result = run_gate(_three_claims(third_id), _MEM, temperature=5,
+                      judge_fn=_questions_for(["c1", "c2", third_id]), rewrite_fn=rw)
+    assert rw.calls == ["c1", "c2", third_id]
+    assert "hard for you" not in result.message
+
+
+def test_normal_draft_uses_the_judge_questions():
+    rw = _Rewriter()
+    result = run_gate(_three_claims("c3"), _MEM, temperature=5,
+                      judge_fn=_questions_for(["c1", "c2", "c3"]), rewrite_fn=rw)
+    assert rw.calls == []
+    assert [d.question for d in result.decisions] == [
+        "Was lap 1 hard for you?", "Was lap 2 hard for you?", "Was lap 3 hard for you?"]
+
+
+@pytest.mark.parametrize("q, used", [
+    ("[c2] Did you rest?", False),
+    ("C2: Did you rest?", False),
+    ("c2 Did you rest?", False),
+    ("c2. Did you rest?", False),
+    ("Honestly: did you rest?", True),
+    ("Sobre c2: ¿descansaste?", True),
+])
+def test_question_whose_first_word_is_a_claim_id_is_rejected(q, used):
+    from eval.grounding.gate import usable_question
+
+    assert (usable_question(q, claim_ids=["c1", "c2"]) == q) is used
+    assert (usable_question(q, claim_ids=["c1", "c2"]) is None) is (not used)
+    rw = _Rewriter()
+    draft = ("[[claim id=c1 type=fact cite=M1]] You rested.\n"
+             "[[claim id=c2 type=fact cite=M1]] You ran six laps.")
+    verdicts = [Verdict("c1", ClaimType.FACT, False, False, "", question=q),
+                Verdict("c2", ClaimType.FACT, False, False, "", question="How many laps did you run?")]
+    result = run_gate(draft, _MEM, temperature=5, judge_fn=lambda c, s: verdicts, rewrite_fn=rw)
+    assert rw.calls == ([] if used else ["c1"])
+    assert result.decisions[0].question == (q if used else "Rewritten c1?")
 
 
 _IDS_DRAFT = "\n".join([
