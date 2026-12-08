@@ -30,6 +30,8 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
   succeeded, a web_search call kept text and cache usage); no prod run on it yet. Not known whether
   Anthropic's ~60 s cut on non-streaming requests is temporary or also hits API-key billing.
   Check: Retry run `2026-12-03_164608_ui` after the ship; kb_curator passes in ~75-100 s.
+- **A real mid-stream `rate_limit_error` from Anthropic (decisions 2026-12-07).** Only the local fake server sends one; how often prod sees it, and that litellm still raises it as `InternalServerError` with no 429 on it, are known from the installed litellm 1.83 source, not from a prod log.
+  Check: `RateLimitError` against `InternalServerError` errors in `usage.jsonl` `error` records.
 - **Tokens spent by an LLM stream that failed midway.** `usage.jsonl` records how far it got
   (`stream_chunks`, `stream_chars`) but not its tokens, so console totals undercount retried attempts.
   Exception: requests a failed attempt had already completed (a paused turn at the bound, the first
