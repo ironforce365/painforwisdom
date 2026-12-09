@@ -151,8 +151,11 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
   Also not verified on prod: that the fix (sync retriever) ends the every-second-retrieval failure there;
   proven only against a local fake embeddings endpoint. Check after the coach ship:
   `docker logs coach-coach-agent 2>&1 | grep 'step=doctrine_retrieve' | grep -c 'error='` stays 0.
-- **/turn/stream stage lines and thinking text on prod (decisions 2026-12-05, task t-7b9091da).** Not shipped
-  yet; proven only with fakes, in tests and against a local uvicorn server. Unproven on prod:
+- **/turn/stream stage lines and thinking text on prod (decisions 2026-12-05, task t-7b9091da, PR #209).**
+  Merged, not shipped; unverified on prod until the next coach ship. Proven only with fakes, in tests and
+  against a local uvicorn server. Before PR #209, prod sent no thinking line at all (2026-12-06; the CLI omits
+  thinking text without `--thinking-display`). Check at that ship: send one turn to `/turn/stream` and confirm
+  `retrieving`, `generating` and (gate or guard on) `checking` stage lines arrive before the reply. Unproven on prod:
   (1) that a real external client and the Telegram bot see `{"stage": ...}` lines within a few
   seconds and every 15 s through generation and the gate (a proxy that buffers the response would
   hide them).
