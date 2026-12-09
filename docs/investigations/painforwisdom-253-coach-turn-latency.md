@@ -2,6 +2,9 @@
 
 Investigation for painforwisdom-253, 2026-12-05, on `main` at 716aa63 (coach code as of PR #187). Revised
 the same day after the review of the cluster PR (#193); the corrections are listed at the end.
+Revised again 2026-12-09: §6 corrected (no thinking line reached production; PR #209), §8 added (what
+production showed on 2026-12-06). A statement marked **[6.4 s, §8 Mn]** rests on the 6.4 s judge call, which
+production did not show; a statement marked **[no thinking in prod, §6]** assumes thinking lines that production did not send.
 Nothing in the coach was changed. No production log, database, checkout or container was read.
 No model was called. Labels used throughout:
 
@@ -21,7 +24,7 @@ The coach answers a turn in a fixed series of steps. The model call is only one 
 model runs, two retrievals run in parallel. A new `claude` CLI process starts for every turn, and the
 model makes one or more round trips. After generation, the grounding gate makes **one judge call, then
 one more `claude -p` call per demoted claim, one after the other**. Each `claude -p` is a cold CLI start:
-about 6.5 s per call in the 2026-07-04 measurements. Reading the code shows that a first turn carrying an
+about 6.5 s per call in the 2026-07-04 measurements **[6.4 s, §8 M1]**. Reading the code shows that a first turn carrying an
 `<activity_brief>` is where this hurts most:
 
 - The judge's only sources about the user are mem0 memories from earlier turns (`M1`). The text of the
@@ -48,25 +51,25 @@ about 6.5 s per call in the 2026-07-04 measurements. Reading the code shows that
 The coach's own orchestration costs 4-9 ms per turn (MEASURED with every dependency faked at 0 s).
 Everything else is external calls.
 
-**Options ranked by seconds saved against risk** (details in §5):
+**Options ranked by seconds saved against risk** (details in §5) **[6.4 s, §8 M2]**:
 
 | # | Change | Saving per turn | Risk | Work | Ship |
 |---|---|---|---|---|---|
-| 1 | The judge writes the demotion question for each claim in its JSON; a rewrite call stays only as the fallback when a question is missing | N × ~6.5 s for N demoted claims; ~20-39 s on a brief first turn with 3-6 demotions (ESTIMATE). No added concurrency | low-medium: a judge prompt change. Check rewrite quality and judge calibration. A larger JSON reply is one more way to fail parsing, which fails open, so missing or bad questions must fall back per claim | small-medium | coach |
+| 1 | The judge writes the demotion question for each claim in its JSON; a rewrite call stays only as the fallback when a question is missing | N × ~6.5 s for N demoted claims; ~20-39 s on a brief first turn with 3-6 demotions (ESTIMATE). No added concurrency **[6.4 s, §8 M3]** | low-medium: a judge prompt change. Check rewrite quality and judge calibration. A larger JSON reply is one more way to fail parsing, which fails open, so missing or bad questions must fall back per claim | small-medium | coach |
 | 2 | Start the CLI client while retrieval runs (overlap spawn with compose) | ~2-3.5 s on every turn (ESTIMATE: min(compose, spawn), spawn measured 2026-07-04 for `claude -p` only) | none to answers; the cross-task open and close depends on the SDK version (works in 0.2.190, prod version UNKNOWN) | small | coach |
 | 3 | Cut extra agent round trips: fix the `search_vault` tool text that says "call this on every turn", pass `tools=[]`, set a `max_turns` cap | one round trip, ~5-12 s (ESTIMATE: 9-12 s per model round trip MEASURED 2026-07-04 on another model and effort), on turns that make one now; share UNKNOWN | low: the pre-retrieval floor stays | small | coach |
-| 4 | Count the user's own words in this turn (and the brief) as a memory-kind grounding source for the judge | N × ~6.5 s on brief turns (ESTIMATE), plus replies stop turning given run facts into questions | medium: changes what the gate accepts, needs a spec decision and a calibration re-check | medium | coach |
-| 5 | Run the demotion rewrites concurrently (only if option 1 fails its calibration check) | (N−1) × ~6.5 s (ESTIMATE, assumes no CPU contention among N cold CLI starts) | not none: N simultaneous `claude -p` plus the guard on one subscription token in one container raise the chance of a rate limit, timeout or memory failure, and each such failure is a fail-open (ungated) reply | small | coach |
-| 6 | `COACH_LLM_EFFORT=low` for judge, guard and rewrites | ~2-4 s per call (ESTIMATE from the 2026-07-04 review, never measured) | calibration drift; re-check first | config only | env change + container recreate, no code ship |
+| 4 | Count the user's own words in this turn (and the brief) as a memory-kind grounding source for the judge | N × ~6.5 s on brief turns (ESTIMATE) **[6.4 s, §8 M4]**, plus replies stop turning given run facts into questions | medium: changes what the gate accepts, needs a spec decision and a calibration re-check | medium | coach |
+| 5 | Run the demotion rewrites concurrently (only if option 1 fails its calibration check) | (N−1) × ~6.5 s (ESTIMATE, assumes no CPU contention among N cold CLI starts) **[6.4 s, §8 M5]** | not none: N simultaneous `claude -p` plus the guard on one subscription token in one container raise the chance of a rate limit, timeout or memory failure, and each such failure is a fail-open (ungated) reply | small | coach |
+| 6 | `COACH_LLM_EFFORT=low` for judge, guard and rewrites | ~2-4 s per call (ESTIMATE from the 2026-07-04 review, never measured) **[6.4 s, §8 M6]** | calibration drift; re-check first | config only | env change + container recreate, no code ship |
 | 7 | Persistent per-conversation `ClaudeSDKClient` | ~3.5-4 s spawn per turn (ESTIMATE: measured 2026-07-04 for `claude -p`, not for the SDK) | medium: lifecycle, idle processes, restarts | medium | coach |
-| 8 | Client uses `/turn/stream` (exists today) | perceived wait only: live `thinking` lines within seconds; answer time unchanged | the `thinking` text is not gated | client only | none |
+| 8 | Client uses `/turn/stream` (exists today) | perceived wait only: live `thinking` lines within seconds **[no thinking in prod, §6]**; answer time unchanged | the `thinking` text is not gated | client only | none |
 | 9 | Retrieve on the question, not the brief (coach strips `<activity_brief>` from the query) | <0.5 s (MEASURED CPU part) | improves retrieval quality | small | coach |
 | 10 | Faster judge model, prompt-caching work | UNKNOWN; measure first | calibration | small-medium | coach |
 
 **Recommended first order of work** (each one work order):
 
 1. **Judge-written demotion questions** (option 1), with the per-claim rewrite fallback, plus `demoted=<n>`
-   and a call `kind=` on the existing perf lines. This is the biggest saving for the reported case. It
+   and a call `kind=` on the existing perf lines. This is the biggest saving for the reported case **[6.4 s, §8 M7]**. It
    adds no concurrency, and `decide` stays unchanged. Gate it on a rewrite-quality and calibration check.
 2. **Agent loop trim** (options 2 and 3): open the SDK client concurrently with `_compose_turn_prompt` (after
    checking the prod SDK version), correct the `search_vault` tool description, pass `tools=[]`, and log
@@ -108,14 +111,14 @@ All paths are under `services/coach/`. "Per process" means once per `coach-agent
   daily quota, conversation log, then `_stream_reply`.
 - `_stream_reply` calls `telegram_bot/coach_client.py:CoachClient.stream_turn` → **`POST /turn/stream`** with no
   `channel` (so `live`). `DEFAULT_TIMEOUT` sets an httpx **read** timeout of 240 s: the longest wait for the
-  next chunk, not a cap on the turn. Every streamed `thinking` line resets it.
+  next chunk, not a cap on the turn. Every streamed `thinking` line resets it **[no thinking in prod, §6]**.
 - `service.py:turn_stream` does the same stages with three differences. `_stream_agent` uses
   `include_partial_messages=True`, so the model's thinking streams to the bot live as `{"thinking": ...}`
-  lines. With gate or guard on, the answer is **buffered** and sent as one `{"delta": ...}` after the gate.
+  lines **[no thinking in prod, §6]**. With gate or guard on, the answer is **buffered** and sent as one `{"delta": ...}` after the gate.
   The memory write is a detached task.
 - The bot edits a "thinking" bubble at most once per second or every 40 characters (`_EDIT_MIN_INTERVAL_S`,
   `_EDIT_MIN_CHARS`), then opens a separate answer message.
-- On Telegram the user sees something after roughly compose + CLI start + first thinking tokens. The answer
+- On Telegram the user sees something after roughly compose + CLI start + first thinking tokens **[no thinking in prod, §6]**. The answer
   still waits for the whole turn plus the gate. With gate or guard on, the stream is silent from the last
   `thinking` line until the gated `delta`, so the bot times out only if that silent stretch (rest of the
   answer generation plus the gate) passes 240 s.
@@ -166,16 +169,16 @@ restart. Voice transcription time is not logged.
 | Same on today's `claude-sonnet-5`, effort `medium` | ~5-12 s (the single-shot A/B below ran about twice as fast as 4-6 at default effort) | ESTIMATE |
 | Single-shot generation, `claude-sonnet-5` effort `medium` | 20.1 s wall, 16.7 s API (no tools, no retrieval) | MEASURED 2026-07-04 (A/B harness) |
 | Round trips per turn now (after R2 removed two MCP servers) | | UNKNOWN (`agent_roundtrips`, §3) |
-| `gate_judge` with one judge call, no demotion | 6.4 s | MEASURED 2026-07-04 |
-| Each extra demotion | +1 `claude -p`, sequential | READ FROM CODE; ~6.5 s each = ESTIMATE from the row above |
+| `gate_judge` with one judge call, no demotion | 6.4 s **[6.4 s, §8 M8]** | MEASURED 2026-07-04 |
+| Each extra demotion | +1 `claude -p`, sequential | READ FROM CODE; ~6.5 s each = ESTIMATE from the row above **[6.4 s, §8 M9]** |
 | `claude -p` timeout per call | 60 s (`COACH_LLM_TIMEOUT_S`) | READ FROM CODE |
 | Generation budget | 150 s (`COACH_STREAM_BUDGET_S`), covers compose + agent, not gate/guard | READ FROM CODE |
 | Worst-case server time | 150 + 60 × (1 judge + N demotions) s; guard in parallel; on live turns with the gate on, the detect join can add up to 60 s if it outlasts generation | READ FROM CODE |
-| Bot timeout | httpx read timeout 240 s between chunks, no cap on the whole turn; `thinking` lines reset it | READ FROM CODE |
+| Bot timeout | httpx read timeout 240 s between chunks, no cap on the whole turn; `thinking` lines reset it **[no thinking in prod, §6]** | READ FROM CODE |
 | mem0 write | 5.9 s, now off the reply path | MEASURED 2026-07-04; off-path MEASURED now |
 | Whether gate and guard are on in prod now | compose default `false`; the 2026-07-04 review saw both on | UNKNOWN |
-| A current warm turn, gate on, 1-2 round trips, no demotion | ~2.5 compose + ~4 spawn + ~17-34 model + ~6.5 gate ≈ **30-47 s** | ESTIMATE |
-| Same, brief first turn with N demoted fact claims | + N × ~6.5 s (3 claims: ~50-67 s) | ESTIMATE |
+| A current warm turn, gate on, 1-2 round trips, no demotion | ~2.5 compose + ~4 spawn + ~17-34 model + ~6.5 gate ≈ **30-47 s** **[6.4 s, §8 M10]** | ESTIMATE |
+| Same, brief first turn with N demoted fact claims | + N × ~6.5 s (3 claims: ~50-67 s) **[6.4 s, §8 M11]** | ESTIMATE |
 
 ### 2.3 Measurement method (reproducible, no secret, no network, no model)
 
@@ -362,7 +365,7 @@ READ FROM CODE unless marked:
   the user said "in this conversation", but the judge's `M1` does not contain this turn's text. A
   per-conversation `user_id` has an empty mem0 on its first turn, so `M1` is absent. `decide.decide` then
   demotes every `type=fact` claim (typed mode: a fact needs a memory source), and **each demotion is a
-  sequential `claude -p` rewrite (~6.5 s, ESTIMATE)**. A longer brief invites more fact claims about the run,
+  sequential `claude -p` rewrite (~6.5 s, ESTIMATE)** **[6.4 s, §8 M12]**. A longer brief invites more fact claims about the run,
   so it costs time through demotions, not through tokens. On later turns, mem0 may hold facts extracted from
   the brief (written in the background after turn 1), so `M1` can ground them then, but only those within
   its first 400 characters.
@@ -382,7 +385,7 @@ Savings are ESTIMATES unless the basis says MEASURED. "Ship" means a coach relea
    calls `rewrite_fn` only when it is missing or empty, and on the existing no-verdict path. `decide` is
    unchanged. Saving: N × ~6.5 s for N demotions instead of (N−1) × ~6.5 s, with no added concurrency (basis:
    per-call cost MEASURED 2026-07-04; the sequential loop MEASURED by the harness). The judge's output grows
-   by roughly 20 tokens per claim, so the judge call gets slightly longer (UNKNOWN, small next to a cold start).
+   by roughly 20 tokens per claim, so the judge call gets slightly longer (UNKNOWN, small next to a cold start) **[6.4 s, §8 M13]**.
    Risk: a judge prompt change. Check the question quality against today's rewriter output, and re-run the
    judge calibration (`eval/grounding/score_calibration.py`), because the extra task in the same prompt can
    shift verdicts. A bigger JSON reply adds one more way to fail parsing, which fails the whole gate open.
@@ -412,7 +415,7 @@ Savings are ESTIMATES unless the basis says MEASURED. "Ship" means a coach relea
    the brief) to the judge as a memory-kind source (for example `M0`, tier 1), so a fact the user just stated is
    grounded instead of demoted. Raise the 400-character cut for it, and for `M1` too: today both `D1` and
    `M1` are cut to 400 characters in `judge.py:_fmt_sources`, so most of a brief, and every memory past the
-   first 400 characters, would never reach the judge. Saving: N × ~6.5 s on brief turns, and replies stop
+   first 400 characters, would never reach the judge. Saving: N × ~6.5 s on brief turns **[6.4 s, §8 M14]**, and replies stop
    asking back facts the user just gave. With option 1 in place the saving is fewer demotions (quality), not
    calls. Risk: medium. It changes what the gate accepts, so it needs a spec decision (`agent/memory.py` says
    the coach knows facts about the person "ONLY from what that person actually said", which this message is)
@@ -420,7 +423,7 @@ Savings are ESTIMATES unless the basis says MEASURED. "Ship" means a coach relea
 5. **Concurrent demotion rewrites** (fallback if option 1 fails its quality or calibration check). In
    `eval/grounding/gate.py:run_gate`, run `rewrite_fn` for the demoted claims in a thread pool, then apply
    the side effects in the original claim order: `out_lines`, `corpus.append` and `validations.open` must keep
-   today's loop order. Saving: (N−1) × ~6.5 s, ESTIMATE that assumes no CPU contention among N cold CLI
+   today's loop order. Saving: (N−1) × ~6.5 s **[6.4 s, §8 M15]**, ESTIMATE that assumes no CPU contention among N cold CLI
    starts in one container. Risk to the guarantee: not none. Any `LLMError` inside `run_gate` makes
    `integration.py:maybe_gate` return the whole draft ungated with tags stripped, so every claim reaches the
    user as an assertion. N simultaneous `claude -p` processes, plus the guard, on one subscription token in
@@ -429,7 +432,7 @@ Savings are ESTIMATES unless the basis says MEASURED. "Ship" means a coach relea
    adds parse and count-mismatch failures on the same fail-open path. Size: small, tests in
    `tests/test_grounding_gate.py`. Ship: yes.
 6. **`COACH_LLM_EFFORT=low`** for the `claude -p` calls. The env switch exists (`eval/llm.py:_effort`). Saving:
-   ~2-4 s per call, judge and guard every turn plus each rewrite (ESTIMATE from the 2026-07-04 review, never
+   ~2-4 s per call **[6.4 s, §8 M16]**, judge and guard every turn plus each rewrite (ESTIMATE from the 2026-07-04 review, never
    measured). Risk: judge calibration drift; run the calibration first. Size: config. Ship: no code ship; an
    `.env.coach` change and `docker compose up -d coach-agent` on the live stack.
 7. **Persistent per-conversation `ClaudeSDKClient`** (2026-07-04 R8). Keep one connected client per `user_id`
@@ -438,7 +441,7 @@ Savings are ESTIMATES unless the basis says MEASURED. "Ship" means a coach relea
    eviction, concurrent turns of one user, restart). Size: medium. Ship: yes. The same idea for the gate
    (judge, guard and rewrites through warm SDK clients instead of `claude -p`) saves ~3.5-4 s per call on the
    critical path (ESTIMATE).
-8. **Streaming.** `/turn/stream` exists (§6). It cuts the perceived wait, not the total.
+8. **Streaming.** `/turn/stream` exists (§6). It cuts the perceived wait, not the total **[no thinking in prod, §6]**.
 9. **Retrieve on the question.** In `_compose_turn_prompt`, take `<activity_brief>...</activity_brief>` out of
    the retrieval and mem0-search query (keep it in the prompt). Saving: <0.5 s (MEASURED CPU part), but it
    fixes the truncation problem in §4. Risk: none to the guarantee. Size: small. Ship: yes.
@@ -455,9 +458,11 @@ memory write and validation detect off the critical path, warm start, doctrine �
 | Change | Coach support today | Expected effect |
 |---|---|---|
 | **Put the question first, brief after** | yes, no coach work | The reranker always sees the question. Today a question placed after more than ~470 tokens of brief is cut from every rerank pair, and after a shorter brief from the pairs with longer passages (MEASURED: a long query keeps 509 − passage tokens, at least ~255). Better-matched doctrine. No time change. |
-| **Smaller brief** (summary figures that matter, laps aggregated, clip text trimmed) | yes | Little retrieval time (flat, MEASURED). Fewer fact claims about the run → fewer demotions → ~6.5 s each avoided (ESTIMATE). Less history re-sent on every later turn. Under ~470 tokens with the question last, the question survives at least the shortest passages. |
-| **`POST /turn/stream`** | yes: `service.py:turn_stream` | Same body as `/turn` (`user_id`, `text`, `language_code`, `channel`; `channel: "test"` is honoured). NDJSON lines: `{"thinking": "..."}` live while the model reasons (unless `COACH_STREAM_RATIONALE` is off); `{"delta": "..."}` answer text, sent as **one delta after the gate** when gate or guard is on; a final `{"delta": "\n\n— kb sources: ..."}` when `COACH_DEBUG` is on; last `{"done": true, "crisis": bool}`, plus `"error": "api_unreachable"` or `"budget_exceeded"` after a canned reply. Effect: first bytes after compose + CLI start + first thinking (a few seconds, ESTIMATE) instead of after the whole turn; total unchanged. A per-read timeout on the client then measures the longest silent gap, not the turn. The `thinking` text is not gated, so it must not be shown as the answer. Note: on `/turn/stream` a test-channel turn writes no mem0 memory, so later turns of the conversation cannot ground on facts from the brief. |
-| **Dedicated activity-feedback contract** (a structured `activity` field instead of free text in `text`) | no; needs a spec and coach work | The coach could keep the activity out of the retrieval query, give it to the judge as a user-data source (option 4), store it once per conversation instead of re-sending it in history, and template the summary. Expected: removes run-fact demotions (N × ~6.5 s) and the truncation problem. Ship: yes. |
+| **Smaller brief** (summary figures that matter, laps aggregated, clip text trimmed) | yes | Little retrieval time (flat, MEASURED). Fewer fact claims about the run → fewer demotions → ~6.5 s each avoided (ESTIMATE) **[6.4 s, §8 M17]**. Less history re-sent on every later turn. Under ~470 tokens with the question last, the question survives at least the shortest passages. |
+| **`POST /turn/stream`** | yes: `service.py:turn_stream` | Same body as `/turn` (`user_id`, `text`, `language_code`, `channel`; `channel: "test"` is honoured). **In production (seen 2026-12-06, code before PR #209) no `{"thinking": ...}` line arrived:** the Claude CLI omits thinking text in a non-interactive (SDK) session unless `--thinking-display` is passed, and the coach did not pass it. So with gate or guard on, the stream sent nothing until the one answer delta after the gate, and the perceived wait was the whole turn. PR #209 (merged, **not shipped, not yet seen in production**) adds `{"stage": ...}` lines: `retrieving` as the first line of every non-crisis turn, then `generating`, then `checking` when gate or guard runs, the current one repeated every 15 s as a keep-alive while generating or checking is silent. It also passes `--thinking-display summarized` while `COACH_STREAM_RATIONALE` is on, so `{"thinking": ...}` lines can arrive when the model thinks (a turn may have none). The line contract is `services/coach/README.md` "Turn protocol". Unchanged: `{"delta": "..."}` answer text, sent as **one delta after the gate** when gate or guard is on; a final `{"delta": "\n\n— kb sources: ..."}` when `COACH_DEBUG` is on; last `{"done": true, "crisis": bool}`, plus `"error"` after a canned reply. Effect once PR #209 ships (unverified): first bytes when the turn starts, and a line at least every 15 s through generation and the gate; total unchanged. A per-read timeout on the client then measures the longest silent gap, not the turn. The `thinking` text is not gated, so it must not be shown as the answer. Note: on `/turn/stream` a test-channel turn writes no mem0 memory, so later turns of the conversation cannot ground on facts from the brief. |
+| **Dedicated activity-feedback contract** (a structured `activity` field instead of free text in `text`) | no; needs a spec and coach work | The coach could keep the activity out of the retrieval query, give it to the judge as a user-data source (option 4), store it once per conversation instead of re-sending it in history, and template the summary. Expected: removes run-fact demotions (N × ~6.5 s **[6.4 s, §8 M18]**) and the truncation problem. Ship: yes. |
+
+*2026-12-09 (C1): the `/turn/stream` row said `{"thinking": ...}` lines arrive live while the model reasons, giving first bytes after compose + CLI start + first thinking (a few seconds); changed because none reached production (CLI omits thinking without `--thinking-display`), fixed by PR #209, not shipped yet.*
 
 Context from the client side (client-reported, from its code and docs, NOT measured): the client waits up
 to its connector timeout, default 240 s (range 30-600 s), one attempt, no retry. On `/turn` the coach sends
@@ -473,7 +478,7 @@ through, a gate error passes the whole draft through ungated, and with the gate 
 
 1. **Gate: the judge writes the demotion questions, with a per-claim rewrite fallback; log `demoted=`,
    `failopen=` and call `kind=`.** One work order in `eval/grounding/judge.py`, `types.py`, `gate.py` +
-   `eval/llm.py`. It cuts the brief first turn the most, adds no concurrent `claude -p`, and leaves `decide`
+   `eval/llm.py`. It cuts the brief first turn the most **[6.4 s, §8 M19]**, adds no concurrent `claude -p`, and leaves `decide`
    unchanged. Acceptance: the rewrite-quality comparison and the judge calibration hold. Verify the timing
    with the harness of appendix A.1, with the fake judge answering a `question` per verdict. 6 demotions
    should go from 13.0 s to ~7.0 s on `/turn` (TestClient) and from 11.0 s to ~5.0 s on `/turn/stream`, with
@@ -489,6 +494,47 @@ through, a gate error passes the whole draft through ungated, and with the gate 
    grounding re-calibration first" already asks for.
 
 Ship needed for this report: none.
+
+## 8. What production showed on 2026-12-06
+
+Taken from the coach service's timing log lines (`coach.perf`) of two production turns only, as handed to
+this revision. Nothing was re-measured and no message content was read. Grounding gate and topic guard
+were both ON. Production SDK: `claude-agent-sdk` 0.2.189.
+
+| Turn | What the timing lines show |
+|---|---|
+| A, about 113 s | memory read 2.5 s; agent stream 53 s over 6 round trips; guard 5.3 s; the judge call hit its 60 s timeout (`COACH_LLM_TIMEOUT_S`), so the gate failed open and the reply went out without the gate check |
+| B, the turn before A | agent 25.6 s; gate step 70 s; total 100.8 s |
+
+**The report's assumption of a judge call of about 6.4 s (§2.2, MEASURED 2026-07-04) does not hold in
+production.** One judge call ran into the 60 s cap, and the gate step of the turn before took 70 s. The
+~6.5 s per demotion rewrite is derived from the same row (§2.2), so it is unproven too. Real per-call
+durations need the `kind=` field on `llm_subprocess` (§3). Each statement below rests on that assumption
+and is marked in place. Its text is unchanged; marked 2026-12-09 because of the two turns above:
+
+- M1 (Summary): "about 6.5 s per call" for each `claude -p`.
+- M2 (Summary): the ranking of options by seconds saved.
+- M3 (Summary table, option 1): N × ~6.5 s saved; ~20-39 s on a brief first turn.
+- M4 (Summary table, option 4): N × ~6.5 s saved on brief turns.
+- M5 (Summary table, option 5): (N−1) × ~6.5 s saved.
+- M6 (Summary table, option 6): ~2-4 s saved per call, scaled to calls of about 6.5 s.
+- M7 (Summary, first order of work 1): "the biggest saving for the reported case".
+- M8 (§2.2): `gate_judge` with one judge call, 6.4 s.
+- M9 (§2.2): each extra demotion ~6.5 s.
+- M10 (§2.2): a current warm turn ≈ 30-47 s, with ~6.5 s for the gate.
+- M11 (§2.2): brief first turn + N × ~6.5 s (3 claims: ~50-67 s).
+- M12 (§4): each demotion a ~6.5 s rewrite.
+- M13 (§5 option 1): the judge's longer output is "small next to a cold start".
+- M14 (§5 option 4): N × ~6.5 s saved on brief turns.
+- M15 (§5 option 5): (N−1) × ~6.5 s saved.
+- M16 (§5 option 6): ~2-4 s saved per call.
+- M17 (§6, smaller brief): ~6.5 s avoided per demotion.
+- M18 (§6, activity contract): N × ~6.5 s of run-fact demotions removed.
+- M19 (§7, order 1): "cuts the brief first turn the most".
+
+Also from these lines, for the record, without changing any option. §2.2 had the round trips per turn as
+UNKNOWN; turn A made 6. §5 option 2 checked the cross-task open and close on SDK 0.2.190; production runs
+0.2.189. Both turns ran before PR #209, so they say nothing about stage lines (§6).
 
 ## Appendix: harness code
 
@@ -700,3 +746,13 @@ for nb in (200, 400, 470):
 - The harness code is in the appendix.
 - Validation detect calls only with the gate on. `M1` is cut to 400 characters too. Option 2 depends on
   the SDK version. Caution on the §3 f grep.
+
+## Corrections 2026-12-09
+
+- C1, §6 `/turn/stream` row: corrected (old and new in the note under the §6 table).
+- Statements that assume thinking lines reach the client, text unchanged, marked
+  **[no thinking in prod, §6]**: Summary table option 8 ("live `thinking` lines within seconds"), §1.2
+  (three places: thinking lines reset the bot's read timeout, stream live, and are the first thing the
+  user sees), §2.2 bot timeout row, §5 option 8. Why: in production no thinking line arrived before PR #209,
+  which is merged but not shipped.
+- Statements resting on the 6.4 s judge call: marked M1-M19, listed in §8.
