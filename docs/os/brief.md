@@ -73,8 +73,9 @@ Site repo has its own tests (vitest with `@cloudflare/vitest-plugin`, kn-39dfb41
 
 ## Where production lives
 
-- Code: `~/workspace/painforwisdom-live`, tag-pinned; latest tags `pipeline-v0.1.15` (2026-12-02),
-  coach `v0.1.18` (2026-12-02, also put PR #161 live) (`git tag`).
+- Code: `~/workspace/painforwisdom-live`, tag-pinned; latest tags `pipeline-v0.1.19` (2026-12-07,
+  commit `2b17382`, pinned below the head of main with `--base`), coach `v0.1.18` (2026-12-02, also put PR #161
+  live) (`git tag`).
 - State (`.env`, books, briefs, reports): dev folder via `PAINFORWISDOM_STATE_ROOT` (kn-48b287e3).
 - Prod runs: `processed/` of the live checkout (`OPERATIONS.md` §9).
 - Services (systemd `--user`): `painforwisdom-console.service`, daily-brief and augment-research

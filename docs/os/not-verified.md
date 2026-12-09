@@ -30,20 +30,34 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
   succeeded, a web_search call kept text and cache usage); no prod run on it yet. Not known whether
   Anthropic's ~60 s cut on non-streaming requests is temporary or also hits API-key billing.
   Check: Retry run `2026-12-03_164608_ui` after the ship; kb_curator passes in ~75-100 s.
+- **A real mid-stream `rate_limit_error` from Anthropic (decisions 2026-12-07).** Only the local fake server sends one; how often prod sees it, and that litellm still raises it as `InternalServerError` with no 429 on it, are known from the installed litellm 1.83 source, not from a prod log.
+  Check: `RateLimitError` against `InternalServerError` errors in `usage.jsonl` `error` records.
 - **Tokens spent by an LLM stream that failed midway.** `usage.jsonl` records how far it got
   (`stream_chunks`, `stream_chars`) but not its tokens, so console totals undercount retried attempts.
   Exception: requests a failed attempt had already completed (a paused turn at the bound, the first
   request before a 429 on its continuation) are logged on the `error` record with their tokens, cost and
   `completed_requests`; the console's live view sums only `end` records, so it still misses them.
   The early-EOF, error-event and deadline paths are tested only against a local fake server.
-- **web_search `pause_turn` is continued, then failed (decisions 2026-12-05).** `call_llm` reads the
-  provider's own stop reason from the raw events litellm's chunk parser receives (litellm maps
+- **web_search `pause_turn` is continued, then failed (decisions 2026-12-05, PRs #189, #205).** Live since
+  `pipeline-v0.1.19` (2026-12-07; no smoke run after the ship); not yet observed on a prod run. `call_llm`
+  reads the provider's own stop reason from the raw events litellm's chunk parser receives (litellm maps
   `pause_turn` to "stop"), continues a paused turn at most 3 times inside one deadline, and fails a turn
   still paused (`LLMPausedError`). Tested only against the local fake server (`tests/test_llm_pause_turn.py`);
   no real `pause_turn` seen yet: the one sandbox research run after the change ended `end_turn` with 0
   continuations (8 web searches). Not known how often research pauses in prod, nor whether a real
   continuation request is accepted as built (citations are dropped from the text blocks sent back).
-  Check: `[research] llm stop=... continuations=N` in the run log; N > 0 on a run that then passes.
+  Check on the next prod runs:
+  - Run log (`stdout.log` in the run folder, the console's log view): `[research] llm stop=<provider stop
+    reason> continuations=N web_search_requests=M call=...s`; a continued turn shows N > 0 and `stop=end_turn`.
+    Only this line shows a continuation that succeeded.
+  - `usage.jsonl`: a continued turn is still one `start`/`end` pair (one `call_id`); the `end` record sums
+    `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_creation_tokens` and `cost_usd` over all its
+    requests and has no stop reason or continuation count. A turn still paused after 3 continuations is an
+    `error` record: `error` starts `LLMPausedError: LLM turn still paused (pause_turn) after 3 continuations`,
+    with `completed_requests` (4), the token fields, `cost_usd`, `web_search_requests`, `stream_chunks`,
+    `stream_chars`. The same text is the `research` node's `error` event in `events.jsonl` (the console's
+    failed-node error); the node retries it (up to 3 attempts). The `research` row in `runs.jsonl` has no
+    stop-reason or continuation field.
   Known, unchanged: the text of the paused reply and of its continuations is joined with no separator;
   each continuation resends all earlier web_search results, so input tokens grow with every continuation
   (up to 4 requests per attempt, and the node retries up to 3 attempts).
@@ -60,9 +74,21 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
   2026-12-05 with this change (`claude-sonnet-5-5`): LLM call 49.9 s, stage 58.0 s. All 21: min 58 s,
   median 76 s, max 101 s, a sixth of the deadline. Prod runs (live checkout) not read; a paused turn now
   adds whole requests inside the same deadline, never measured.
-- **Non-post guard on prod (decisions 2026-12-04, PR #168-#170).** Not shipped yet; never exercised
-  against a real writer refusal on prod. 65 already published posts were checked by review, 0 flagged.
-  The six old done/PASS refusal runs were not reprocessed.
+- **Non-post guard on prod (decisions 2026-12-04, PRs #168-#170 via #172, then #183).** Live since
+  `pipeline-v0.1.19` (2026-12-07; no smoke run after the ship); not yet observed on a prod run, never
+  exercised against a real writer refusal. 65 already published posts were checked by review, 0 flagged. The
+  six old done/PASS refusal runs were not reprocessed. Check on the next prod runs:
+  - Normal run: the `bv_wordpress` node result (`end` event `result` in `events.jsonl`, console node "Check
+    WordPress") holds `branch_findings_wordpress` with the check `blog_post.md is a post` passed; run log
+    `[bv_wordpress] done verdict=...`.
+  - Writer refusal: the `writer` node's `error` event (the console's failed-node error) reads `WriterOutputError:
+    writer: output is <reason>; it is neither a post nor a WRITER_DECLINED: decline. Retry the writer. Raw
+    output: ...`; the raw text is in `painforwisdom-writer/rejected_output.md`; the `writer` row in `runs.jsonl`
+    has `rejected`.
+  - Package or publish refusal: run log `[wordpress-draft] blog package refused: ...`; a publish ends the
+    package `failed` with `error` `ValueError: body: <reason>; this is not a blog post, nothing is published`
+    (console publish panel). An operator override (`python -m pipeline.post_override`) leaves
+    `painforwisdom-writer/non_post_override.json`.
 - **Known gap: the non-post guard misses many refusals by design.** Recall is low by construction
   (precision first). AMBIGUOUS signals count only when the text is not a finished post (no Title header, or
   fewer than 60 words after the sentence): plain refusals ("I cannot write this post.", "I won't write the blog
