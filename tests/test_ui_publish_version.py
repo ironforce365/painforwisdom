@@ -136,3 +136,48 @@ def test_a_refused_save_does_not_take_the_lock_from_a_publisher(settings, root):
         publish.save(settings, RUN, TARGET, {"title": "T"}, loaded)
     assert refused.value.status == 409 and refused.value.body == {"detail": "publishing"}
     assert package.lock_path(_rd(root), TARGET).exists()
+
+
+# --- Publish (POST confirm) writes the form's fields too: the same check -----------------------------------
+
+
+@pytest.fixture
+def spawned(monkeypatch) -> list:
+    calls: list = []
+    monkeypatch.setattr(publish.launcher, "spawn", lambda argv, log: calls.append(argv) or os.getpid())
+    return calls
+
+
+def test_a_publish_from_an_older_version_is_refused_and_nothing_is_written_or_published(settings, root, spawned):
+    loaded = _loaded(settings)
+    stale_fields = {**loaded["fields"], "title": "Stale tab"}
+    publish.save(settings, RUN, TARGET, {"title": "Saved in the other tab"}, loaded["version"])
+    before = _raw(root)
+    with pytest.raises(publish.PublishError) as refused:
+        publish.confirm(settings, RUN, TARGET, stale_fields, loaded["version"])
+    assert refused.value.status == 409
+    assert refused.value.body == {"detail": publish.CHANGED_ELSEWHERE, "conflict": "version"}
+    assert _raw(root) == before  # neither the stale fields nor `publishing` were written
+    assert spawned == []  # no publisher started
+    assert not package.lock_path(_rd(root), TARGET).exists()
+    assert not package.package_path(_rd(root), TARGET).with_name("publish.log").exists()
+
+
+def test_a_publish_from_the_current_version_publishes(settings, root, spawned):
+    loaded = _loaded(settings)
+    got = publish.confirm(settings, RUN, TARGET, {**loaded["fields"], "title": "Current"}, loaded["version"])
+    assert got["status"] == "publishing" and got["version"] == _loaded(settings)["version"]
+    assert package.read(_rd(root), TARGET)["fields"]["title"] == "Current" and len(spawned) == 1
+
+
+def test_the_publish_route_answers_409_for_an_older_version_and_400_without_one(client, root, spawned):
+    pkg = client.get(f"/api/runs/{RUN}/publish").json()["targets"][TARGET]
+    assert client.put(f"/api/runs/{RUN}/publish/{TARGET}",
+                      json={"fields": {"title": "Tab A"}, "version": pkg["version"]}).status_code == 200
+    before = _raw(root)
+    r = client.post(f"/api/runs/{RUN}/publish/{TARGET}", json={"fields": pkg["fields"], "version": pkg["version"]})
+    assert r.status_code == 409 and r.json() == {"detail": publish.CHANGED_ELSEWHERE, "conflict": "version"}
+    for body in ({"fields": pkg["fields"]}, {"fields": pkg["fields"], "version": ""}, {"fields": pkg["fields"], "version": None}):
+        r = client.post(f"/api/runs/{RUN}/publish/{TARGET}", json=body)
+        assert r.status_code == 400 and r.json()["detail"].startswith("version: required")
+    assert _raw(root) == before and spawned == []

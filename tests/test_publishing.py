@@ -56,6 +56,13 @@ def client_for(processed: Path, tmp_path: Path, runner: str = "real") -> TestCli
     return TestClient(create_app(Settings(processed_root=processed, inbox=tmp_path / "i", runner=runner)), base_url="http://127.0.0.1")
 
 
+def publish_now(client: TestClient, run: str, target: str, fields: dict, **body):
+    """POST a publish the way the form does: with the version of the package as it is now ("v" when there is none)."""
+    got = client.get(f"/api/runs/{run}/publish")
+    version = got.json()["targets"].get(target, {}).get("version", "v") if got.status_code == 200 else "v"
+    return client.post(f"/api/runs/{run}/publish/{target}", json={"fields": fields, "version": version, **body})
+
+
 def rd_of(processed: Path, run: str) -> Path:
     return processed / run / "langgraph"
 
@@ -160,7 +167,7 @@ def test_get_publish(processed, tmp_path):
 
 def test_post_writes_fields_locks_and_spawns_the_cli(processed, tmp_path, spawned):
     client = client_for(processed, tmp_path)
-    r = client.post("/api/runs/fx-done/publish/wordpress", json={"fields": {**GOOD, "title": "Edited"}})
+    r = publish_now(client, "fx-done", "wordpress", {**GOOD, "title": "Edited"})
     assert r.status_code == 202
     assert r.json()["status"] == "publishing" and r.json()["fields"]["title"] == "Edited"
     rd = rd_of(processed, "fx-done")
@@ -170,7 +177,7 @@ def test_post_writes_fields_locks_and_spawns_the_cli(processed, tmp_path, spawne
     assert argv[1:] == ["-m", "pipeline.publish", "--profile", "sandbox", "--run-dir", str(rd.resolve()),
                         "--target", "wordpress"]
     assert log == rd / "wordpress-draft" / "publish.log"
-    second = client.post("/api/runs/fx-done/publish/wordpress", json={"fields": GOOD})
+    second = publish_now(client, "fx-done", "wordpress", GOOD)
     assert (second.status_code, second.json()) == (409, {"detail": "publishing"})
     assert len(spawned) == 1
 
@@ -179,7 +186,7 @@ def test_each_confirm_marks_its_attempt_in_publish_log(processed, tmp_path, spaw
     client = client_for(processed, tmp_path)
     rd = rd_of(processed, "fx-done")
     for _ in range(2):
-        assert client.post("/api/runs/fx-done/publish/wordpress", json={"fields": GOOD}).status_code == 202
+        assert publish_now(client, "fx-done", "wordpress", GOOD).status_code == 202
         package.write(rd, {**package.read(rd, "wordpress"), "status": "failed"})
         package.release_lock(rd, "wordpress")
     lines = (rd / "wordpress-draft" / "publish.log").read_text().splitlines()
@@ -189,7 +196,7 @@ def test_each_confirm_marks_its_attempt_in_publish_log(processed, tmp_path, spaw
 
 def test_post_errors(processed, tmp_path, spawned):
     client = client_for(processed, tmp_path)
-    post = lambda run, target, fields: client.post(f"/api/runs/{run}/publish/{target}", json={"fields": fields})  # noqa: E731
+    post = lambda run, target, fields: publish_now(client, run, target, fields)  # noqa: E731
     bad = post("fx-done", "wordpress", {**GOOD, "title": "x" * 201, "nope": 1})
     assert bad.status_code == 400 and bad.json()["detail"] == ["nope: unknown field", "title: over max 200"]
     assert post("nope", "wordpress", GOOD).status_code == 404
@@ -206,7 +213,7 @@ def test_post_refused_while_run_active(processed, tmp_path, spawned):
     rd = rd_of(processed, "fx-done")
     rec = json.loads((rd / "run.json").read_text())
     (rd / "run.json").write_text(json.dumps({**rec, "status": "running", "pid": os.getpid()}))
-    r = client_for(processed, tmp_path).post("/api/runs/fx-done/publish/wordpress", json={"fields": GOOD})
+    r = publish_now(client_for(processed, tmp_path), "fx-done", "wordpress", GOOD)
     assert (r.status_code, r.json()) == (409, {"detail": "run active"})
     assert spawned == []
 
@@ -216,7 +223,7 @@ def test_planted_lock_without_pid_counts_as_publishing(processed, tmp_path, spaw
     lock.touch()
     client = client_for(processed, tmp_path)
     assert client.get("/api/runs/fx-done/publish").json()["targets"]["wordpress"]["status"] == "pending"
-    r = client.post("/api/runs/fx-done/publish/wordpress", json={"fields": GOOD})
+    r = publish_now(client, "fx-done", "wordpress", GOOD)
     assert (r.status_code, r.json()) == (409, {"detail": "publishing"})
     assert lock.exists()
 
@@ -229,7 +236,7 @@ def test_dead_publisher_becomes_failed_and_can_retry(processed, tmp_path, spawne
     pkg = client.get("/api/runs/fx-done/publish").json()["targets"]["wordpress"]
     assert pkg["status"] == "failed" and "died" in pkg["error"]
     assert not package.lock_path(rd, "wordpress").exists()
-    assert client.post("/api/runs/fx-done/publish/wordpress", json={"fields": GOOD}).status_code == 202
+    assert publish_now(client, "fx-done", "wordpress", GOOD).status_code == 202
 
 
 def test_spawn_failure_releases_lock_and_records_failed(processed, tmp_path, monkeypatch):
@@ -240,7 +247,7 @@ def test_spawn_failure_releases_lock_and_records_failed(processed, tmp_path, mon
     rd = rd_of(processed, "fx-done")
     client = TestClient(create_app(Settings(processed_root=processed, inbox=tmp_path / "i")),
                         raise_server_exceptions=False, base_url="http://127.0.0.1")
-    assert client.post("/api/runs/fx-done/publish/wordpress", json={"fields": GOOD}).status_code == 500
+    assert publish_now(client, "fx-done", "wordpress", GOOD).status_code == 500
     assert package.read(rd, "wordpress")["status"] == "failed"
     assert not package.lock_path(rd, "wordpress").exists()
 
@@ -268,8 +275,7 @@ def _wait_lock_gone(rd: Path, target: str, timeout: float = 5.0) -> None:
 @pytest.mark.parametrize("title,status", [("Edited", "published"), ("FAIL", "failed")])
 def test_fake_publisher_end_to_end(processed, tmp_path, title, status):
     client = client_for(processed, tmp_path, runner="fake")
-    r = client.post("/api/runs/fx-published/publish/youtube",
-                    json={"fields": {"title": title, "tags": ["a"], "privacy_status": "private", "kind": "short"}})
+    r = publish_now(client, "fx-published", "youtube", {"title": title, "tags": ["a"], "privacy_status": "private", "kind": "short"})
     assert r.status_code == 202
     pkg = _settled(client, "fx-published", "youtube")
     assert pkg["status"] == status

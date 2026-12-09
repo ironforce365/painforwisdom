@@ -33,6 +33,18 @@ def versioned(pkg: dict) -> dict:
     return {**pkg, "version": version(pkg)}
 
 
+def _need_version(from_version: Optional[str]) -> None:
+    """A request that writes form fields says which package the form was loaded from (decisions 2026-12-09)."""
+    if not from_version:
+        raise PublishError(400, {"detail": "version: required, the version of the package this form was loaded from"})
+
+
+def _same_version(pkg: dict, from_version: str) -> None:
+    """Called under the package lock: no write can land between this check and the caller's own."""
+    if version(pkg) != from_version:
+        raise PublishError(409, {"detail": CHANGED_ELSEWHERE, "conflict": "version"})
+
+
 class PublishError(Exception):
     def __init__(self, status: int, body: dict[str, Any]):
         super().__init__(str(body))
@@ -251,8 +263,7 @@ def save(settings: Settings, run_id: str, target: str, fields: dict, from_versio
     rd = runs.run_dir(settings.processed_root, run_id)
     if rd is None:
         raise PublishError(404, {"detail": "unknown run"})
-    if not from_version:
-        raise PublishError(400, {"detail": "version: required, the version of the package this save was made from"})
+    _need_version(from_version)
     pkg = reconcile(rd, target)
     if pkg is None:
         raise PublishError(404, {"detail": "no such package"})
@@ -271,8 +282,7 @@ def save(settings: Settings, run_id: str, target: str, fields: dict, from_versio
         pkg = package.read(rd, target)
         if pkg["status"] == "published":
             raise _already_published(pkg)
-        if version(pkg) != from_version:  # under the lock: no write can land between this check and ours
-            raise PublishError(409, {"detail": CHANGED_ELSEWHERE, "conflict": "version"})
+        _same_version(pkg, from_version)
         return versioned(package.write(rd, {**pkg, "fields": {**pkg["fields"], **fields}}))
     finally:
         package.release_lock(rd, target)
@@ -302,12 +312,17 @@ def _already_published(pkg: dict) -> PublishError:
     return PublishError(409, {"detail": "already published", "url": (pkg.get("result") or {}).get("url")})
 
 
-def confirm(settings: Settings, run_id: str, target: str, fields: dict, acknowledge_warnings: bool = False) -> dict:
-    """Validate, write the fields, set `publishing`, spawn the publisher. The publisher releases the lock."""
+def confirm(settings: Settings, run_id: str, target: str, fields: dict, from_version: Optional[str],
+            acknowledge_warnings: bool = False) -> dict:
+    """Validate, write the fields, set `publishing`, spawn the publisher. The publisher releases the lock.
+
+    `from_version` as for `save`: a Publish from a form loaded on an older package would write its stale fields and
+    publish them, so it is refused with 409 before anything is written or spawned."""
     run = runs.load_run(settings.processed_root, run_id, [])
     rd = runs.run_dir(settings.processed_root, run_id)
     if run is None or rd is None:
         raise PublishError(404, {"detail": "unknown run"})
+    _need_version(from_version)
     pkg = reconcile(rd, target)
     if pkg is None:
         raise PublishError(404, {"detail": "no such package"})
@@ -329,6 +344,7 @@ def confirm(settings: Settings, run_id: str, target: str, fields: dict, acknowle
         pkg = package.read(rd, target)  # a publisher may have finished between the check and the lock
         if pkg["status"] == "published":
             raise _already_published(pkg)
+        _same_version(pkg, from_version)
         pkg = package.write(rd, {**pkg, "fields": {**pkg["fields"], **fields}, "status": "publishing", "error": None})
         _spawn(settings, rd, target, run["profile"], pkg, unpublish=False)
     except PublishError:
