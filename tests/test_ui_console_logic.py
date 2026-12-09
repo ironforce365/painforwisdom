@@ -283,8 +283,9 @@ def test_publish_writes_the_fields_locks_and_spawns_then_lands_with_a_link(root,
 def test_a_held_lock_refuses_save_publish_and_prepare(root):  # [DT-P9]
     rd = root / "fx-done" / "langgraph"
     fields = package.read(rd, "wordpress")["fields"]
+    version = publish.version(package.read(rd, "wordpress"))
     assert package.acquire_lock(rd, "wordpress", os.getpid())
-    for call in (lambda: publish.save(_settings(root), "fx-done", "wordpress", fields),
+    for call in (lambda: publish.save(_settings(root), "fx-done", "wordpress", fields, version),
                  lambda: publish.confirm(_settings(root), "fx-done", "wordpress", fields)):
         with pytest.raises(publish.PublishError) as refused:
             call()

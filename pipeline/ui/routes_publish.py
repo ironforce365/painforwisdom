@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import mimetypes
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
@@ -16,6 +16,10 @@ router = APIRouter()
 
 class PublishBody(BaseModel):
     fields: dict[str, Any]
+
+
+class SaveBody(PublishBody):
+    version: Optional[str] = None  # missing: refused with a clear 400 by publish.save, not pydantic's 422
 
 
 class ConfirmBody(PublishBody):
@@ -39,9 +43,9 @@ def post_publish(request: Request, run_id: str, target: str, body: ConfirmBody):
 
 
 @router.put("/api/runs/{run_id}/publish/{target}")
-def put_publish(request: Request, run_id: str, target: str, body: PublishBody):
+def put_publish(request: Request, run_id: str, target: str, body: SaveBody):
     try:
-        return publish.save(request.app.state.settings, run_id, target, body.fields)
+        return publish.save(request.app.state.settings, run_id, target, body.fields, body.version)
     except publish.PublishError as e:
         return JSONResponse(e.body, status_code=e.status)
 
