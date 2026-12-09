@@ -242,9 +242,11 @@ test('a read sent during a Prepare and answered after its answer changes nothing
   await reads.settled(await first);
   let letPrepareGo;
   const prepareHeld = new Promise((resolve) => { letPrepareGo = resolve; });
+  const PREPARED = 999; // numbered like a read, so the page records when it has taken the Prepare answer in
   await page.route(`**/api/runs/${run}/publish/youtube/prepare`, async (route) => {
     await prepareHeld;
-    return route.continue();
+    const response = await route.fetch();
+    return route.fulfill({ status: response.status(), headers: { 'x-read': String(PREPARED) }, json: await response.json() });
   });
   await id(page, 'prepare-youtube').click();
   const during = await viewRead(page, reads, { hold: true }); // the server has no package yet when it answers this
@@ -252,7 +254,7 @@ test('a read sent during a Prepare and answered after its answer changes nothing
   // The reads the Prepare answer sets off wait too: only the Prepare answer itself can show the package.
   reads.holdAll(true);
   letPrepareGo();
-  await expect(id(page, 'field-youtube-title')).toBeVisible();
+  await page.waitForFunction((n) => window.pfwReads.includes(n), PREPARED);
   await reads.release([during]);
 
   expect(await id(page, 'prepare-youtube').count()).toBe(0);

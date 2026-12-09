@@ -192,7 +192,7 @@ function buildForm(first, env) {
   const publish = button(`Publish to ${targetLabel(target)}`, { class: 'btn primary', 'data-testid': `publish-${target}` }, 'send');
   const general = el('div', { class: 'error', 'data-testid': `publish-error-${target}`, role: 'alert' });
   // A save made from an older package was refused: the edits stay here until the operator reloads.
-  const reload = button('Reload the package', { 'data-testid': `publish-reload-${target}` }, 'arc');
+  const reload = button('Reload the package', { 'data-testid': `publish-reload-${target}` }, 'bolt');
   const conflict = el('div', { class: 'error pub-conflict', 'data-testid': `publish-conflict-${target}`, role: 'alert' },
     el('span', {}, 'This package changed elsewhere (another tab, a Prepare or the run) since this form was loaded, so it was not saved. '
       + 'Your edits are still here: copy what you need, then reload to see the current package. Reloading replaces your edits.'),
