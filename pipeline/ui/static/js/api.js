@@ -62,7 +62,7 @@ export const getLog = (id, tail = 500) => request(`/api/runs/${enc(id)}/log?tail
 export const getResearch = (id) => request(`/api/runs/${enc(id)}/research`);
 export const researchFileUrl = (id, n) => `/api/runs/${enc(id)}/research/${enc(n)}/file`;
 export const saveArtifact = (id, artifactId, text) => request(`/api/runs/${enc(id)}/artifacts/${enc(artifactId)}`, { method: 'PUT', body: text });
-export const savePackage = (id, target, fields) => send('PUT', `/api/runs/${enc(id)}/publish/${enc(target)}`, { fields });
+export const savePackage = (id, target, fields, version) => send('PUT', `/api/runs/${enc(id)}/publish/${enc(target)}`, { fields, version });
 export const preparePackage = (id, target) => send('POST', `/api/runs/${enc(id)}/publish/${enc(target)}/prepare`, {});
 export const unpublish = (id, target, slug) => send('POST', `/api/runs/${enc(id)}/publish/${enc(target)}/unpublish`, { slug });
 export const packageAssetUrl =(id, target, role) => `/api/runs/${enc(id)}/publish/${enc(target)}/asset/${enc(role)}`;
