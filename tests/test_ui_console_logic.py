@@ -271,7 +271,7 @@ def test_publish_writes_the_fields_locks_and_spawns_then_lands_with_a_link(root,
     monkeypatch.setattr(launcher, "spawn", lambda argv, log: spawned.append(argv) or os.getpid())
     rd = root / "fx-done" / "langgraph"
     fields = {**package.read(rd, "wordpress")["fields"], "title": "Edited"}
-    got = publish.confirm(_settings(root), "fx-done", "wordpress", fields)
+    got = publish.confirm(_settings(root), "fx-done", "wordpress", fields, publish.version(package.read(rd, "wordpress")))
     assert got["status"] == "publishing" and package.read(rd, "wordpress")["fields"]["title"] == "Edited"
     assert "publish" in spawned[0] and package.lock_pid(rd, "wordpress") == os.getpid()
     assert fake_runner.fake_publish(rd, "wordpress", 0) == 0
@@ -286,7 +286,7 @@ def test_a_held_lock_refuses_save_publish_and_prepare(root):  # [DT-P9]
     version = publish.version(package.read(rd, "wordpress"))
     assert package.acquire_lock(rd, "wordpress", os.getpid())
     for call in (lambda: publish.save(_settings(root), "fx-done", "wordpress", fields, version),
-                 lambda: publish.confirm(_settings(root), "fx-done", "wordpress", fields)):
+                 lambda: publish.confirm(_settings(root), "fx-done", "wordpress", fields, version)):
         with pytest.raises(publish.PublishError) as refused:
             call()
         assert refused.value.status == 409 and refused.value.body["detail"] == "publishing"

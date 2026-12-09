@@ -177,7 +177,8 @@ function buildForm(first, env) {
   const read = () => Object.fromEntries(Object.entries(fields).map(([name, f]) => [name, f.read()]));
   let sig = formSig(first);
   let baseline = read();
-  // The package this form's fields come from: a save sends it, and the server refuses one from an older package (409).
+  // The package this form's fields come from: a save or a publish sends it, and the server refuses one from an older
+  // package (409).
   let version = first.version;
   let busy = false;
   let messages = [];
@@ -191,10 +192,10 @@ function buildForm(first, env) {
   const save = button('Save', { 'data-testid': `save-${target}` }, 'tick');
   const publish = button(`Publish to ${targetLabel(target)}`, { class: 'btn primary', 'data-testid': `publish-${target}` }, 'send');
   const general = el('div', { class: 'error', 'data-testid': `publish-error-${target}`, role: 'alert' });
-  // A save made from an older package was refused: the edits stay here until the operator reloads.
+  // A save or publish made from an older package was refused: the edits stay here until the operator reloads.
   const reload = button('Reload the package', { 'data-testid': `publish-reload-${target}` }, 'bolt');
   const conflict = el('div', { class: 'error pub-conflict', 'data-testid': `publish-conflict-${target}`, role: 'alert' },
-    el('span', {}, 'This package changed elsewhere (another tab, a Prepare or the run) since this form was loaded, so it was not saved. '
+    el('span', {}, 'This package changed elsewhere (another tab, a Prepare or the run) since this form was loaded, so nothing was saved or published. '
       + 'Your edits are still here: copy what you need, then reload to see the current package. Reloading replaces your edits.'),
     reload);
   conflict.hidden = true;
@@ -282,7 +283,7 @@ function buildForm(first, env) {
     const values = read();
     const local = problems(specs, values);
     show(local);
-    if (!local.length) act(Object.assign(env.api.publish(env.runId, target, values, ack.checked), { publishing: true }), () => {});
+    if (!local.length) act(Object.assign(env.api.publish(env.runId, target, values, ack.checked, version), { publishing: true }), () => {});
   });
   save.addEventListener('click', () => {
     act(env.api.savePackage(env.runId, target, read(), version), () => { notice.textContent = 'Saved'; });

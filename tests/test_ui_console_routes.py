@@ -775,7 +775,8 @@ def test_auto_mode_failure_can_be_published_again(client, processed, spawned):  
     path.write_text(json.dumps({**pkg, "mode": "auto", "status": "failed", "error": "boom"}))
     got = client.get("/api/runs/fx-done/publish").json()["targets"]["wordpress"]
     assert got["mode"] == "auto" and got["status"] == "failed"
-    assert client.post("/api/runs/fx-done/publish/wordpress", json={"fields": pkg["fields"]}).status_code == 202
+    assert client.post("/api/runs/fx-done/publish/wordpress",
+                       json={"fields": pkg["fields"], "version": version_of(client, "fx-done", "wordpress")}).status_code == 202
 
 
 def test_dead_publisher_shows_failed_then_publishes_again(client, processed, spawned):  # [DT-P11]
@@ -786,12 +787,13 @@ def test_dead_publisher_shows_failed_then_publishes_again(client, processed, spa
     (rd / "wordpress-draft" / "publish.lock").write_text("99999999")
     got = client.get("/api/runs/fx-done/publish").json()["targets"]["wordpress"]
     assert got["status"] == "failed" and got["error"] == publish.PUBLISHER_DIED
-    assert client.post("/api/runs/fx-done/publish/wordpress", json={"fields": pkg["fields"]}).status_code == 202
+    assert client.post("/api/runs/fx-done/publish/wordpress",
+                       json={"fields": pkg["fields"], "version": version_of(client, "fx-done", "wordpress")}).status_code == 202
 
 
 def test_publish_after_prepare_runs_through_the_fake_publisher(client, processed, spawned):  # [DT-P4]
     pkg = client.post("/api/runs/fx-unpackaged/publish/wordpress/prepare").json()
-    r = client.post("/api/runs/fx-unpackaged/publish/wordpress", json={"fields": pkg["fields"]})
+    r = client.post("/api/runs/fx-unpackaged/publish/wordpress", json={"fields": pkg["fields"], "version": pkg["version"]})
     assert r.status_code == 202 and r.json()["status"] == "publishing"
     assert publish.package.lock_path(rd_of(processed, "fx-unpackaged"), "wordpress").exists()
 
@@ -842,7 +844,8 @@ def test_unpublished_saves_and_publishes_again(client, processed, spawned):
     pkg = publish.package.write(rd, {**publish.package.read(rd, "blog"), "status": "unpublished", "result": None})
     assert client.put("/api/runs/fx-unpackaged/publish/blog", json={"fields": {"title": "Better"},
                                                                      "version": publish.version(pkg)}).status_code == 200
-    r = client.post("/api/runs/fx-unpackaged/publish/blog", json={"fields": {**pkg["fields"], "title": "Better"}})
+    r = client.post("/api/runs/fx-unpackaged/publish/blog", json={"fields": {**pkg["fields"], "title": "Better"},
+                                                                  "version": version_of(client, "fx-unpackaged", "blog")})
     assert r.status_code == 202 and r.json()["status"] == "publishing"
 
 
