@@ -90,6 +90,26 @@ for (const [width, height] of [[1280, 720], [3440, 1440]]) {
       await expect(page.getByTestId('save-youtube')).toBeDisabled();
       await shoot(page, `publish-saved-${width}`);
     });
+
+    test('shot publish changed elsewhere', async ({ page, errors }) => {
+      errors.allow(/status of 404.*\/asset\//); // the fixture package names a video that does not exist
+      errors.allow(/status of 409/); // the refused save is the point of the shot
+      freshServerState();
+      const other = await page.context().newPage();
+      for (const p of [page, other]) {
+        await p.goto('/#/runs/fx-published/output');
+        await p.getByTestId('output-nav-youtube').click();
+        await expect(p.getByTestId('field-youtube-title')).toHaveValue(/./);
+      }
+      await other.getByTestId('field-youtube-title').fill('Saved in another tab');
+      await other.getByTestId('save-youtube').click();
+      await expect(other.getByTestId('publish-notice-youtube')).toHaveText('Saved');
+      await other.close();
+      await page.getByTestId('field-youtube-description').fill('Edited in this tab, not saved.');
+      await page.getByTestId('save-youtube').click();
+      await expect(page.getByTestId('publish-conflict-youtube')).toBeVisible();
+      await shoot(page, `publish-conflict-${width}`);
+    });
   });
 }
 

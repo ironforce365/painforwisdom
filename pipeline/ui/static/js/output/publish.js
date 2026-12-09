@@ -177,8 +177,11 @@ function buildForm(first, env) {
   const read = () => Object.fromEntries(Object.entries(fields).map(([name, f]) => [name, f.read()]));
   let sig = formSig(first);
   let baseline = read();
+  // The package this form's fields come from: a save sends it, and the server refuses one from an older package (409).
+  let version = first.version;
   let busy = false;
   let messages = [];
+  let discard = false; // Reload was asked for: the next package replaces this form, edits or not
   const dirty = () => JSON.stringify(read()) !== JSON.stringify(baseline);
 
   const status = el('span', { class: 'pub-status', 'data-testid': `status-${target}` });
@@ -188,6 +191,20 @@ function buildForm(first, env) {
   const save = button('Save', { 'data-testid': `save-${target}` }, 'tick');
   const publish = button(`Publish to ${targetLabel(target)}`, { class: 'btn primary', 'data-testid': `publish-${target}` }, 'send');
   const general = el('div', { class: 'error', 'data-testid': `publish-error-${target}`, role: 'alert' });
+  // A save made from an older package was refused: the edits stay here until the operator reloads.
+  const reload = button('Reload the package', { 'data-testid': `publish-reload-${target}` }, 'bolt');
+  const conflict = el('div', { class: 'error pub-conflict', 'data-testid': `publish-conflict-${target}`, role: 'alert' },
+    el('span', {}, 'This package changed elsewhere (another tab, a Prepare or the run) since this form was loaded, so it was not saved. '
+      + 'Your edits are still here: copy what you need, then reload to see the current package. Reloading replaces your edits.'),
+    reload);
+  conflict.hidden = true;
+  reload.addEventListener('click', () => {
+    reload.disabled = true;
+    env.reloadPublish().then(() => {
+      discard = true;
+      env.changed();
+    });
+  });
   const dryNote = el('span', { class: 'dry-chip', 'data-testid': `publish-dry-${target}` }, 'Dry run: nothing is published');
   // While it publishes: a moving bar, what it is doing and for how long, so a long upload never looks stuck.
   const progressText = el('span', { 'data-testid': `publish-progress-text-${target}` });
@@ -238,18 +255,23 @@ function buildForm(first, env) {
   };
   const act = (request, done) => {
     env.writing(); // package reads already on their way may be answered after this write: the view drops them
+    // What the server gets: typed while the request is on its way is not in it, so it stays an unsaved edit.
+    const sent = read();
     busy = true;
     notice.textContent = '';
+    conflict.hidden = true;
     if (request.publishing) going(true); // before the answer: the request itself can take a moment
     show([]);
     request.then((pkg) => {
-      baseline = read();
+      baseline = sent;
       sig = formSig(pkg);
+      version = pkg.version;
       done();
       env.runChanged();
       return env.setPackage(pkg);
     }, (e) => {
-      show(reasonOf(e));
+      if (e.status === 409 && e.body?.conflict === 'version') conflict.hidden = false;
+      else show(reasonOf(e));
       env.reloadPublish(); // refused, so nothing changed, but the reads it made stale were dropped: read again
     }).finally(() => {
       busy = false;
@@ -263,7 +285,7 @@ function buildForm(first, env) {
     if (!local.length) act(Object.assign(env.api.publish(env.runId, target, values, ack.checked), { publishing: true }), () => {});
   });
   save.addEventListener('click', () => {
-    act(env.api.savePackage(env.runId, target, read()), () => { notice.textContent = 'Saved'; });
+    act(env.api.savePackage(env.runId, target, read(), version), () => { notice.textContent = 'Saved'; });
   });
 
   // Unpublish removes a public page: it asks for the slug typed out, never a click alone.
@@ -305,14 +327,17 @@ function buildForm(first, env) {
   return {
     root: el('div', { class: 'pub-form' },
       el('div', { class: 'pub-head' }, el('h2', {}, targetLabel(target)), status, mode, link, notice, el('span', { class: 'pub-actions' }, dryNote, save, publish, unpublish)),
-      warnings, progress, general, unpublishPanel, fieldset),
+      warnings, progress, general, conflict, unpublishPanel, fieldset),
     dirty,
     /** Replace this form? Never over an edit, unless the package is published and the edit can no longer be saved. */
     stale: (pkg) => {
+      if (discard) return true;
       const changed = sig !== formSig(pkg);
       return pkg.status === 'published' ? changed || dirty() : changed && !dirty();
     },
     paint: (pkg, data) => {
+      // The same fields, specs and files as this form was built from: a save from it is not stale against this package.
+      if (formSig(pkg) === sig) version = pkg.version;
       const live = pkg.status === 'published';
       const finished = live || pkg.status === 'unpublishing' || (pkg.mode === 'auto' && !['failed', 'unpublished'].includes(pkg.status));
       const blocked = env.locked() || BUSY.has(pkg.status);
@@ -355,9 +380,9 @@ function prepareEls(env, target, prep) {
   prepare.addEventListener('click', () => {
     prepare.disabled = true;
     env.writing();
-    env.api.preparePackage(env.runId, target).then(() => {
+    env.api.preparePackage(env.runId, target).then((pkg) => {
       env.runChanged();
-      return env.reloadPublish();
+      return env.setPackage(pkg); // a write: a read sent before this answer cannot put the unprepared state back
     }, (e) => {
       error.textContent = reasonOf(e).join('; ');
       prepare.disabled = false;

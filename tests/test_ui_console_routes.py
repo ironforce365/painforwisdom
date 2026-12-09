@@ -66,6 +66,11 @@ def rec_of(processed: Path, run: str) -> dict:
     return json.loads((rd_of(processed, run) / "run.json").read_text())
 
 
+def version_of(client: TestClient, run: str, target: str) -> str:
+    """The version a form loaded now would send with its save."""
+    return client.get(f"/api/runs/{run}/publish").json()["targets"][target]["version"]
+
+
 def set_rec(processed: Path, run: str, **fields) -> None:
     (rd_of(processed, run) / "run.json").write_text(json.dumps({**rec_of(processed, run), **fields}))
 
@@ -700,7 +705,8 @@ def test_transcript_run_cannot_prepare_a_video(client):  # [DT-P7]
 
 
 def test_save_without_publishing(client, processed):  # [DT-P3]
-    r = client.put("/api/runs/fx-done/publish/wordpress", json={"fields": {"title": "", "excerpt": "new"}})
+    r = client.put("/api/runs/fx-done/publish/wordpress",
+                   json={"fields": {"title": "", "excerpt": "new"}, "version": version_of(client, "fx-done", "wordpress")})
     assert r.status_code == 200  # not `required`: a draft may be incomplete
     pkg = r.json()
     assert pkg["status"] == "pending" and pkg["fields"]["title"] == "" and pkg["fields"]["excerpt"] == "new"
@@ -710,7 +716,8 @@ def test_save_without_publishing(client, processed):  # [DT-P3]
 
 
 def test_save_validates_types_and_max(client):  # [DT-P8]
-    r = client.put("/api/runs/fx-done/publish/wordpress", json={"fields": {"title": "x" * 201, "tags": "no", "zzz": 1}})
+    r = client.put("/api/runs/fx-done/publish/wordpress", json={"fields": {"title": "x" * 201, "tags": "no", "zzz": 1},
+                                                                "version": version_of(client, "fx-done", "wordpress")})
     assert r.status_code == 400
     assert set(r.json()["detail"]) == {"title: over max 200", "tags: must be a list of strings", "zzz: unknown field"}
 
@@ -718,18 +725,20 @@ def test_save_validates_types_and_max(client):  # [DT-P8]
 def test_save_keeps_a_failed_package_failed(client, processed):  # [DT-P5]
     path = rd_of(processed, "fx-done") / "wordpress-draft" / "package.json"
     path.write_text(json.dumps({**json.loads(path.read_text()), "status": "failed", "error": "boom"}))
-    pkg = client.put("/api/runs/fx-done/publish/wordpress", json={"fields": {"title": "T2"}}).json()
+    pkg = client.put("/api/runs/fx-done/publish/wordpress",
+                     json={"fields": {"title": "T2"}, "version": version_of(client, "fx-done", "wordpress")}).json()
     assert pkg["status"] == "failed" and pkg["error"] == "boom" and pkg["fields"]["title"] == "T2"
 
 
 def test_save_refusals(client, processed):  # [DT-P6] [DT-P9]
-    assert client.put("/api/runs/fx-published/publish/wordpress", json={"fields": {}}).status_code == 409
-    assert client.put("/api/runs/fx-unpackaged/publish/wordpress", json={"fields": {}}).status_code == 404
-    assert client.put("/api/runs/fx-done/publish/nope", json={"fields": {}}).status_code == 404
-    assert client.put("/api/runs/nope/publish/wordpress", json={"fields": {}}).status_code == 404
+    assert client.put("/api/runs/fx-published/publish/wordpress", json={"fields": {}, "version": "v"}).status_code == 409
+    assert client.put("/api/runs/fx-unpackaged/publish/wordpress", json={"fields": {}, "version": "v"}).status_code == 404
+    assert client.put("/api/runs/fx-done/publish/nope", json={"fields": {}, "version": "v"}).status_code == 404
+    assert client.put("/api/runs/nope/publish/wordpress", json={"fields": {}, "version": "v"}).status_code == 404
     rd = rd_of(processed, "fx-done")
+    version = version_of(client, "fx-done", "wordpress")
     (rd / "wordpress-draft" / "publish.lock").write_text(str(os.getpid()))
-    r = client.put("/api/runs/fx-done/publish/wordpress", json={"fields": {"title": "T"}})
+    r = client.put("/api/runs/fx-done/publish/wordpress", json={"fields": {"title": "T"}, "version": version})
     assert r.status_code == 409 and r.json()["detail"] == "publishing"
 
 
@@ -737,7 +746,7 @@ def test_published_then_save_is_read_only(client, processed, spawned):  # [DT-P4
     path = rd_of(processed, "fx-done") / "wordpress-draft" / "package.json"
     path.write_text(json.dumps({**json.loads(path.read_text()), "status": "publishing"}))
     (path.parent / "publish.lock").write_text(str(os.getpid()))
-    assert client.put("/api/runs/fx-done/publish/wordpress", json={"fields": {"title": "T"}}).status_code == 409
+    assert client.put("/api/runs/fx-done/publish/wordpress", json={"fields": {"title": "T"}, "version": "v"}).status_code == 409
 
 
 def test_asset_route_serves_listed_files_with_ranges(client):  # [DT-D3] [DT-P3]
@@ -831,7 +840,8 @@ def test_dead_unpublisher_reads_published_with_the_reason(client, processed):
 def test_unpublished_saves_and_publishes_again(client, processed, spawned):
     rd = _published_blog(client, processed)
     pkg = publish.package.write(rd, {**publish.package.read(rd, "blog"), "status": "unpublished", "result": None})
-    assert client.put("/api/runs/fx-unpackaged/publish/blog", json={"fields": {"title": "Better"}}).status_code == 200
+    assert client.put("/api/runs/fx-unpackaged/publish/blog", json={"fields": {"title": "Better"},
+                                                                     "version": publish.version(pkg)}).status_code == 200
     r = client.post("/api/runs/fx-unpackaged/publish/blog", json={"fields": {**pkg["fields"], "title": "Better"}})
     assert r.status_code == 202 and r.json()["status"] == "publishing"
 
