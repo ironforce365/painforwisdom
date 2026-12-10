@@ -83,7 +83,7 @@ object per line (`agent/service.py:turn_stream`). The line types:
 | `{"stage": "<same name>"}` again | Keep-alive: while generating or checking runs, or while the turn waits for the same user's previous turn (then it is `retrieving`), and no other line was sent for 15 s (`STAGE_KEEPALIVE_S`). |
 | `{"thinking": "<text>"}` | Zero or more, live, while the model reasons (unless `COACH_STREAM_RATIONALE=0`). Summarized reasoning, not gated: never show or store it as the answer. A turn may have none at all (the model decides whether to think). |
 | `{"delta": "<text>"}` | Answer text. With gate or guard on: one delta, after the gate. With both off: token by token as generated. Also the canned reply of a crisis or a failure, and the debug footer. |
-| `{"done": true, "crisis": <bool>}` | End of the turn. After a caught failure it also has `"error"`: `"api_unreachable"` (the CLI's API error text came back as the reply), `"budget_exceeded"` (the 150 s budget fired) or `"agent_failed"` (the agent raised, e.g. its CLI did not start, or composing the prompt failed). |
+| `{"done": true, "crisis": <bool>}` | End of the turn. After a caught failure it also has `"error"`: `"api_unreachable"` (the CLI's API error text came back as the reply), `"budget_exceeded"` (the 150 s budget fired, or the turn waited for its user's previous turn longer than its 150 s wait bound) or `"agent_failed"` (the agent raised, e.g. its CLI did not start, or composing the prompt failed). |
 
 Rules for clients:
 
@@ -123,26 +123,45 @@ Rules for clients:
   cannot fail the turn. Memory writes of one user still land in turn order. Turns of one user run
   in arrival order; turns of different users never wait on each other. On `/turn/stream` the
   waiting turn has sent `{"stage": "retrieving"}` and repeats it as a keep-alive while it waits;
-  no other line type is involved. The wait counts against the waiting turn's own budget
-  (`COACH_STREAM_BUDGET_S`): if the budget runs out while waiting, the turn ends as case 5 with
-  error `budget_exceeded`, having done nothing (`/turn` answers the canned connection-trouble
-  reply). A crisis reply never waits.
+  no other line type is involved. The wait does not draw on the turn's budget
+  (`COACH_STREAM_BUDGET_S`): the budget starts once the turn holds the lock, so a turn that
+  waited and then generated within its budget ends normally. The wait has a bound of its own, as
+  long as the budget (150 s); if it runs out, the turn ends as case 5 with error
+  `budget_exceeded`, having done nothing (`/turn` answers the canned connection-trouble reply).
+  A crisis reply never waits.
 - `/turn` (not streaming) keeps its behaviour when its client leaves, waiting or not: the turn
   still waits for the lock, runs to its end and writes session, inbox entry and memory; the
   reply is lost.
-- `POST /outreach` takes the same lock. While a turn of that user runs or waits, the outreach is
-  skipped, not queued: HTTP 409 with `{"detail": "a turn of this user is running; outreach
-  skipped"}`, and no agent run. The Telegram scheduler (`telegram_bot/bot.py:scan_and_outreach`)
-  handles it as a failed generation: logs it, sends nothing, records no attempt, and decides
-  again on its next tick; a user whose Telegram message started that turn is no longer due then
-  (the message reset their inactivity clock). Otherwise the outreach holds the lock while it
-  runs, and a message that arrives meanwhile waits for it (the wait counts against that turn's
-  budget).
+- `POST /outreach` takes the same lock and always yields to its user:
+  - While a turn of that user runs or waits, the outreach is skipped, not queued: HTTP 409 with
+    `{"detail": "a turn of this user is running; outreach skipped"}`, and no agent run.
+  - Otherwise it holds the lock while it runs. A `/turn` or `/turn/stream` of that user that
+    arrives meanwhile cancels it and does not wait for its generation; the turn waits only until
+    the cancellation has landed (the agent client's teardown, see "What bounds a turn"). The
+    cancelled outreach answers HTTP 409 with `{"detail": "a turn of this user arrived; outreach
+    cancelled"}`. A `/reset` of that user cancels it the same way (`"this user was reset;
+    outreach cancelled"`).
+  - A cancelled outreach leaves nothing behind: the outreach runs on a fork of the user's agent
+    session (`fork_session`), so the session the user's turns resume is never written by it,
+    and the user's stored session is put back as it was before the outreach. A finished
+    outreach stores the fork as the user's session, but the user's grounding thread (the key
+    of pending validations and corpus records) stays the one from before the fork
+    (`agent/service.py:_grounding_thread`), so items opened by earlier turns are still found. An outreach never
+    writes an inbox entry or memory. Not covered: a cancellation that lands while the grounding
+    gate runs cannot stop the gate's worker thread, which may still write its corpus and
+    pending-validation records for the nudge that was never sent.
+  - The Telegram scheduler (`telegram_bot/bot.py:scan_and_outreach`) reads any 409 as
+    `OutreachSkipped`: one info log line, nothing sent, no attempt recorded, and it decides again
+    on a later tick (a user who just messaged is no longer due then). It also drops a nudge
+    whose user was reset by `/restart` while it was generated: the bot clears the user's
+    outreach state before it calls `/reset`.
 - `POST /reset` answers at once and never makes its caller wait for a turn: the bot awaits it
   inline and handles updates one at a time, so a wait would stall every user. With no turn,
   outreach or memory write of that user in flight it drops the session and deletes the memory
   under the lock and answers `{"status": "reset", "user_id": ...}` (unchanged). Otherwise it
-  answers `{"status": "reset", "user_id": ..., "pending": true}` and resets in the background:
+  answers `{"status": "reset", "user_id": ..., "pending": true}` and resets in the background
+  (a running outreach of the user is cancelled first, so the reset lands as soon as it has let
+  go of the lock):
   it has already joined the lock queue, so it runs after the running turn (and turns queued
   before it) and its memory write, and before any message sent after the reply. A reset never
   lands mid-turn. The background wait is bounded by `RESET_WAIT_S` (180 s); past it the reset
@@ -188,14 +207,26 @@ cases below.
    2. `{"delta": "<canned connection-trouble reply>"}`, exactly one
    3. `{"done": true, "crisis": false, "error": "<cause>"}`
 
-   The cause is `budget_exceeded` when the budget runs out while waiting or during retrieval, and
+   The cause is `budget_exceeded` when the wait for the lock or the budget runs out (the budget
+   during retrieval), and
    `agent_failed` when composing the prompt (retrieval included) raises. No inbox entry and no
    memory write.
 
 What bounds a turn:
 
-- `COACH_STREAM_BUDGET_S` (150 s) covers the wait for the same user's previous turn, retrieval
-  and generation. When it fires, the turn ends as case 4 (or case 5 while waiting or retrieving).
+- `COACH_STREAM_BUDGET_S` (150 s) covers retrieval and generation, counted from when the turn
+  holds its user's lock. When it fires, the turn ends as case 4 (or case 5 while retrieving).
+- The wait for the same user's previous turn has its own bound, as long as the budget (150 s);
+  past it the turn ends as case 5. So one turn takes at most about 150 s waiting, 150 s
+  generating, then the checking stage. Through the Telegram bot a turn normally finds no
+  previous turn running, as the bot handles updates one at a time and waits for each reply; the
+  wait matters when the bot gave up on the previous turn at its 240 s limit and that turn still
+  runs, and for callers other than the bot.
+- A running outreach of the same user is cancelled rather than waited for: the turn waits until
+  the cancellation lands, which is the Agent SDK's client teardown (up to 5 s for the CLI to exit
+  after its input closes, then SIGTERM and SIGKILL steps of 5 s each, plus a few seconds if a
+  vault tool call is running; the SDK states about 20 s at worst). With fakes it is about
+  0.03 s; the time with a real CLI is not measured yet.
 - `COACH_LLM_TIMEOUT_S` (60 s) covers each single LLM call of validation detection, the gate and
   the guard. A call that times out fails open. It is not a limit on the checking stage as a whole.
 - The Telegram bot's stream reader has a 240 s wall-clock limit on the whole turn, independent of

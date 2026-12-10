@@ -41,6 +41,13 @@ class TurnTimeout(httpx.ReadTimeout):
     def __init__(self, limit_s: float):
         super().__init__(f"coach turn exceeded the {limit_s:g}s wall-clock limit")
 
+class OutreachSkipped(Exception):
+    """The coach answered /outreach with 409: a turn or a reset of the user was
+    running, waiting or arrived meanwhile, so no nudge was generated (or the
+    one being generated was cancelled). Nothing is down; the scheduler decides
+    again on a later tick."""
+
+
 # User-facing replies for the two failure classes the bot must tell apart.
 TIMEOUT_REPLY = "Still with you — this one's taking longer than usual. Give me a moment and resend if you don't hear back."
 DOWN_REPLY = "Coach is down. Try again in a minute."
@@ -146,6 +153,12 @@ class CoachClient:
                 "last_coach_text": last_coach_text,
             },
         )
+        if r.status_code == 409:
+            try:
+                detail = r.json().get("detail", "")
+            except ValueError:
+                detail = r.text
+            raise OutreachSkipped(detail)
         r.raise_for_status()
         return r.json()
 

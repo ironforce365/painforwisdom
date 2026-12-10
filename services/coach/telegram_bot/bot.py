@@ -23,8 +23,8 @@ from telegram.ext import (
 from telegram_bot import i18n, metrics
 from telegram_bot.allowlist import Allowlist
 from telegram_bot.coach_client import (
-    TIMEOUT_REPLY, TURN_LIMIT_S, CoachClient, TurnTimeout, coach_error_reply,
-    done_error_outcome,
+    TIMEOUT_REPLY, TURN_LIMIT_S, CoachClient, OutreachSkipped, TurnTimeout,
+    coach_error_reply, done_error_outcome,
 )
 from telegram_bot.conversation_log import ConversationLog
 from telegram_bot.outreach import (
@@ -337,10 +337,23 @@ async def scan_and_outreach(
                 language_code=state.language_code,
                 last_coach_text=state.last_coach_text,
             )
+        except OutreachSkipped as exc:
+            # 409: a turn or a reset of this user ran or arrived meanwhile (the
+            # coach cancels a running outreach for either). Nothing is down.
+            log.info("outreach for user %s skipped by the coach (%s); deciding again next tick",
+                     uid, exc)
+            continue
         except Exception:
             log.exception("outreach generation failed for user %s; retrying next tick", uid)
             continue
         text = ((result or {}).get("reply") or "").strip()
+
+        # /restart ran meanwhile (it clears the user's outreach state before it
+        # resets the coach): the nudge belongs to the conversation that was
+        # wiped, so it is never sent after the reset.
+        if uid not in store.all_users():
+            log.info("user %s was reset mid-generation; dropping the outreach", uid)
+            continue
 
         # The generation takes ~90s and the handler runs on this same event loop:
         # if the user messaged in the meantime they are active again — drop the
@@ -436,14 +449,18 @@ def _build_app() -> Application:
         them), wipe the monitoring conversation log and the daily quota, then
         greet them again. The vault inbox is intentionally left intact (it feeds
         the content pipeline). Agent reset is best-effort — a coach hiccup must
-        not block the local wipe."""
+        not block the local wipe.
+
+        The outreach state is cleared first, before the coach call: an outreach
+        of this user whose generation ends from here on finds the user gone and
+        is dropped (`scan_and_outreach`), so no nudge is sent after the reset."""
+        outreach.clear(str(user.id))  # forget activity/schedule for a clean start
         try:
             await asyncio.to_thread(coach.reset, str(user.id))
         except Exception:
             log.exception("coach reset failed during /restart; clearing local state anyway")
         convo.clear(user.id)
         quota.reset(user.id)
-        outreach.clear(str(user.id))  # forget activity/schedule for a clean start
         welcome.mark(user.id)  # idempotent; we greet explicitly just below
         await msg.reply_text(i18n.welcome_text(lang))
 
