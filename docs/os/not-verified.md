@@ -17,6 +17,9 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
   "In production"; a prod publish already hit `invalid_grant` once (kn-cae8863a). No later record.
 - **Scheduled YouTube publish (`publishAt`)** in `OPERATIONS.md` §9: no prod publish with
   "Publish on" set is recorded.
+- **Publish form refuses a save or Publish from an older package (409) and Reload recovers**
+  (decisions 2026-12-09): proven by unit and browser tests on fixtures only; no prod console save
+  or Publish refused and reloaded is recorded.
 - **Console costs (`≈`)** come from `config/pricing.json` as API-equivalent (`OPERATIONS.md` §9);
   never reconciled against real billing.
 - **Session pipeline v2** has run only in sandbox, dry run and A/B (kn-819cf3ec, kn-4bd8169d);

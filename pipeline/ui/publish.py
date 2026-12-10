@@ -1,6 +1,7 @@
 """C3 publish API logic (spec 2026-11-03-console-operability §6.4). Never imports a client that reads secrets."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -17,6 +18,31 @@ from pipeline.ui.settings import Settings
 PUBLISHER_DIED = "publisher died before recording a result"
 UNPUBLISHER_DIED = "unpublish died before recording a result: check the page and unpublish again"
 BUSY = {"publishing", "unpublishing"}
+CHANGED_ELSEWHERE = ("the package changed elsewhere (another tab, a Prepare or the run) since this form was loaded: "
+                     "reload it, then save again")
+
+
+def version(pkg: dict) -> str:
+    """What a save says it was made from: a hash of the package as stored. Any write changes it, whatever the clock."""
+    stored = {k: v for k, v in pkg.items() if k != "version"}
+    return hashlib.sha256(json.dumps(stored, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def versioned(pkg: dict) -> dict:
+    """The package as the API hands it out: with its `version`, which is never written to package.json."""
+    return {**pkg, "version": version(pkg)}
+
+
+def _need_version(from_version: Optional[str]) -> None:
+    """A request that writes form fields says which package the form was loaded from (decisions 2026-12-09)."""
+    if not from_version:
+        raise PublishError(400, {"detail": "version: required, the version of the package this form was loaded from"})
+
+
+def _same_version(pkg: dict, from_version: str) -> None:
+    """Called under the package lock: no write can land between this check and the caller's own."""
+    if version(pkg) != from_version:
+        raise PublishError(409, {"detail": CHANGED_ELSEWHERE, "conflict": "version"})
 
 
 class PublishError(Exception):
@@ -45,7 +71,7 @@ def reconcile(rd: Path, target: str) -> Optional[dict]:
 
 
 def list_packages(rd: Path) -> dict:
-    return {t: pkg for t in package.NODE_DIRS if (pkg := reconcile(rd, t)) is not None}
+    return {t: versioned(pkg) for t in package.NODE_DIRS if (pkg := reconcile(rd, t)) is not None}
 
 
 def readiness(rd: Path) -> list[str]:
@@ -220,19 +246,24 @@ def prepare(settings: Settings, run_id: str, target: str) -> dict:
         if package.read(rd, target) is not None:
             raise PublishError(409, {"detail": "a package already exists"})
         if target == "wordpress":
-            return package.write(rd, _wordpress_package(rd, rec, config, _blog_source(rd)))
+            return versioned(package.write(rd, _wordpress_package(rd, rec, config, _blog_source(rd))))
         if target == "blog":
-            return package.write(rd, _blog_package(rd, rec, _blog_source(rd)))
-        return package.write(rd, _youtube_package(rd, config, _input_video(rd, rec), rec["language"] or catalog["language"]))
+            return versioned(package.write(rd, _blog_package(rd, rec, _blog_source(rd))))
+        return versioned(package.write(rd, _youtube_package(rd, config, _input_video(rd, rec),
+                                                            rec["language"] or catalog["language"])))
     finally:
         package.release_lock(rd, target)
 
 
-def save(settings: Settings, run_id: str, target: str, fields: dict) -> dict:
-    """Write the edited fields without publishing. A failed package stays failed until it is published again."""
+def save(settings: Settings, run_id: str, target: str, fields: dict, from_version: Optional[str]) -> dict:
+    """Write the edited fields without publishing. A failed package stays failed until it is published again.
+
+    `from_version` is the `version` of the package the form was loaded from. The form sends every field, so a save
+    from an older package would put its stale fields back: it is refused with 409 and nothing is written."""
     rd = runs.run_dir(settings.processed_root, run_id)
     if rd is None:
         raise PublishError(404, {"detail": "unknown run"})
+    _need_version(from_version)
     pkg = reconcile(rd, target)
     if pkg is None:
         raise PublishError(404, {"detail": "no such package"})
@@ -251,7 +282,8 @@ def save(settings: Settings, run_id: str, target: str, fields: dict) -> dict:
         pkg = package.read(rd, target)
         if pkg["status"] == "published":
             raise _already_published(pkg)
-        return package.write(rd, {**pkg, "fields": {**pkg["fields"], **fields}})
+        _same_version(pkg, from_version)
+        return versioned(package.write(rd, {**pkg, "fields": {**pkg["fields"], **fields}}))
     finally:
         package.release_lock(rd, target)
 
@@ -280,12 +312,17 @@ def _already_published(pkg: dict) -> PublishError:
     return PublishError(409, {"detail": "already published", "url": (pkg.get("result") or {}).get("url")})
 
 
-def confirm(settings: Settings, run_id: str, target: str, fields: dict, acknowledge_warnings: bool = False) -> dict:
-    """Validate, write the fields, set `publishing`, spawn the publisher. The publisher releases the lock."""
+def confirm(settings: Settings, run_id: str, target: str, fields: dict, from_version: Optional[str],
+            acknowledge_warnings: bool = False) -> dict:
+    """Validate, write the fields, set `publishing`, spawn the publisher. The publisher releases the lock.
+
+    `from_version` as for `save`: a Publish from a form loaded on an older package would write its stale fields and
+    publish them, so it is refused with 409 before anything is written or spawned."""
     run = runs.load_run(settings.processed_root, run_id, [])
     rd = runs.run_dir(settings.processed_root, run_id)
     if run is None or rd is None:
         raise PublishError(404, {"detail": "unknown run"})
+    _need_version(from_version)
     pkg = reconcile(rd, target)
     if pkg is None:
         raise PublishError(404, {"detail": "no such package"})
@@ -307,6 +344,7 @@ def confirm(settings: Settings, run_id: str, target: str, fields: dict, acknowle
         pkg = package.read(rd, target)  # a publisher may have finished between the check and the lock
         if pkg["status"] == "published":
             raise _already_published(pkg)
+        _same_version(pkg, from_version)
         pkg = package.write(rd, {**pkg, "fields": {**pkg["fields"], **fields}, "status": "publishing", "error": None})
         _spawn(settings, rd, target, run["profile"], pkg, unpublish=False)
     except PublishError:
@@ -316,7 +354,7 @@ def confirm(settings: Settings, run_id: str, target: str, fields: dict, acknowle
         package.write(rd, {**pkg, "status": "failed", "error": f"spawn failed: {exc}"})
         package.release_lock(rd, target)
         raise
-    return pkg
+    return versioned(pkg)
 
 
 def _spawn(settings: Settings, rd: Path, target: str, profile: Optional[str], pkg: dict, unpublish: bool) -> None:
@@ -359,4 +397,4 @@ def unpublish(settings: Settings, run_id: str, target: str, slug: str) -> dict:
         package.write(rd, {**pkg, "status": "published", "error": f"spawn failed: {exc}"})
         package.release_lock(rd, target)
         raise
-    return pkg
+    return versioned(pkg)
