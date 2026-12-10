@@ -194,7 +194,7 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
   real Telegram turns; (2) that a real mem0 search made while a real add of the same user runs
   behaves as the mem0ai 2.0.4 source reads (misses or ranks lower the newest facts, never errors),
   and that the chained writes keep facts free of duplicates; (3) that the scheduler's handling of
-  the 409 (logged with a traceback as a failed generation) is quiet enough in the bot logs, and
+  the 409 (logged with a traceback as a failed generation; one info line since task t-9d06ae15) is quiet enough in the bot logs, and
   that a skipped outreach is not sent later when it should not be; (4) that a real `/restart`
   during a running turn answers at once and the background reset lands after that turn, with
   the next message on a fresh session; (5) that the Telegram bot's
@@ -203,6 +203,29 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
   turns: two turns of one user a few seconds apart (the second starts as the first sends `done`);
   a `curl` to `/outreach` during a turn (409); a waiting `curl -N` turn killed with Ctrl-C
   (`stream turn dropped` in the coach log and no `agent_stream` perf line for it).
+- **Memory order around a reset and between turns (decisions 2026-12-07, task t-59640195; noted by
+  task t-9d06ae15).** The memory delete of a reset comes after a turn's memory write only on the
+  coach side, and only when the memory service answers that write within its client timeout (10 s,
+  `mem0_mcp/client.py`): a
+  write still running in the memory service after the coach's client gave up can land after the
+  delete, so the coach could remember a user who reset. Likewise, memory writes of one user stay
+  in turn order only while each ends within `MEMORY_CHAIN_WAIT_S` (30 s); a slower write lets the
+  next one start alongside it. Neither has been seen or ruled out on prod.
+- **Outreach yields to a user turn; lock wait off the turn budget (decisions 2026-12-09, task
+  t-9d06ae15).** Not shipped yet; outreach is off on prod (`COACH_PROACTIVE_OUTREACH`). Proven only
+  with fakes under a local uvicorn server (a message during a 3 s fake outreach reaches its
+  `generating` line in 0.03 s, was 3.00 s). Unproven: (1) how long the cancellation takes with a
+  real CLI (the Agent SDK's teardown: up to 5 s for the CLI to exit after its input closes, then
+  SIGTERM and SIGKILL steps; about 20 s at worst by the SDK's own account); (2) that the CLI with
+  `fork_session` leaves the resumed session file untouched and the next turn resumes the user's
+  own session without the outreach's directive; (3) a cancellation that lands while the outreach's
+  grounding gate runs: the gate's worker thread runs on and may write corpus and
+  pending-validation records for a nudge that was never sent (accepted; the records are
+  appended, never lost or overwritten, and a reader that sees a half-written line fails open for
+  that turn). Check after the coach ship, on the sandbox profile with outreach on: a `curl`
+  to `/outreach` for a test user, then a `channel: "test"` turn of that user a few seconds later
+  (409 with `outreach cancelled`, the turn's `generating` line within seconds, `outreach of user
+  ... cancelled` in the coach log, and the next turn's session without the outreach directive).
 - **Telegram reader closes its stream at the 240 s limit on prod (decisions 2026-12-07, task t-3c6ff6bf).**
   Not shipped yet; proven with mock transports and one loopback socket that stalls (the shutdown wakes a
   read blocked in `recv()`). Unproven on prod: that a real turn past 240 s frees the bot's worker thread

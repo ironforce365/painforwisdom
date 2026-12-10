@@ -149,3 +149,17 @@ def test_reset_posts_user_id_to_reset_endpoint():
     assert result["status"] == "reset"
     assert route.called
     assert b'"user_id":"42"' in route.calls.last.request.content
+
+
+@respx.mock
+def test_outreach_409_raises_outreach_skipped():
+    # 409: the coach skipped or cancelled the outreach for a turn or a reset of
+    # the user. A distinct exception, so the scheduler logs it without alarm.
+    from telegram_bot.coach_client import OutreachSkipped
+
+    respx.post("http://coach-agent:8800/outreach").mock(
+        return_value=Response(409, json={"detail": "a turn of this user arrived; outreach cancelled"})
+    )
+    cc = CoachClient("http://coach-agent:8800")
+    with pytest.raises(OutreachSkipped, match="outreach cancelled"):
+        cc.outreach("42")

@@ -5,7 +5,9 @@ as test_agent_turn_serialization.py; TestClient cannot show a client leaving).
   inbox entry; its memory write runs on without the lock, so the next turn of
   the user does not wait for it. Memory writes of one user still run in order.
 - /outreach takes the lock; while a turn of the user runs or waits it is
-  skipped (409), not queued.
+  skipped (409), not queued. A turn or a reset of the user that arrives while
+  an outreach runs cancels it (409) and does not wait for its generation.
+- The wait for the lock does not draw on the turn's budget.
 - /reset answers at once. With a turn or memory write of the user in flight
   it resets in the background under the lock, once they end (bounded by
   RESET_WAIT_S); with nothing in flight it resets before answering.
@@ -268,26 +270,183 @@ def test_outreach_skipped_while_a_turn_runs_or_waits(server, monkeypatch, other)
         svc._sessions.reset(user)
 
 
-def test_outreach_with_no_turn_runs_under_the_lock(server, monkeypatch):
-    """No turn running: the outreach proceeds and holds the user's lock, so a
-    message that arrives meanwhile waits for it and resumes its session."""
-    user = "outreach-free"
-    coach = Coach(monkeypatch, slow_gen={"OUT": 0.8})
+def _outreach_in_thread(base, user, result):
+    """POST /outreach in a thread; ``result`` gets the response and when it came."""
+
+    def _go():
+        r = _post_outreach(base, user)
+        result.update(r=r, at=time.monotonic())
+
+    th = threading.Thread(target=_go)
+    th.start()
+    return th
+
+
+# --- Outreach yields to the user (task t-9d06ae15) --------------------------
+
+
+def test_stream_turn_cancels_a_running_outreach(server, monkeypatch):
+    """An outreach runs (3 s of generation); the user's message arrives. The
+    turn does not wait for the outreach: it cancels it and reaches its
+    generating line at once. The outreach answers 409, and nothing of it
+    remains: B resumes the session the user had before the outreach, and
+    there is no inbox entry or memory write of it."""
+    user = "outreach-yields-stream"
+    coach = Coach(monkeypatch, slow_gen={"OUT": 3.0})
+    svc._sessions.set(user, "sid-before")
     result = {}
     try:
-        o = threading.Thread(target=lambda: result.update(r=_post_outreach(server, user)))
-        o.start()
+        o = _outreach_in_thread(server, user, result)
         _wait_for(lambda: ("agent start", "OUT") in coach.events)
-        b = _stream(server, user, "B")
+        t0 = time.monotonic()
+        b = _stream(server, user, "B", t0=t0)
         o.join(timeout=10)
+        _wait_for(_idle, timeout=10)
+        waited = _first_at(b, GENERATING)
+        print(f"\nmessage during a running outreach (3 s of generation) "
+              f"to its generating line: {waited:.2f}s")
+        print(f"outreach answered {result['at'] - t0:.2f}s after the message: "
+              f"{result['r'].status_code} {result['r'].json()}")
+        _print_timed("B (sent while the outreach generates)", b)
+        assert waited < 1.0, waited
+        assert result["r"].status_code == 409
+        assert result["r"].json() == {
+            "detail": "a turn of this user arrived; outreach cancelled"}
+        assert _collapse(_lines(b)) == [
+            RETRIEVING, GENERATING, CHECKING, {"delta": "Answer B."}, DONE]
+        assert coach.resumed["OUT"] == "sid-before"
+        assert coach.resumed["B"] == "sid-before"  # not the outreach's session
+        assert coach.peak[user] == 1  # never two agent runs of the user at once
+        assert coach.inbox == ["B"] and coach.memory == ["B"]
+        assert svc._sessions.get(user) == "sid-B"
+        assert user not in svc._outreaches
+    finally:
+        svc._sessions.reset(user)
+
+
+def test_plain_turn_cancels_a_running_outreach(server, monkeypatch):
+    """/turn (not streaming): same as the stream turn. With no session before
+    the outreach, the cancelled outreach leaves none: B starts a fresh one."""
+    user = "outreach-yields-plain"
+    coach = Coach(monkeypatch, slow_gen={"OUT": 3.0})
+    result = {}
+    try:
+        o = _outreach_in_thread(server, user, result)
+        _wait_for(lambda: ("agent start", "OUT") in coach.events)
+        t0 = time.monotonic()
+        r = httpx.post(f"{server}/turn", timeout=10,
+                       json={"user_id": user, "text": "B", "channel": "live"})
+        took = time.monotonic() - t0
+        o.join(timeout=10)
+        _wait_for(_idle, timeout=10)
+        print(f"\n/turn during a running outreach answered in {took:.2f}s")
+        assert took < 1.0, took
+        assert r.json() == {"reply": "Answer B.", "crisis": False}
+        assert result["r"].status_code == 409
+        assert coach.resumed["B"] is None
+        assert coach.inbox == ["B"]
+        assert svc._sessions.get(user) == "sid-B"
+    finally:
+        svc._sessions.reset(user)
+
+
+def test_outreach_with_no_turn_still_answers(server, monkeypatch):
+    """With no turn arriving, the outreach runs to its end under the lock and
+    stores the session it continued (the fork of the user's session)."""
+    user = "outreach-free"
+    coach = Coach(monkeypatch)
+    try:
+        r = _post_outreach(server, user)
         _wait_for(_idle)
-        assert result["r"].status_code == 200
-        assert result["r"].json() == {"reply": "Answer OUT.", "crisis": False}
-        assert _lines(b)[:2] == [RETRIEVING, RETRIEVING]  # B waited
-        assert coach.resumed["B"] == "sid-OUT"
-        assert coach.events.index(("agent start", "B")) > coach.events.index(("agent end", "OUT"))
-        assert coach.peak[user] == 1
-        assert coach.inbox == ["B"] and coach.memory == ["B"]  # outreach writes neither
+        assert r.status_code == 200
+        assert r.json() == {"reply": "Answer OUT.", "crisis": False}
+        assert svc._sessions.get(user) == "sid-OUT"
+        assert coach.inbox == [] and coach.memory == []  # outreach writes neither
+        assert user not in svc._outreaches
+    finally:
+        svc._sessions.reset(user)
+
+
+def test_reset_cancels_a_running_outreach(server, monkeypatch):
+    """/reset during a running outreach: the outreach is cancelled (409, never
+    delivered), the reset answers at once and lands as soon as the outreach
+    has let go of the lock, and the user's session is gone."""
+    user = "outreach-reset"
+    coach = Coach(monkeypatch, slow_gen={"OUT": 3.0})
+    svc._sessions.set(user, "sid-before")
+    result = {}
+    try:
+        o = _outreach_in_thread(server, user, result)
+        _wait_for(lambda: ("agent start", "OUT") in coach.events)
+        t0 = time.monotonic()
+        r = httpx.post(f"{server}/reset", timeout=10, json={"user_id": user})
+        answered = time.monotonic() - t0
+        _wait_for(lambda: ("memory deleted", user) in coach.events)
+        landed = time.monotonic() - t0
+        o.join(timeout=10)
+        _wait_for(_idle, timeout=10)
+        print(f"\nreset during a running outreach: answered after {answered:.2f}s, "
+              f"reset landed after {landed:.2f}s; outreach: "
+              f"{result['r'].status_code} {result['r'].json()}")
+        assert r.json()["status"] == "reset"
+        assert answered < 0.3, answered
+        assert landed < 1.0, landed
+        assert result["r"].status_code == 409
+        assert result["r"].json() == {"detail": "this user was reset; outreach cancelled"}
+        assert svc._sessions.get(user) is None
+    finally:
+        svc._sessions.reset(user)
+
+
+# --- The lock wait is off the turn budget (task t-9d06ae15) -----------------
+
+
+def test_stream_turn_that_waited_ends_without_error(server, monkeypatch):
+    """Budget 1 s. A generates for 0.7 s; B arrives as A starts, waits for it,
+    then generates for 0.6 s. B's own generation is within its budget, so it
+    ends normally although wait and generation together pass 1 s."""
+    user = "waited-within-budget"
+    monkeypatch.setenv("COACH_STREAM_BUDGET_S", "1.0")
+    coach = Coach(monkeypatch, slow_gen={"A": 0.7, "B": 0.6})
+    done = {}
+    try:
+        t0 = time.monotonic()
+        a = threading.Thread(target=lambda: done.update(a=_stream(server, user, "A", t0=t0)))
+        a.start()
+        _wait_for(lambda: ("agent start", "A") in coach.events)
+        b = _stream(server, user, "B", t0=t0)
+        a.join(timeout=10)
+        _wait_for(_idle)
+        _print_timed("B (waits for A, then generates 0.6 s; budget 1 s)", b)
+        print(f"B total {b[-1][0] - b[0][0]:.2f}s")
+        assert _collapse(_lines(b)) == [
+            RETRIEVING, GENERATING, CHECKING, {"delta": "Answer B."}, DONE]
+        assert b[-1][0] - b[0][0] > 1.0  # wait and generation together pass 1 s
+        assert _lines(done["a"])[-1] == DONE
+        assert coach.inbox == ["A", "B"] and coach.resumed["B"] == "sid-A"
+    finally:
+        svc._sessions.reset(user)
+
+
+def test_plain_turn_that_waited_ends_without_error(server, monkeypatch):
+    """/turn: same set-up; B gets its answer, not the connection-trouble reply."""
+    user = "plain-waited-within-budget"
+    monkeypatch.setenv("COACH_STREAM_BUDGET_S", "1.0")
+    coach = Coach(monkeypatch, slow_gen={"A": 0.7, "B": 0.6})
+    try:
+        a = threading.Thread(target=_stream, args=(server, user, "A"))
+        a.start()
+        _wait_for(lambda: ("agent start", "A") in coach.events)
+        t = time.monotonic()
+        r = httpx.post(f"{server}/turn", timeout=10,
+                       json={"user_id": user, "text": "B", "channel": "live"})
+        took = time.monotonic() - t
+        a.join(timeout=10)
+        _wait_for(_idle)
+        print(f"\n/turn that waited, then generated within budget: {took:.2f}s")
+        assert took > 1.0
+        assert r.json() == {"reply": "Answer B.", "crisis": False}
+        assert coach.inbox == ["A", "B"]
     finally:
         svc._sessions.reset(user)
 
