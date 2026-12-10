@@ -6,8 +6,8 @@ The case that broke: turn A's client leaves during generation (A keeps running,
 on purpose), turn B of the same user arrives. Before, B started at once: both
 resumed the same agent session, the inbox got B before A and A's session id was
 stored last, so B's exchange dropped out of the conversation. Now B waits until
-A has stored its session, written its inbox entry and its memory, then resumes
-A's session.
+A has stored its session and written its inbox entry, then resumes A's session
+(A's memory write runs on without the lock: test_agent_turn_lock_scope.py).
 
 Also: turns of different users are not serialized; the wait counts against the
 waiting turn's budget; a failed turn releases the lock. The agent, gate and side
@@ -210,7 +210,8 @@ def test_turn_b_waits_for_turn_a_whose_client_left(server, monkeypatch):
     """A's client leaves during generation; B of the same user arrives while A
     still generates. B waits (retrieving keep-alives), then resumes the session
     A stored; inbox and memory are A then B; the stored session is B's; the
-    agent never runs twice at once for this user."""
+    agent never runs twice at once for this user. B does not wait for A's
+    memory write, which still lands before B's."""
     user = "same-user"
     coach = Coach(monkeypatch, slow_gen={"A": 0.8, "B": 0.1}, slow_memory=0.2)
     svc._sessions.set(user, "sid-before")
@@ -240,9 +241,9 @@ def test_turn_b_waits_for_turn_a_whose_client_left(server, monkeypatch):
         assert coach.inbox == ["A", "B"]
         assert coach.memory == ["A", "B"]
         assert coach.peak[user] == 1
-        # B's work started only after A's session, inbox entry and memory.
-        assert coach.events.index(("agent start", "B")) > coach.events.index(("memory", "A"))
+        # B's work started only after A's session and inbox entry.
         assert coach.events.index(("inbox", "A")) < coach.events.index(("agent start", "B"))
+        assert coach.events.index(("agent end", "A")) < coach.events.index(("agent start", "B"))
     finally:
         svc._sessions.reset(user)
 
@@ -387,6 +388,6 @@ def test_turn_endpoint_is_serialized_too(server, monkeypatch, first):
         assert svc._sessions.get(user) == "sid-B"
         assert coach.inbox == ["A", "B"] and coach.memory == ["A", "B"]
         assert coach.peak[user] == 1
-        assert coach.events.index(("agent start", "B")) > coach.events.index(("memory", "A"))
+        assert coach.events.index(("agent start", "B")) > coach.events.index(("inbox", "A"))
     finally:
         svc._sessions.reset(user)

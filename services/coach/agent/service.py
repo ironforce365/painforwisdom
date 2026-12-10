@@ -217,43 +217,41 @@ def _detach(coro, label: str) -> asyncio.Task:
     return task
 
 
-# One turn of a user at a time (/turn and /turn/stream). Every turn resumes the
-# user's single agent session and ends by storing the new session id, writing
-# the inbox entry and writing memory; two turns of one user running at once
+# One turn of a user at a time (/turn, /turn/stream, /outreach and /reset).
+# Every turn resumes the user's single agent session and ends by storing the new
+# session id and writing the inbox entry; two turns of one user running at once
 # resume the same session in two CLI processes and the later store wins, so one
 # exchange drops out of the conversation. A turn takes its user's lock before
-# any work (compose, retrieval, generation) and keeps it until its session,
-# inbox entry and memory write are done or it failed. Turns of different users
-# never wait on each other. The lock is FIFO (asyncio.Lock), so turns of one
-# user run in arrival order. The wait counts against the waiting turn's own
-# budget (COACH_STREAM_BUDGET_S).
-MEMORY_HOLD_S = 30.0  # longest a detached memory write keeps its user's lock
+# any work (compose, retrieval, generation) and keeps it until its session and
+# inbox entry are done or it failed. Its memory write runs on without the lock
+# (decisions 2026-12-07, t-59640195): the next turn's memory read during that
+# write can only miss the newest exchange, which the session it resumes already
+# holds, and it never fails a turn (read_user_memory returns nothing on any
+# error). Memory writes of one user still run in order (`_start_memory_write`).
+# Turns of different users never wait on each other. The lock is FIFO
+# (asyncio.Lock), so turns of one user run in arrival order. The wait counts
+# against the waiting turn's own budget (COACH_STREAM_BUDGET_S).
+#
+# /outreach is skipped (409) while a turn of its user runs or waits, and holds
+# the lock while it runs. /reset answers at once; when a turn or memory write of
+# the user is in flight it resets in the background once they end (at most
+# RESET_WAIT_S), under the lock.
+RESET_WAIT_S = 180.0  # longest a background reset waits for the user's turn
+MEMORY_CHAIN_WAIT_S = 30.0  # longest a memory write waits for the previous one
 
 
 class _TurnHold:
-    """A held per-user turn lock. ``end`` releases it at once, or, given a task
-    still running (the detached memory write), when that task ends or after
-    MEMORY_HOLD_S, whichever comes first. Releasing twice is a no-op."""
+    """A held per-user turn lock. Releasing twice is a no-op."""
 
     def __init__(self, release) -> None:
         self._release = release
         self._released = False
-        self._timer: asyncio.TimerHandle | None = None
 
     def release(self) -> None:
         if self._released:
             return
         self._released = True
-        if self._timer is not None:
-            self._timer.cancel()
         self._release()
-
-    def end(self, after: asyncio.Task | None = None) -> None:
-        if after is None or after.done():
-            self.release()
-            return
-        after.add_done_callback(lambda _t: self.release())
-        self._timer = asyncio.get_running_loop().call_later(MEMORY_HOLD_S, self.release)
 
 
 class _UserTurnLocks:
@@ -299,10 +297,74 @@ class _UserTurnLocks:
 
 _user_turns = _UserTurnLocks()
 
+# The latest memory write of each user, while it runs. A new write of the same
+# user waits for it (at most MEMORY_CHAIN_WAIT_S), so writes land in turn order
+# now that the lock no longer covers them; /reset waits for it before deleting.
+_memory_writes: dict[str, asyncio.Task] = {}
+
+
+def _start_memory_write(user_id: str, text: str) -> asyncio.Task:
+    """Detach ``write_user_memory(user_id, text)`` after the user's previous
+    write, if one still runs."""
+    prev = _memory_writes.get(user_id)
+
+    async def _write() -> None:
+        if prev is not None and not prev.done():
+            await asyncio.wait({prev}, timeout=MEMORY_CHAIN_WAIT_S)
+        await asyncio.to_thread(write_user_memory, user_id, text)
+
+    task = _detach(_write(), "memory_write")
+    _memory_writes[user_id] = task
+
+    def _forget(t: asyncio.Task) -> None:
+        if _memory_writes.get(user_id) is t:
+            del _memory_writes[user_id]
+
+    task.add_done_callback(_forget)
+    return task
+
 
 async def _join_quietly(task: asyncio.Task) -> None:
     """Wait for ``task`` without cancelling it if the waiter is cancelled."""
     await asyncio.wait({task})
+
+
+_GONE = object()
+
+
+def _abandon(acquiring: asyncio.Task) -> None:
+    """Stop waiting for a lock: the waiter leaves the queue, and a hold it won
+    anyway (at the very moment it was abandoned) is given back."""
+
+    def _give_back(t: asyncio.Task) -> None:
+        if not t.cancelled() and t.exception() is None:
+            t.result().release()
+
+    acquiring.add_done_callback(_give_back)
+    acquiring.cancel()
+
+
+async def _acquire_unless_gone(user_id: str, ch: "_LineChannel", deadline: float):
+    """Wait for ``user_id``'s lock until ``deadline``, unless the stream's
+    reader leaves first. Returns the hold; ``None`` when the deadline passed;
+    ``_GONE`` when the reader left before the turn held the lock (it then holds
+    nothing and has left the queue; a hold won at the moment the reader left is
+    given back, as the turn has not started)."""
+    acquiring = asyncio.ensure_future(_user_turns.acquire(user_id))
+    gone = asyncio.ensure_future(ch.gone.wait())
+    try:
+        timeout = max(0.0, deadline - asyncio.get_running_loop().time())
+        await asyncio.wait({acquiring, gone}, timeout=timeout,
+                           return_when=asyncio.FIRST_COMPLETED)
+    except BaseException:  # cancelled (shutdown): hold nothing
+        _abandon(acquiring)
+        raise
+    finally:
+        gone.cancel()
+    if acquiring.done() and not ch.reader_gone:
+        return acquiring.result()
+    _abandon(acquiring)
+    return _GONE if ch.reader_gone else None
 
 
 # Rationale sanitizer: the streamed thinking is the model's reasoning, not its
@@ -484,6 +546,7 @@ class _LineChannel:
         self._idle = asyncio.Event()  # set while nothing is unfinished
         self._idle.set()
         self.reader_gone = False
+        self.gone = asyncio.Event()  # set once the reader has left
         self.dropped_thinking = 0
         self.peak_lines = 0
         self.peak_bytes = 0
@@ -569,6 +632,7 @@ class _LineChannel:
 
     def drop_reader(self) -> None:
         self.reader_gone = True
+        self.gone.set()
         while self._items:
             self._remove(self._items[0])
 
@@ -1123,16 +1187,16 @@ async def turn(t: Turn, background: BackgroundTasks) -> Reply:
         log.error("turn budget exceeded (%.0fs) waiting for the previous turn of user %s",
                   _stream_budget_s(), t.user_id)
         return Reply(reply=conn_trouble_reply(t.language_code), crisis=False)
-    memory_task: asyncio.Task | None = None
     try:
         reply, memory_task = await _turn_locked(t, deadline)
-        if memory_task is not None:
-            # The response waits for the write after it is sent, as before.
-            background.add_task(_join_quietly, memory_task)
-        return reply
     finally:
-        # Held until the memory write ends: the next turn reads that memory.
-        hold.end(memory_task)
+        # Released once the session and the inbox entry are done (or the turn
+        # failed); the memory write runs on without the lock.
+        hold.release()
+    if memory_task is not None:
+        # The response waits for the write after it is sent, as before.
+        background.add_task(_join_quietly, memory_task)
+    return reply
 
 
 async def _turn_locked(t: Turn, deadline: float) -> Tuple[Reply, asyncio.Task | None]:
@@ -1219,11 +1283,11 @@ async def _turn_locked(t: Turn, deadline: float) -> Tuple[Reply, asyncio.Task | 
         )
     # Conversation-only memory: persist the user's OWN words (mem0 extracts
     # durable facts). Gate-on only; swallows failures inside. R3: a worker thread
-    # off the reply path, so it never sits on the user's critical path; the
-    # caller keeps the user's lock until it ends.
+    # off the reply path, so it never sits on the user's critical path, and it
+    # runs on after the caller releases the user's lock.
     memory_task = None
     if gate_enabled():
-        memory_task = _detach(asyncio.to_thread(write_user_memory, t.user_id, t.text), "memory_write")
+        memory_task = _start_memory_write(t.user_id, t.text)
     # Inbox keeps the clean reply; the client gets the debug canary appended.
     return Reply(reply=reply_text + _debug_sources_footer(sources), crisis=False), memory_task
 
@@ -1277,30 +1341,29 @@ async def turn_stream(t: Turn) -> StreamingResponse:
         ch.emit(stage.start(STAGE_RETRIEVING))
         await ch.sent()
         # One turn of a user at a time (`_user_turns`). The wait counts against
-        # this turn's budget; retrieving is kept alive while it lasts.
+        # this turn's budget; retrieving is kept alive while it lasts. A turn
+        # whose client leaves before it holds the lock is dropped.
         deadline = asyncio.get_running_loop().time() + _stream_budget_s()
         stage.waiting = True
-        hold: _TurnHold | None = None
         try:
-            async with asyncio.timeout_at(deadline):
-                hold = await _user_turns.acquire(t.user_id)
-        except TimeoutError:
-            pass
+            hold = await _acquire_unless_gone(t.user_id, ch, deadline)
         finally:
             stage.waiting = False
         if hold is None:  # the budget ran out while waiting
             _fail(ch, "budget_exceeded")
             return
-        after: list[asyncio.Task] = []
+        if hold is _GONE:
+            log.info("stream turn dropped: client of user %s left before it started", t.user_id)
+            return
         try:
-            await _locked(ch, deadline, after)
+            await _locked(ch, deadline)
         finally:
-            # Held until the detached memory write ends: the next turn reads it.
-            hold.end(after[0] if after else None)
+            # Released once the session and the inbox entry are done (or the
+            # turn failed); the memory write runs on without the lock.
+            hold.release()
 
-    async def _locked(ch: _LineChannel, deadline: float, after: list) -> None:
-        """The turn once it holds its user's lock; a memory write it starts is
-        appended to ``after``."""
+    async def _locked(ch: _LineChannel, deadline: float) -> None:
+        """The turn once it holds its user's lock."""
         is_test = t.channel == "test"
         thread_id = _sessions.get(t.user_id) or t.user_id
         # Stream 2: incoming text vs this thread's open validations (see /turn).
@@ -1434,11 +1497,10 @@ async def turn_stream(t: Turn) -> StreamingResponse:
                 ch.emit(json.dumps({"delta": final_text}) + "\n")
             # Conversation-only memory: persist the user's OWN words. R3: detached
             # off the reply path so the `done` line (and the bot's finalize) never
-            # waits on the ~6s mem0 extraction. Gate-on only; swallows failures.
+            # waits on the ~6s mem0 extraction, and it runs on after the lock is
+            # released. Gate-on only; swallows failures.
             if gate_enabled() and not is_test:
-                after.append(_detach(
-                    asyncio.to_thread(write_user_memory, t.user_id, t.text), "memory_write"
-                ))
+                _start_memory_write(t.user_id, t.text)
         finally:
             _turn_slug_text.reset(slug_text_token)
             _turn_doctrine_text.reset(doctrine_token)
@@ -1504,7 +1566,25 @@ async def outreach(req: OutreachRequest) -> Reply:
     Coach-initiated, so unlike /turn it writes NO inbox entry (it is not a user
     turn and must not feed the content pipeline) and persists NO user memory (the
     directive is not the user's words). It resumes the user's session so the nudge
-    is in-context, and runs the same grounding gate + topic guard."""
+    is in-context, and runs the same grounding gate + topic guard.
+
+    It runs under the user's turn lock (`_user_turns`), like a turn. While a turn
+    of the user runs or waits it is skipped, never queued: 409, and the
+    scheduler retries on its next tick like any failed generation."""
+    if _user_turns.waiting_or_running(req.user_id):
+        log.info("outreach skipped for %s: a turn of this user is running", req.user_id)
+        raise HTTPException(status_code=409,
+                            detail="a turn of this user is running; outreach skipped")
+    # Nobody holds or waits for the lock, so this does not wait.
+    hold = await _user_turns.acquire(req.user_id)
+    try:
+        return await _outreach_locked(req)
+    finally:
+        hold.release()
+
+
+async def _outreach_locked(req: OutreachRequest) -> Reply:
+    """/outreach once it holds its user's lock."""
     directive = _compose_outreach_directive(req.kind, req.last_coach_text, req.language_code)
     slug_text_token = _turn_slug_text.set({})
     doctrine_token = _turn_doctrine_text.set("")
@@ -1538,14 +1618,62 @@ async def outreach(req: OutreachRequest) -> Reply:
 
 
 @app.post("/reset")
-def reset(t: ResetRequest) -> dict:
+async def reset(t: ResetRequest) -> dict:
     """Start a user over (the bot's /restart command): drop their agent session
     so the next turn is a fresh thread, and wipe their mem0 facts so the coach no
     longer remembers them. Conversation-log clearing happens bot-side. The vault
-    inbox is intentionally NOT touched (it feeds the content pipeline)."""
-    _sessions.reset(t.user_id)
-    delete_user_memory(t.user_id)
-    return {"status": "reset", "user_id": t.user_id}
+    inbox is intentionally NOT touched (it feeds the content pipeline).
+
+    The reset runs under the user's turn lock, so it never lands mid-turn. It
+    never makes the caller wait for a turn: the Telegram bot awaits this call
+    inline and handles updates one at a time, so a wait here would stall every
+    user. With nothing of the user running (no turn, outreach or memory write)
+    it resets at once and answers ``{"status": "reset", ...}``, as before.
+    Otherwise it answers at once with ``"pending": true`` and resets in the
+    background (`_reset_when_free`); it has already joined the lock queue then,
+    so a message sent after the reply runs after the reset."""
+    user_id = t.user_id
+    if _user_turns.waiting_or_running(user_id) or user_id in _memory_writes:
+        _detach(_reset_when_free(user_id), "reset")
+        await asyncio.sleep(0)  # the reset takes its place in the lock queue
+        return {"status": "reset", "user_id": user_id, "pending": True}
+    # Nobody holds or waits for the lock, so this does not wait.
+    hold = await _user_turns.acquire(user_id)
+    try:
+        await _reset_now(user_id)
+    finally:
+        hold.release()
+    return {"status": "reset", "user_id": user_id}
+
+
+async def _reset_now(user_id: str) -> None:
+    _sessions.reset(user_id)
+    await asyncio.to_thread(delete_user_memory, user_id)
+
+
+async def _reset_when_free(user_id: str) -> None:
+    """A reset requested while the user had a turn running or waiting, or a
+    memory write in flight: wait for the lock (the turns queued before it) and
+    for the memory write, at most RESET_WAIT_S in all, then reset under the lock.
+    Past the bound it resets anyway, without the lock (logged)."""
+    deadline = asyncio.get_running_loop().time() + RESET_WAIT_S
+    hold: _TurnHold | None = None
+    try:
+        async with asyncio.timeout_at(deadline):
+            hold = await _user_turns.acquire(user_id)
+            pending = _memory_writes.get(user_id)
+            if pending is not None:
+                await asyncio.wait({pending})  # never cancels the write
+    except TimeoutError:
+        log.warning("reset of user %s waited %.0fs for the running turn; resetting anyway",
+                    user_id, RESET_WAIT_S)
+    try:
+        await _reset_now(user_id)
+    except Exception:  # noqa: BLE001 - detached: log, never raise into the loop
+        log.exception("background reset of user %s failed", user_id)
+    finally:
+        if hold is not None:
+            hold.release()
 
 
 @app.get("/health")
