@@ -325,6 +325,25 @@ class _OutreachRun:
 # The outreach running for each user (holding that user's lock).
 _outreaches: dict[str, _OutreachRun] = {}
 
+# Grounding thread of a forked session. A finished outreach stores its fork's
+# session id as the user's session, but grounding data (pending validations,
+# regression corpus) is keyed by thread, so the user's thread must not change
+# with it: fork session id -> the thread the user's session had before the
+# fork. At most one entry per user (the current fork); in memory, like
+# `_sessions`. See `_grounding_thread`.
+_fork_threads: dict[str, str] = {}
+
+
+def _grounding_thread(user_id: str) -> str:
+    """The thread id the grounding gate and the validation detector key the
+    user's data by: the user's session id, or the session it was forked from
+    by an outreach (`_fork_threads`); the user id before the first turn."""
+    sid = _sessions.get(user_id)
+    if not sid:
+        return user_id
+    return _fork_threads.get(sid, sid)
+
+
 # Set while an outreach runs its agent: the outreach forks the user's session
 # (`fork_session`), so the CLI writes its exchange to a new session file and the
 # session the user's turns resume is never written by it. Only a finished
@@ -1269,7 +1288,7 @@ async def _turn_locked(t: Turn, deadline: float) -> Tuple[Reply, asyncio.Task | 
     """/turn once it holds its user's lock. Returns the reply and the detached
     memory write, if one was started."""
     is_test = t.channel == "test"
-    thread_id = _sessions.get(t.user_id) or t.user_id
+    thread_id = _grounding_thread(t.user_id)
     # Stream 2: match the incoming text against this thread's open validations
     # (questions the coach previously asked / reads it stated). Confirmations and
     # corrections are logged to the corpus and close their items. No-op when the
@@ -1438,7 +1457,7 @@ async def turn_stream(t: Turn) -> StreamingResponse:
     async def _locked(ch: _LineChannel, deadline: float) -> None:
         """The turn once it holds its user's lock."""
         is_test = t.channel == "test"
-        thread_id = _sessions.get(t.user_id) or t.user_id
+        thread_id = _grounding_thread(t.user_id)
         # Stream 2: incoming text vs this thread's open validations (see /turn).
         # R5: bookkeeping → run concurrently with generation, join before the gate.
         detect_task = None
@@ -1688,6 +1707,7 @@ async def _outreach_held(req: OutreachRequest, hold: _TurnHold, run: _OutreachRu
         raise
     finally:
         if run.cancelled_by and _sessions.get(user_id) != session_before:
+            _fork_threads.pop(_sessions.get(user_id) or "", None)
             if session_before is None:
                 _sessions.reset(user_id)
             else:
@@ -1709,6 +1729,8 @@ async def _outreach_locked(req: OutreachRequest) -> Reply:
     slug_text_token = _turn_slug_text.set({})
     doctrine_token = _turn_doctrine_text.set("")
     memory_token = _turn_memory_text.set("")
+    session_before = _sessions.get(req.user_id)
+    thread_before = _grounding_thread(req.user_id)
     try:
         try:
             # asyncio.timeout, not wait_for — same ContextVar reasoning as /turn.
@@ -1718,6 +1740,12 @@ async def _outreach_locked(req: OutreachRequest) -> Reply:
             log.error("outreach budget exceeded (%.0fs); skipping outreach for %s",
                       _stream_budget_s(), req.user_id)
             raise HTTPException(status_code=503, detail="generation timed out; outreach skipped")
+        fork = _sessions.get(req.user_id)
+        if session_before and fork and fork != session_before:
+            # The user's session is now the outreach's fork; their grounding
+            # thread stays what it was (`_fork_threads`).
+            _fork_threads[fork] = thread_before
+            _fork_threads.pop(session_before, None)
         if is_api_error_reply(reply_text):
             # Proactive path: there is no user waiting, so the never-spam answer
             # to a dead API is to send NOTHING. 503 tells the scheduler to skip.
@@ -1727,7 +1755,7 @@ async def _outreach_locked(req: OutreachRequest) -> Reply:
             reply_text,
             sources=_slugs_to_sources(sources),
             user_id=req.user_id,
-            thread_id=_sessions.get(req.user_id) or req.user_id,
+            thread_id=_grounding_thread(req.user_id),
             language_code=req.language_code,
         )
     finally:
@@ -1770,6 +1798,7 @@ async def reset(t: ResetRequest) -> dict:
 
 
 async def _reset_now(user_id: str) -> None:
+    _fork_threads.pop(_sessions.get(user_id) or "", None)
     _sessions.reset(user_id)
     await asyncio.to_thread(delete_user_memory, user_id)
 

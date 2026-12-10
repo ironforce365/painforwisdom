@@ -689,3 +689,54 @@ def test_outreach_started_before_a_stream_turn_joins_the_queue_is_cancelled(
     finally:
         go_on.set()
         svc._sessions.reset(user)
+
+
+def test_finished_outreach_keeps_the_users_grounding_thread(server, monkeypatch):
+    """A finished outreach stores its fork's session id as the user's session
+    (here "sid-OUT"; the fake stores "sid-<text>"). Grounding data is keyed by
+    thread, so the thread stays the one the user's session had before the
+    fork: the outreach's gate and the next turn's validation detector both get
+    "sid-A", and the next turn's open validations are the ones its earlier
+    turns opened. A reset drops the mapping."""
+    user = "outreach-keeps-thread"
+    coach = Coach(monkeypatch)
+    gate_threads: list[tuple[str, str]] = []
+    detect_threads: list[tuple[str, str]] = []
+
+    async def gate(reply, **kw):
+        gate_threads.append((reply, kw["thread_id"]))
+        return reply
+
+    def detect(text, **kw):
+        detect_threads.append((text, kw["thread_id"]))
+        return []
+
+    monkeypatch.setattr(svc, "_gate_and_guard", gate)
+    monkeypatch.setattr(svc, "detect_validation_signals", detect)
+    try:
+        _stream(server, user, "A")
+        assert svc._sessions.get(user) == "sid-A"
+        r = _post_outreach(server, user)
+        assert r.status_code == 200
+        assert svc._sessions.get(user) == "sid-OUT"  # the fork resumes from here
+        assert coach.resumed["OUT"] == "sid-A"
+        r = httpx.post(f"{server}/turn", timeout=10,
+                       json={"user_id": user, "text": "B", "channel": "live"})
+        assert r.status_code == 200
+        assert coach.resumed["B"] == "sid-OUT"
+        _wait_for(_idle, timeout=10)
+        print(f"\ngate threads: {gate_threads}\ndetect threads: {detect_threads}")
+        assert ("Answer OUT.", "sid-A") in gate_threads
+        assert ("B", "sid-A") in detect_threads
+        # A second outreach forks the fork; the thread is still the first one.
+        svc._sessions.set(user, "sid-OUT-1")
+        svc._fork_threads["sid-OUT-1"] = "sid-A"
+        assert svc._grounding_thread(user) == "sid-A"
+        r = httpx.post(f"{server}/reset", timeout=10, json={"user_id": user})
+        assert r.status_code == 200
+        _wait_for(lambda: svc._sessions.get(user) is None)
+        assert "sid-OUT-1" not in svc._fork_threads
+        assert svc._grounding_thread(user) == user
+    finally:
+        svc._sessions.reset(user)
+        svc._fork_threads.clear()

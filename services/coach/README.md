@@ -143,7 +143,10 @@ Rules for clients:
     outreach cancelled"`).
   - A cancelled outreach leaves nothing behind: the outreach runs on a fork of the user's agent
     session (`fork_session`), so the session the user's turns resume is never written by it,
-    and the user's stored session is put back as it was before the outreach. An outreach never
+    and the user's stored session is put back as it was before the outreach. A finished
+    outreach stores the fork as the user's session, but the user's grounding thread (the key
+    of pending validations and corpus records) stays the one from before the fork
+    (`agent/service.py:_grounding_thread`), so items opened by earlier turns are still found. An outreach never
     writes an inbox entry or memory. Not covered: a cancellation that lands while the grounding
     gate runs cannot stop the gate's worker thread, which may still write its corpus and
     pending-validation records for the nudge that was never sent.
