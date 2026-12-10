@@ -83,7 +83,7 @@ object per line (`agent/service.py:turn_stream`). The line types:
 | `{"stage": "<same name>"}` again | Keep-alive: while generating or checking runs, or while the turn waits for the same user's previous turn (then it is `retrieving`), and no other line was sent for 15 s (`STAGE_KEEPALIVE_S`). |
 | `{"thinking": "<text>"}` | Zero or more, live, while the model reasons (unless `COACH_STREAM_RATIONALE=0`). Summarized reasoning, not gated: never show or store it as the answer. A turn may have none at all (the model decides whether to think). |
 | `{"delta": "<text>"}` | Answer text. With gate or guard on: one delta, after the gate. With both off: token by token as generated. Also the canned reply of a crisis or a failure, and the debug footer. |
-| `{"done": true, "crisis": <bool>}` | End of the turn. After a caught failure it also has `"error"`: `"api_unreachable"` (the CLI's API error text came back as the reply), `"budget_exceeded"` (the 150 s budget fired, or the turn waited for its user's previous turn longer than its 150 s wait bound) or `"agent_failed"` (the agent raised, e.g. its CLI did not start, or composing the prompt failed). |
+| `{"done": true, "crisis": <bool>}` | End of the turn. After a caught failure it also has `"error"`: `"api_unreachable"` (the CLI's API error text came back as the reply), `"budget_exceeded"` (the 150 s budget fired, or the turn waited for its user's previous turn longer than its 150 s wait bound), `"agent_failed"` (the agent raised, e.g. its CLI did not start, or composing the prompt failed) or `"max_turns"` (the model reached its round-trip bound before writing any answer text; see "What bounds a turn"). |
 
 Rules for clients:
 
@@ -191,7 +191,8 @@ cases below.
       keep-alives, interleaved
    4. with `COACH_DEBUG` on: the debug footer delta
    5. `{"done": true, "crisis": false}`
-4. Caught failure during generation (`api_unreachable`, `budget_exceeded`, `agent_failed`):
+4. Caught failure during generation (`api_unreachable`, `budget_exceeded`, `agent_failed`,
+   `max_turns`):
    1. `{"stage": "retrieving"}`
    2. `{"stage": "generating"}`
    3. whatever was sent before the failure: thinking, generating keep-alives and, with gate and
@@ -227,6 +228,10 @@ What bounds a turn:
   after its input closes, then SIGTERM and SIGKILL steps of 5 s each, plus a few seconds if a
   vault tool call is running; the SDK states about 20 s at worst). With fakes it is about
   0.03 s; the time with a real CLI is not measured yet.
+- `COACH_AGENT_MAX_TURNS` (3) bounds the model round trips of one turn (the agent CLI's
+  `--max-turns`). A turn that reaches it with answer text ends as a normal turn (case 2 or 3) with
+  that text as its answer, gated as usual. One that reaches it with no answer text ends as case 4
+  with error `max_turns`.
 - `COACH_LLM_TIMEOUT_S` (60 s) covers each single LLM call of validation detection, the gate and
   the guard. A call that times out fails open. It is not a limit on the checking stage as a whole.
 - The Telegram bot's stream reader has a 240 s wall-clock limit on the whole turn, independent of
@@ -234,6 +239,20 @@ What bounds a turn:
   stuck turn. At the limit the bot closes the connection itself (it does not wait for the next
   line), answers the user with its timeout reply and records the turn once as `timeout` in its
   turn metrics. On the coach side that is a client leaving: the turn still runs to its end.
+
+How the agent runs a turn (`agent/service.py:_stream_agent`, `_chat_with_agent`), with no change
+to the lines above:
+
+- The agent client (CLI process, session resume, MCP connect) starts when the turn takes its
+  user's lock, while retrieval runs, not after it. The generating line still goes out when
+  retrieval ends; answer output can follow sooner. A turn dropped while it waits for the lock
+  never starts a client. The client is closed before the turn releases the lock, whatever ends
+  the turn (failure, budget, a client that left).
+- The CLI gets no built-in tools (`--tools ""`). The model's only tool is `search_vault`, for
+  excerpts beyond those retrieval already put in the message.
+- Timing lines: `perf step=agent_stream` (`/turn/stream`) and `perf step=agent_total` and
+  `step=turn_total` (`/turn`) carry `agent_roundtrips=<n>`, the model round trips of the turn
+  (distinct model message ids), and `max_turns_hit=1` when the bound stopped it.
 
 Example (gate and guard on, the model sent no thinking text; from a test run with fakes and the
 keep-alive shortened to 1 s):

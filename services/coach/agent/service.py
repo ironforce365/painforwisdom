@@ -20,6 +20,7 @@ from typing import AsyncIterator, Tuple
 
 from claude_agent_sdk import (
     AssistantMessage,
+    ResultMessage,
     StreamEvent,
     TextBlock,
     ThinkingBlock,
@@ -193,6 +194,32 @@ def _agent_effort() -> str | None:
     if v not in ("", "none", "default"):
         log.warning("ignoring invalid COACH_AGENT_EFFORT=%r (use one of %s)", v, sorted(_EFFORTS))
     return None
+
+
+# Agent loop bound (decisions 2026-12-09, t-95738b2e). The CLI's --max-turns
+# caps the model round trips of one query: with 3, one answer round trip plus at
+# most two search_vault digs. Retrieval already puts the doctrine and memory for
+# the message in the prompt, so a turn needs one round trip, a topic shift two;
+# a third is the margin. At ~5-12 s per round trip that bounds the agent loop at
+# ~15-36 s, where production turn A spent 53 s in it (2026-12-06). When the CLI
+# stops at the bound, the turn answers with the text the agent produced so far
+# (gated as usual); only with no text at all does it end as a failure
+# ("max_turns", the canned reply). Env-tunable like model and effort.
+AGENT_MAX_TURNS = 3
+
+
+def _agent_max_turns() -> int:
+    v = os.environ.get("COACH_AGENT_MAX_TURNS", "").strip()
+    if not v:
+        return AGENT_MAX_TURNS
+    try:
+        n = int(v)
+    except ValueError:
+        n = 0
+    if n < 1:
+        log.warning("ignoring invalid COACH_AGENT_MAX_TURNS=%r (use a whole number >= 1)", v)
+        return AGENT_MAX_TURNS
+    return n
 
 
 def _rationale_enabled() -> bool:
@@ -522,6 +549,50 @@ _stream_sources: contextvars.ContextVar[list[str]] = contextvars.ContextVar(
     "_stream_sources", default=[]
 )
 
+# Per-turn agent loop figures, bound fresh by /turn and /turn/stream and filled
+# by `_chat_with_agent` / `_stream_agent` (through `_note_agent_message`):
+# ``roundtrips`` (model round trips, for the agent_roundtrips= field of the
+# turn's timing lines) and ``max_turns`` (True when the CLI stopped the loop at
+# `_agent_max_turns`). Unbound (outreach, fakes) the agent fills a throwaway dict.
+_turn_agent_stats: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
+    "_turn_agent_stats", default=None
+)
+
+
+def _agent_stats() -> dict:
+    stats = _turn_agent_stats.get()
+    return stats if stats is not None else {}
+
+
+def _note_agent_message(msg, stats: dict) -> None:
+    """Count model round trips and note a max_turns stop.
+
+    One round trip is one model response. The CLI can send one response as
+    several AssistantMessages (one per content block, all with the same
+    ``message_id``), so distinct ids are counted; a message without an id counts
+    on its own."""
+    if isinstance(msg, AssistantMessage):
+        mid = getattr(msg, "message_id", None)
+        seen = stats.setdefault("_message_ids", set())
+        if mid is None or mid not in seen:
+            stats["roundtrips"] = stats.get("roundtrips", 0) + 1
+            if mid is not None:
+                seen.add(mid)
+    elif isinstance(msg, ResultMessage):
+        if (
+            getattr(msg, "subtype", None) == "error_max_turns"
+            or getattr(msg, "terminal_reason", None) == "max_turns"
+        ):
+            stats["max_turns"] = True
+
+
+def _stats_fields(stats: dict) -> dict:
+    """The timing-line fields of a turn's agent loop (numbers only)."""
+    fields = {"agent_roundtrips": stats.get("roundtrips", 0)}
+    if stats.get("max_turns"):
+        fields["max_turns_hit"] = 1
+    return fields
+
 
 # /turn/stream progress lines: {"stage": "<name>"} when a stage starts, in this
 # order: retrieving, generating, checking (checking only when the grounding gate
@@ -715,6 +786,13 @@ class _LineChannel:
             self._remove(self._items[0])
 
 
+def _closing(items):
+    """``contextlib.aclosing`` for an async generator; other iterables as is."""
+    if hasattr(items, "aclose"):
+        return contextlib.aclosing(items)
+    return contextlib.nullcontext(items)
+
+
 _BODY_END = object()
 # /turn/stream bodies still running. A body is a task of its own, so a client
 # that goes away does not cancel the turn; this set keeps it referenced.
@@ -865,7 +943,7 @@ def _extract_source_slugs(content) -> list[str]:
 
 
 async def _walk_messages(
-    messages: AsyncIterator, sources: list[str]
+    messages: AsyncIterator, sources: list[str], stats: dict | None = None
 ) -> AsyncIterator[str]:
     """Walk an async iterator of SDK messages, yielding assistant text chunks in
     order and appending source slugs (from search_vault tool results) into the
@@ -877,6 +955,8 @@ async def _walk_messages(
     search_vault_tool_use_ids: set[str] = set()
 
     async for msg in messages:
+        if stats is not None:
+            _note_agent_message(msg, stats)
         if not hasattr(msg, "content"):
             continue
         content = msg.content
@@ -893,7 +973,9 @@ async def _walk_messages(
                 sources.extend(_extract_source_slugs(block.content))
 
 
-async def _extract_reply_and_sources(messages: AsyncIterator) -> Tuple[str, list[str]]:
+async def _extract_reply_and_sources(
+    messages: AsyncIterator, stats: dict | None = None
+) -> Tuple[str, list[str]]:
     """Walk an async iterator of SDK messages, concatenating assistant text
     and collecting source slugs from search_vault tool results.
 
@@ -902,7 +984,7 @@ async def _extract_reply_and_sources(messages: AsyncIterator) -> Tuple[str, list
     """
     sources: list[str] = []
     reply_chunks: list[str] = []
-    async for chunk in _walk_messages(messages, sources):
+    async for chunk in _walk_messages(messages, sources, stats):
         reply_chunks.append(chunk)
     return "".join(reply_chunks), sources
 
@@ -921,13 +1003,14 @@ async def _walk_stream(
       ignored to avoid double-counting).
 
     Source slugs from search_vault tool results are appended into ``sources``;
-    ``counter['assistant_messages']`` counts model round-trips for the
-    ``agent_roundtrips`` perf line.
+    ``counter`` gets the round-trip count and a max_turns stop
+    (`_note_agent_message`).
     """
     search_vault_tool_use_ids: set[str] = set()
     saw_thinking_delta = False
 
     async for msg in messages:
+        _note_agent_message(msg, counter)
         if isinstance(msg, StreamEvent):
             ev = msg.event or {}
             if ev.get("type") == "content_block_delta":
@@ -941,8 +1024,6 @@ async def _walk_stream(
         content = getattr(msg, "content", None)
         if not isinstance(content, list):
             continue
-        if isinstance(msg, AssistantMessage):
-            counter["assistant_messages"] = counter.get("assistant_messages", 0) + 1
         for block in content:
             if isinstance(block, TextBlock):
                 yield block.text
@@ -1059,12 +1140,22 @@ def _debug_sources_footer(sources: list[str]) -> str:
     return f"\n\n— kb sources: {body}"
 
 
-@tool(
-    "search_vault",
-    "Search Gonzalo's coaching knowledge base. Returns up to 5 relevant chunks "
-    "with source slugs. Call this BEFORE composing a reply on every turn.",
-    {"query": str},
+# What the model reads next to the tool. The excerpts for this message are
+# already in the prompt (`_compose_turn_prompt`), so the tool is for what they do
+# not cover; the old text ("Call this BEFORE composing a reply on every turn")
+# asked for a round trip on every turn (decisions 2026-12-09, t-95738b2e).
+SEARCH_VAULT_DESCRIPTION = (
+    "Search Gonzalo's coaching knowledge base for more excerpts. Returns up to 5 "
+    "chunks with source slugs. The excerpts at the top of the user's message "
+    "(<doctrine> or <vault_context>) were already retrieved for this message and "
+    "are usually enough: answer from them without calling this tool. Call it only "
+    "when they do not cover what the user raised (a new thread or theme), with a "
+    "focused query. Never call it to re-fetch what you were given. It holds no "
+    "facts about the user."
 )
+
+
+@tool("search_vault", SEARCH_VAULT_DESCRIPTION, {"query": str})
 async def _search_vault_tool(args: dict) -> dict:
     """In-process `search_vault`: reuse the warm retriever singleton instead of
     letting the SDK spawn a fresh `python -m vault_rag.mcp_server` stdio
@@ -1118,6 +1209,13 @@ def _build_agent_options(user_id: str, *, partial: bool = False):
         # gate denies the call and the agent can't reach the vault. Built-in tools
         # stay un-allowlisted → denied.
         allowed_tools=["mcp__vault_rag"],
+        # No built-in tools (Bash, Read, WebSearch, ToolSearch, ...): the coach
+        # uses none, and offered ones cost the model round trips that end in a
+        # permission denial. The CLI gets `--tools ""`; MCP tools are not
+        # built-in, so search_vault stays.
+        tools=[],
+        # At most this many model round trips per turn (`_agent_max_turns`).
+        max_turns=_agent_max_turns(),
         mcp_servers={
             # In-process server: no per-turn subprocess. The tool selects the
             # doctrine vs raw-vault index by gate state internally and reuses the
@@ -1161,20 +1259,80 @@ def _sniff_session(msgs: AsyncIterator, captured: dict[str, str]) -> AsyncIterat
     return _gen()
 
 
-async def _chat_with_agent(user_id: str, text: str) -> Tuple[str, list[str]]:
-    """Real implementation: spin up ClaudeSDKClient with MCP servers, call query,
-    collect assistant text + retrieved source slugs. Monkeypatched in tests."""
+# Early agent start (decisions 2026-12-09, t-95738b2e). The agent client (CLI
+# spawn, session resume, MCP connect: seconds) starts in a task of its own while
+# `_compose_turn_prompt` (memory read, doctrine or vault retrieval) runs in the
+# endpoint's task, instead of after it. Compose stays in the endpoint's task: its
+# ContextVar writes feed the grounding judge. So the client is opened in one task,
+# used in another and may be closed in a third; claude-agent-sdk 0.2.189 allows
+# that (every task it runs for a client is detached with `spawn_detached`, no
+# anyio task group or cancel scope spans connect and disconnect;
+# test_agent_early_start.py runs it on the real SDK with a stand-in CLI). The
+# start happens inside the turn's hold of its user's lock, never before: the
+# client resumes the session id the user's previous turn stored. The client is
+# closed before the agent function returns or raises, so before the lock is
+# released.
+_open_agent_clients: set = set()  # started and not yet closed
+
+
+async def _close_agent_client(client, start: asyncio.Task) -> None:
+    """Close a client started by `_agent_client_started_early`. A start still
+    running is cancelled: the SDK's connect then closes what it opened (the
+    CLI process, the read loop, the MCP bridge) before it ends."""
+    try:
+        if not start.done():
+            start.cancel()
+            await asyncio.wait({start})
+        if start.cancelled() or start.exception() is not None:
+            return  # the SDK's connect cleaned up after itself
+        await client.__aexit__(None, None, None)
+    except Exception:  # noqa: BLE001 - closing must not mask the turn's outcome
+        log.exception("closing the agent client failed")
+    finally:
+        _open_agent_clients.discard(client)
+
+
+@contextlib.asynccontextmanager
+async def _agent_client_started_early(options):
+    """Start the agent client now, in a task of its own; yield ``ready``, an
+    awaitable that returns the connected client (or raises why it failed to
+    start). The client is closed when the block exits, however it exits
+    (retrieval failure, budget expiry, an error, normal end)."""
     from claude_agent_sdk import ClaudeSDKClient
 
+    client = ClaudeSDKClient(options=options)
+    _open_agent_clients.add(client)
+    start = asyncio.create_task(client.__aenter__(), name="agent_client_start")
+
+    async def ready():
+        await asyncio.wait({start})  # a cancelled waiter leaves the start to the close
+        return start.result()
+
+    try:
+        yield ready
+    finally:
+        # Its own task, waited for without cancelling it: a second cancellation
+        # of the turn (shutdown) cannot stop the close half-way.
+        closing = _detach(_close_agent_client(client, start), "agent_client_close")
+        await asyncio.wait({closing})
+
+
+async def _chat_with_agent(user_id: str, text: str) -> Tuple[str, list[str]]:
+    """Real implementation: start ClaudeSDKClient while the prompt is composed,
+    call query, collect assistant text + retrieved source slugs. Monkeypatched in
+    tests."""
     options = _build_agent_options(user_id)
     captured: dict[str, str] = {}
-    query, pre_slugs = await _compose_turn_prompt(user_id, text)
+    stats = _agent_stats()
 
-    with perf_step("agent_query"):
-        async with ClaudeSDKClient(options=options) as client:
+    async with _agent_client_started_early(options) as client_ready:
+        query, pre_slugs = await _compose_turn_prompt(user_id, text)
+        # From here: the rest of the client start, if any, then the model.
+        with perf_step("agent_query"):
+            client = await client_ready()
             await client.query(query)
             reply, tool_slugs = await _extract_reply_and_sources(
-                _sniff_session(client.receive_response(), captured)
+                _sniff_session(client.receive_response(), captured), stats
             )
     if captured.get("sid"):
         _sessions.set(user_id, captured["sid"])
@@ -1195,23 +1353,24 @@ async def _stream_agent(user_id: str, text: str) -> AsyncIterator:
 
     Monkeypatched in tests (fakes yield bare strings → treated as answer chunks,
     so they stay valid without knowing about the thinking channel).
-    """
-    from claude_agent_sdk import ClaudeSDKClient
 
+    The client starts while the prompt is composed (`_agent_client_started_early`).
+    """
     options = _build_agent_options(user_id, partial=True)
     captured: dict[str, str] = {}
     sources: list[str] = _stream_sources.get()
-    query, pre_slugs = await _compose_turn_prompt(user_id, text)
-    # Seed the inbox source sink with the deterministic pre-retrieval so the turn
-    # is recorded as grounded even if the model adds no search_vault calls; the
-    # endpoint dedupes before writing.
-    sources.extend(pre_slugs)
-    counter: dict = {}
-    # Retrieval is done; tell the endpoint generation starts (a progress marker,
-    # never answer text).
-    yield ("stage", STAGE_GENERATING)
+    counter = _agent_stats()
+    async with _agent_client_started_early(options) as client_ready:
+        query, pre_slugs = await _compose_turn_prompt(user_id, text)
+        # Seed the inbox source sink with the deterministic pre-retrieval so the
+        # turn is recorded as grounded even if the model adds no search_vault
+        # calls; the endpoint dedupes before writing.
+        sources.extend(pre_slugs)
+        # Retrieval is done; tell the endpoint generation starts (a progress
+        # marker, never answer text). Same moment as before the early start.
+        yield ("stage", STAGE_GENERATING)
 
-    async with ClaudeSDKClient(options=options) as client:
+        client = await client_ready()
         await client.query(query)
         async for item in _walk_stream(
             _sniff_session(client.receive_response(), captured), sources, counter
@@ -1219,7 +1378,7 @@ async def _stream_agent(user_id: str, text: str) -> AsyncIterator:
             yield item
     if captured.get("sid"):
         _sessions.set(user_id, captured["sid"])
-    perf_count("agent_roundtrips", counter.get("assistant_messages", 0))
+    perf_count("agent_roundtrips", counter.get("roundtrips", 0))
 
 
 async def _gate_and_guard(
@@ -1308,18 +1467,24 @@ async def _turn_locked(t: Turn, deadline: float) -> Tuple[Reply, asyncio.Task | 
     slug_text_token = _turn_slug_text.set({})
     doctrine_token = _turn_doctrine_text.set("")
     memory_token = _turn_memory_text.set("")
+    stats: dict = {}
+    stats_token = _turn_agent_stats.set(stats)
     try:
-        with perf_step("turn_total", gate=gate_enabled()):
+        with perf_step("turn_total", gate=gate_enabled()) as total_fields:
             try:
-                with perf_step("agent_total"):
+                with perf_step("agent_total") as agent_fields:
                     # asyncio.timeout_at, NOT wait_for: wait_for runs the
                     # coroutine in its own Task, whose context COPY would swallow
                     # the doctrine/memory ContextVars _compose_turn_prompt sets
                     # for the grounding gate. timeout_at() stays in this task's
                     # context. The deadline is the turn's budget, counted from
                     # when it took the user's lock.
-                    async with asyncio.timeout_at(deadline):
-                        reply_text, sources = await _chat_with_agent(t.user_id, t.text)
+                    try:
+                        async with asyncio.timeout_at(deadline):
+                            reply_text, sources = await _chat_with_agent(t.user_id, t.text)
+                    finally:
+                        agent_fields.update(_stats_fields(stats))
+                        total_fields.update(_stats_fields(stats))
             except TimeoutError:
                 # Generation blew the budget (unreachable API → SDK retry storm,
                 # or a genuine hang). Answer honestly NOW, before the bot's read
@@ -1336,6 +1501,18 @@ async def _turn_locked(t: Turn, deadline: float) -> Tuple[Reply, asyncio.Task | 
                 if detect_task:
                     detect_task.cancel()
                 return Reply(reply=conn_trouble_reply(t.language_code), crisis=False), None
+            if stats.get("max_turns"):
+                if not reply_text.strip():
+                    # Stopped at the round-trip bound with no text at all:
+                    # nothing to answer with (the canned reply, as a failure).
+                    log.error("agent hit max_turns (%d) with no text; failing fast",
+                              _agent_max_turns())
+                    if detect_task:
+                        detect_task.cancel()
+                    return Reply(reply=conn_trouble_reply(t.language_code), crisis=False), None
+                # The text produced so far is the answer; it goes on as usual.
+                log.warning("agent hit max_turns (%d); answering with the text so far",
+                            _agent_max_turns())
             # Join validation-detect before the gate: both touch the pending
             # validations store for this thread, so they must not write it
             # concurrently. Generation dominates, so this await is effectively free.
@@ -1356,6 +1533,7 @@ async def _turn_locked(t: Turn, deadline: float) -> Tuple[Reply, asyncio.Task | 
         _turn_slug_text.reset(slug_text_token)
         _turn_doctrine_text.reset(doctrine_token)
         _turn_memory_text.reset(memory_token)
+        _turn_agent_stats.reset(stats_token)
     # Synthetic test turns never touch the vault inbox (no KB / pipeline feed).
     if t.channel != "test":
         inbox_root = Path(os.environ.get("COACH_INBOX_ROOT", "/vault/_inbox"))
@@ -1471,6 +1649,8 @@ async def turn_stream(t: Turn) -> StreamingResponse:
         # Fresh per-stream source sink isolated to this task's context.
         sources: list[str] = []
         token = _stream_sources.set(sources)
+        stats: dict = {}
+        stats_token = _turn_agent_stats.set(stats)
         slug_text_token = _turn_slug_text.set({})
         doctrine_token = _turn_doctrine_text.set("")
         memory_token = _turn_memory_text.set("")
@@ -1493,35 +1673,41 @@ async def turn_stream(t: Turn) -> StreamingResponse:
                 # the budget's cancellation always lands inside this block. The
                 # deadline is the turn's budget, counted from when it took the
                 # user's lock.
-                with perf_step("agent_stream", gate=buffered):
-                    async with asyncio.timeout_at(deadline):
-                        async for item in _stream_agent(t.user_id, t.text):
-                            if isinstance(item, tuple) and item and item[0] == "stage":
-                                if item[1] == STAGE_GENERATING:
+                with perf_step("agent_stream", gate=buffered) as stream_fields:
+                    try:
+                        async with asyncio.timeout_at(deadline):
+                            # Closed here when the loop ends early (break), so
+                            # its agent client is closed in this task, at once.
+                            async with _closing(_stream_agent(t.user_id, t.text)) as items:
+                                async for item in items:
+                                    if isinstance(item, tuple) and item and item[0] == "stage":
+                                        if item[1] == STAGE_GENERATING:
+                                            line = stage.start(STAGE_GENERATING)
+                                            if line:
+                                                ch.emit(line)
+                                        continue
+                                    # A streamer that sends no marker still gets the
+                                    # generating line ahead of its first output.
                                     line = stage.start(STAGE_GENERATING)
                                     if line:
                                         ch.emit(line)
-                                continue
-                            # A streamer that sends no marker still gets the
-                            # generating line ahead of its first output.
-                            line = stage.start(STAGE_GENERATING)
-                            if line:
-                                ch.emit(line)
-                            if isinstance(item, tuple) and item and item[0] == "thinking":
-                                if rationale_on:
-                                    safe = san.feed(item[1])
-                                    if safe:
-                                        ch.emit(json.dumps({"thinking": safe}) + "\n")
-                                continue
-                            delta = item  # bare str => answer text
-                            if is_api_error_reply(delta):
-                                # The CLI emitted its API-error text as the reply
-                                # (unreachable API). Never show or gate it.
-                                failure = "api_unreachable"
-                                break
-                            chunks.append(delta)
-                            if not buffered:
-                                ch.emit(json.dumps({"delta": delta}) + "\n")
+                                    if isinstance(item, tuple) and item and item[0] == "thinking":
+                                        if rationale_on:
+                                            safe = san.feed(item[1])
+                                            if safe:
+                                                ch.emit(json.dumps({"thinking": safe}) + "\n")
+                                        continue
+                                    delta = item  # bare str => answer text
+                                    if is_api_error_reply(delta):
+                                        # The CLI emitted its API-error text as the reply
+                                        # (unreachable API). Never show or gate it.
+                                        failure = "api_unreachable"
+                                        break
+                                    chunks.append(delta)
+                                    if not buffered:
+                                        ch.emit(json.dumps({"delta": delta}) + "\n")
+                    finally:
+                        stream_fields.update(_stats_fields(stats))
             except TimeoutError:
                 # Generation blew COACH_STREAM_BUDGET_S (SDK retry storm against
                 # a dead API, or a hang). Fail honestly before the bot's read
@@ -1538,10 +1724,20 @@ async def turn_stream(t: Turn) -> StreamingResponse:
                 failure = "agent_failed"
             finally:
                 _stream_sources.reset(token)
+                _turn_agent_stats.reset(stats_token)
 
             # Belt & braces: a multi-chunk draft that assembles into an API error.
             if failure is None and is_api_error_reply("".join(chunks)):
                 failure = "api_unreachable"
+
+            if failure is None and stats.get("max_turns"):
+                if not "".join(chunks).strip():
+                    # Stopped at the round-trip bound with no text at all.
+                    failure = "max_turns"
+                else:
+                    # The text produced so far is the answer; it goes on as usual.
+                    log.warning("agent hit max_turns (%d) on stream turn; answering "
+                                "with the text so far", _agent_max_turns())
 
             if failure is not None:
                 if detect_task:
