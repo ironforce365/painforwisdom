@@ -235,8 +235,11 @@ def _detach(coro, label: str) -> asyncio.Task:
 #
 # /outreach yields to the user: it is skipped (409) while a turn of its user
 # runs or waits, and a turn (or /reset) of the user that arrives while it runs
-# cancels it (`_yield_outreach`); the cancelled outreach answers 409, puts the
-# user's session back as it was and releases the lock as its cancellation lands.
+# cancels it (`_yield_outreach`: when the request arrives, and again once the
+# turn has joined the lock queue, so an outreach that started in between is
+# cancelled too); the cancelled outreach answers 409, puts the user's session
+# back as it was and releases the lock as its cancellation lands (also when it
+# was cancelled before its task had started: `_end_outreach_run`).
 # /reset answers at once; when a turn or memory write of the user is in flight
 # it resets in the background once they end (at most RESET_WAIT_S), under the
 # lock.
@@ -279,13 +282,16 @@ class _UserTurnLocks:
         if entry[1] == 0 and self._entries.get(user_id) is entry:
             del self._entries[user_id]
 
-    async def acquire(self, user_id: str) -> _TurnHold:
+    async def acquire(self, user_id: str, on_join=None) -> _TurnHold:
         """Wait for ``user_id``'s lock. Cancelled or timed out while waiting, the
-        turn leaves the queue and holds nothing."""
+        turn leaves the queue and holds nothing. ``on_join`` is called once the
+        turn counts as waiting (`waiting_or_running`), before it waits."""
         entry = self._entries.get(user_id)
         if entry is None:
             entry = self._entries[user_id] = [asyncio.Lock(), 0]
         entry[1] += 1
+        if on_join is not None:
+            on_join()
         try:
             await entry[0].acquire()
         except BaseException:
@@ -340,6 +346,15 @@ def _yield_outreach(user_id: str, why: str) -> None:
     run.task.cancel()
     log.info("outreach of user %s cancelled: %s", user_id, why)
 
+
+def _yielding(user_id: str, why: str):
+    """``on_join`` for `_UserTurnLocks.acquire`: once a turn (or a reset) of the
+    user is in the lock queue, a running outreach of the user gives way. An
+    outreach that starts after that sees the turn waiting and is skipped; one
+    that started before (after the handler's own early `_yield_outreach`, while
+    a stream turn was still sending its first line) is cancelled here."""
+    return lambda: _yield_outreach(user_id, why)
+
 # The latest memory write of each user, while it runs. A new write of the same
 # user waits for it (at most MEMORY_CHAIN_WAIT_S), so writes land in turn order
 # now that the lock no longer covers them; /reset waits for it before deleting.
@@ -387,13 +402,14 @@ def _abandon(acquiring: asyncio.Task) -> None:
     acquiring.cancel()
 
 
-async def _acquire_unless_gone(user_id: str, ch: "_LineChannel", deadline: float):
+async def _acquire_unless_gone(user_id: str, ch: "_LineChannel", deadline: float,
+                               on_join=None):
     """Wait for ``user_id``'s lock until ``deadline``, unless the stream's
     reader leaves first. Returns the hold; ``None`` when the deadline passed;
     ``_GONE`` when the reader left before the turn held the lock (it then holds
     nothing and has left the queue; a hold won at the moment the reader left is
     given back, as the turn has not started)."""
-    acquiring = asyncio.ensure_future(_user_turns.acquire(user_id))
+    acquiring = asyncio.ensure_future(_user_turns.acquire(user_id, on_join))
     gone = asyncio.ensure_future(ch.gone.wait())
     try:
         timeout = max(0.0, deadline - asyncio.get_running_loop().time())
@@ -1230,7 +1246,8 @@ async def turn(t: Turn, background: BackgroundTasks) -> Reply:
     # its own bound; the turn's budget starts once it holds the lock.
     try:
         async with asyncio.timeout(_lock_wait_s()):
-            hold = await _user_turns.acquire(t.user_id)
+            hold = await _user_turns.acquire(
+                t.user_id, _yielding(t.user_id, "a turn of this user arrived"))
     except TimeoutError:
         log.error("turn of user %s waited %.0fs for the previous turn; giving up",
                   t.user_id, _lock_wait_s())
@@ -1399,7 +1416,9 @@ async def turn_stream(t: Turn) -> StreamingResponse:
         wait_until = asyncio.get_running_loop().time() + _lock_wait_s()
         stage.waiting = True
         try:
-            hold = await _acquire_unless_gone(t.user_id, ch, wait_until)
+            hold = await _acquire_unless_gone(
+                t.user_id, ch, wait_until,
+                _yielding(t.user_id, "a turn of this user arrived"))
         finally:
             stage.waiting = False
         if hold is None:  # the wait for the lock ran out
@@ -1640,6 +1659,9 @@ async def outreach(req: OutreachRequest) -> Reply:
     run = _OutreachRun()
     run.task = asyncio.create_task(_outreach_held(req, hold, run), name="outreach")
     _outreaches[user_id] = run
+    # A task cancelled before its first step never runs its body, so its
+    # `finally` would not free the lock: the done callback always does.
+    run.task.add_done_callback(lambda _t: _end_outreach_run(user_id, run, hold))
     try:
         await asyncio.wait({run.task})  # never cancels the run by itself
     except BaseException:  # this handler is cancelled (shutdown): stop the run
@@ -1670,9 +1692,15 @@ async def _outreach_held(req: OutreachRequest, hold: _TurnHold, run: _OutreachRu
                 _sessions.reset(user_id)
             else:
                 _sessions.set(user_id, session_before)
-        if _outreaches.get(user_id) is run:
-            del _outreaches[user_id]
-        hold.release()
+        _end_outreach_run(user_id, run, hold)
+
+
+def _end_outreach_run(user_id: str, run: _OutreachRun, hold: _TurnHold) -> None:
+    """Unregister the outreach and free its user's lock. Called twice (end of
+    the task body, then its done callback); the second call is a no-op."""
+    if _outreaches.get(user_id) is run:
+        del _outreaches[user_id]
+    hold.release()
 
 
 async def _outreach_locked(req: OutreachRequest) -> Reply:
@@ -1755,7 +1783,8 @@ async def _reset_when_free(user_id: str) -> None:
     hold: _TurnHold | None = None
     try:
         async with asyncio.timeout_at(deadline):
-            hold = await _user_turns.acquire(user_id)
+            hold = await _user_turns.acquire(
+                user_id, _yielding(user_id, "this user was reset"))
             pending = _memory_writes.get(user_id)
             if pending is not None:
                 await asyncio.wait({pending})  # never cancels the write

@@ -580,3 +580,112 @@ def test_turn_endpoint_client_that_leaves_while_waiting_still_runs(server, monke
         assert svc._sessions.get(user) == "sid-B"
     finally:
         svc._sessions.reset(user)
+
+
+# --- Races found in review of PR 245 ---------------------------------------
+
+
+async def _settle(rounds: int = 20) -> None:
+    for _ in range(rounds):
+        await asyncio.sleep(0)
+
+
+def test_outreach_cancelled_before_its_run_starts_frees_the_lock(monkeypatch):
+    """The outreach handler takes the lock, then runs the outreach as a task of
+    its own and waits for it. A turn that cancels the run before the task has
+    taken its first step (it is queued behind the handlers already ready in the
+    same loop iteration) must still free the lock: a task cancelled before it
+    starts never runs its body, so its `finally` cannot be what frees it."""
+    user = "outreach-unstarted"
+    coach = Coach(monkeypatch, slow_gen={"OUT": 3.0})
+
+    async def go():
+        handler = asyncio.create_task(svc.outreach(svc.OutreachRequest(user_id=user)))
+        await asyncio.sleep(0)  # the handler runs to its wait; the run is queued
+        run = svc._outreaches[user]
+        assert not run.task.done() and "OUT" not in coach.resumed
+        svc._yield_outreach(user, "a turn of this user arrived")
+        with pytest.raises(svc.HTTPException) as exc:
+            await handler
+        assert exc.value.status_code == 409
+        await _settle()
+        assert svc._user_turns.waiting_or_running(user) == 0, "the lock is still held"
+        assert user not in svc._outreaches
+        hold = await asyncio.wait_for(svc._user_turns.acquire(user), 1.0)
+        hold.release()
+
+    asyncio.run(go())
+    assert "OUT" not in coach.resumed  # the outreach never ran its agent
+
+
+def test_outreach_handler_cancelled_frees_the_lock(monkeypatch):
+    """The handler itself cancelled (shutdown) right after it took the lock:
+    the run is cancelled and the lock freed. (Its run has taken its first step
+    by the time the handler sees the cancellation, as it is ahead in the ready
+    queue; the done callback frees the lock either way.)"""
+    user = "outreach-unstarted-shutdown"
+    coach = Coach(monkeypatch, slow_gen={"OUT": 3.0})
+
+    async def go():
+        handler = asyncio.create_task(svc.outreach(svc.OutreachRequest(user_id=user)))
+        await asyncio.sleep(0)
+        handler.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await handler
+        await _settle()
+        assert svc._user_turns.waiting_or_running(user) == 0, "the lock is still held"
+        assert user not in svc._outreaches
+
+    asyncio.run(go())
+    assert coach.active.get(user, 0) == 0
+
+
+def test_outreach_started_before_a_stream_turn_joins_the_queue_is_cancelled(
+        server, monkeypatch):
+    """A stream turn yields a running outreach when its request arrives, but it
+    joins the lock queue only after its first line has been sent. An outreach
+    that starts in that gap (it sees no turn waiting) is cancelled once the
+    turn joins the queue; the turn does not wait for its generation. The gap
+    is held open here by delaying the turn's queue join until the outreach
+    generates."""
+    user = "outreach-in-the-gap"
+    coach = Coach(monkeypatch, slow_gen={"OUT": 3.0})
+    in_gap = threading.Event()
+    go_on = threading.Event()
+    acquire = svc._acquire_unless_gone
+
+    async def late_join(*a, **k):
+        in_gap.set()
+        while not go_on.is_set():
+            await asyncio.sleep(0.01)
+        return await acquire(*a, **k)
+
+    monkeypatch.setattr(svc, "_acquire_unless_gone", late_join)
+    result, done = {}, {}
+    start = time.monotonic()
+    try:
+        b = threading.Thread(
+            target=lambda: done.update(b=_stream(server, user, "B", t0=start)))
+        b.start()
+        assert in_gap.wait(5)
+        o = _outreach_in_thread(server, user, result)
+        _wait_for(lambda: ("agent start", "OUT") in coach.events)
+        t0 = time.monotonic()
+        go_on.set()
+        b.join(timeout=10)
+        o.join(timeout=10)
+        _wait_for(_idle, timeout=10)
+        took = _first_at(done["b"], GENERATING) - (t0 - start)
+        print(f"\nstream turn joining the queue after an outreach started: generating "
+              f"{took:.2f}s after it joined; outreach {result['r'].status_code}")
+        assert result["r"].status_code == 409
+        assert result["r"].json() == {
+            "detail": "a turn of this user arrived; outreach cancelled"}
+        assert ("agent end", "OUT") in coach.events
+        assert coach.events.index(("agent end", "OUT")) < coach.events.index(
+            ("agent start", "B"))
+        assert coach.inbox == ["B"]
+        assert took < 1.0, took
+    finally:
+        go_on.set()
+        svc._sessions.reset(user)
