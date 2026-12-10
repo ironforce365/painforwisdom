@@ -23,7 +23,8 @@ from telegram.ext import (
 from telegram_bot import i18n, metrics
 from telegram_bot.allowlist import Allowlist
 from telegram_bot.coach_client import (
-    TIMEOUT_REPLY, TURN_LIMIT_S, CoachClient, TurnTimeout, coach_error_reply,
+    TIMEOUT_REPLY, TURN_LIMIT_S, CoachClient, OutreachSkipped, TurnTimeout,
+    coach_error_reply, done_error_outcome,
 )
 from telegram_bot.conversation_log import ConversationLog
 from telegram_bot.outreach import (
@@ -102,10 +103,14 @@ async def _stream_reply(coach, user, msg, ctx, text: str, convo=None, outreach=N
 
     Metrics: the turn is recorded exactly once, here, when it ends (stream_turn
     is called with record_metrics=False). "ok" only when the whole turn
-    completed, including the final edits and the conversation log; "timeout" at
-    the limit or on a read/write/pool timeout; "down" for any other failure,
-    including one raised by Telegram (placeholder send, an edit) after the
-    stream itself finished.
+    completed, including the final edits and the conversation log, and the
+    coach's done line carried no error; "timeout" at the limit or on a
+    read/write/pool timeout; "down" for any other failure, including one raised
+    by Telegram (placeholder send, an edit) after the stream itself finished.
+    A done line with an error (the coach caught a failure and streamed its
+    canned reply) still shows that reply as today, but the turn is recorded as
+    ``done_error_outcome(error)``: "timeout" for budget_exceeded, "down" for
+    api_unreachable, agent_failed or any other value.
     """
     start = time.monotonic()
     deadline = start + _TURN_LIMIT_S
@@ -150,6 +155,7 @@ async def _stream_reply(coach, user, msg, ctx, text: str, convo=None, outreach=N
     rationale = ""
     answer = ""
     saw_thinking = False
+    done_error = None  # the done line's error field, if the coach sent one
 
     def _rationale_body() -> str:
         return f"{i18n.thinking_label(lang)}\n\n{rationale}"
@@ -168,7 +174,8 @@ async def _stream_reply(coach, user, msg, ctx, text: str, convo=None, outreach=N
         chat_id = placeholder.chat_id
         edit_rationale = _make_editor(placeholder.message_id)
         it = await asyncio.to_thread(
-            coach.stream_turn, str(user.id), text, lang, record_metrics=False
+            coach.stream_turn, str(user.id), text, lang,
+            record_metrics=False, report_error=True,
         )
         while True:
             remaining = deadline - time.monotonic()
@@ -187,6 +194,11 @@ async def _stream_reply(coach, user, msg, ctx, text: str, convo=None, outreach=N
                 raise TurnTimeout(_TURN_LIMIT_S) from None
             if chunk is sentinel:
                 break
+            if isinstance(chunk, tuple) and chunk and chunk[0] == "error":
+                # The done line's error: the canned reply already came as the
+                # answer. Only the metrics outcome changes.
+                done_error = chunk[1]
+                continue
             await _stop_typing()  # first chunk → indicator gives way to the story
             if isinstance(chunk, tuple) and chunk and chunk[0] == "thinking":
                 saw_thinking = True
@@ -226,7 +238,7 @@ async def _stream_reply(coach, user, msg, ctx, text: str, convo=None, outreach=N
                 outreach.record_coach_message(
                     str(user.id), datetime.now(timezone.utc), clean
                 )
-        outcome = "ok"
+        outcome = done_error_outcome(done_error)
     except Exception as exc:
         # Same split as the reply: what reads as "still with you" is a timeout,
         # anything else an error.
@@ -325,10 +337,23 @@ async def scan_and_outreach(
                 language_code=state.language_code,
                 last_coach_text=state.last_coach_text,
             )
+        except OutreachSkipped as exc:
+            # 409: a turn or a reset of this user ran or arrived meanwhile (the
+            # coach cancels a running outreach for either). Nothing is down.
+            log.info("outreach for user %s skipped by the coach (%s); deciding again next tick",
+                     uid, exc)
+            continue
         except Exception:
             log.exception("outreach generation failed for user %s; retrying next tick", uid)
             continue
         text = ((result or {}).get("reply") or "").strip()
+
+        # /restart ran meanwhile (it clears the user's outreach state before it
+        # resets the coach): the nudge belongs to the conversation that was
+        # wiped, so it is never sent after the reset.
+        if uid not in store.all_users():
+            log.info("user %s was reset mid-generation; dropping the outreach", uid)
+            continue
 
         # The generation takes ~90s and the handler runs on this same event loop:
         # if the user messaged in the meantime they are active again — drop the
@@ -424,14 +449,18 @@ def _build_app() -> Application:
         them), wipe the monitoring conversation log and the daily quota, then
         greet them again. The vault inbox is intentionally left intact (it feeds
         the content pipeline). Agent reset is best-effort — a coach hiccup must
-        not block the local wipe."""
+        not block the local wipe.
+
+        The outreach state is cleared first, before the coach call: an outreach
+        of this user whose generation ends from here on finds the user gone and
+        is dropped (`scan_and_outreach`), so no nudge is sent after the reset."""
+        outreach.clear(str(user.id))  # forget activity/schedule for a clean start
         try:
             await asyncio.to_thread(coach.reset, str(user.id))
         except Exception:
             log.exception("coach reset failed during /restart; clearing local state anyway")
         convo.clear(user.id)
         quota.reset(user.id)
-        outreach.clear(str(user.id))  # forget activity/schedule for a clean start
         welcome.mark(user.id)  # idempotent; we greet explicitly just below
         await msg.reply_text(i18n.welcome_text(lang))
 

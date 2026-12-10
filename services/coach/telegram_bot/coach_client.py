@@ -41,6 +41,13 @@ class TurnTimeout(httpx.ReadTimeout):
     def __init__(self, limit_s: float):
         super().__init__(f"coach turn exceeded the {limit_s:g}s wall-clock limit")
 
+class OutreachSkipped(Exception):
+    """The coach answered /outreach with 409: a turn or a reset of the user was
+    running, waiting or arrived meanwhile, so no nudge was generated (or the
+    one being generated was cancelled). Nothing is down; the scheduler decides
+    again on a later tick."""
+
+
 # User-facing replies for the two failure classes the bot must tell apart.
 TIMEOUT_REPLY = "Still with you — this one's taking longer than usual. Give me a moment and resend if you don't hear back."
 DOWN_REPLY = "Coach is down. Try again in a minute."
@@ -56,6 +63,26 @@ def coach_error_reply(exc: Exception) -> str:
     if isinstance(exc, (httpx.ReadTimeout, httpx.WriteTimeout, httpx.PoolTimeout)):
         return TIMEOUT_REPLY
     return DOWN_REPLY
+
+
+# The `error` field of the stream's done line (README "Turn protocol") mapped to a
+# metrics outcome. The coach caught the failure and sent its canned reply, so the
+# user got text, but the turn did not succeed. budget_exceeded is the coach's own
+# 150s budget firing (slow, not broken) -> "timeout"; the rest are a coach that
+# could not answer -> "down". An error value not listed here is also "down".
+DONE_ERROR_OUTCOMES = {
+    "budget_exceeded": "timeout",
+    "api_unreachable": "down",
+    "agent_failed": "down",
+}
+
+
+def done_error_outcome(error) -> str:
+    """Metrics outcome of a turn whose done line carried `error`: "ok" when it
+    carried none, else the mapping above ("down" for an unknown value)."""
+    if not error:
+        return "ok"
+    return DONE_ERROR_OUTCOMES.get(error, "down")
 
 
 def auth_headers(token: str | None = None) -> dict[str, str]:
@@ -126,12 +153,18 @@ class CoachClient:
                 "last_coach_text": last_coach_text,
             },
         )
+        if r.status_code == 409:
+            try:
+                detail = r.json().get("detail", "")
+            except ValueError:
+                detail = r.text
+            raise OutreachSkipped(detail)
         r.raise_for_status()
         return r.json()
 
     def stream_turn(
         self, user_id: str, text: str, language_code: str | None = None,
-        *, record_metrics: bool = True,
+        *, record_metrics: bool = True, report_error: bool = False,
     ) -> Iterator:
         """Stream a coaching turn from /turn/stream. Parses the NDJSON protocol —
         one JSON object per line — and yields, in order, until the terminal
@@ -159,13 +192,22 @@ class CoachClient:
         abandons the generator after the limit (closes it, or throws TurnTimeout
         into it) still gets the turn recorded as a timeout.
 
+        A done line with an ``error`` field (the coach caught a failure and sent
+        its canned reply as the answer) records ``done_error_outcome(error)``
+        instead of "ok": "timeout" for budget_exceeded, "down" otherwise.
+
         ``record_metrics=False`` records nothing: the caller owns the turn's
         record. bot.py does that, because a turn can still fail after the stream
         ended (a Telegram edit raising, for example).
+
+        ``report_error=True`` yields one last ``("error", <cause>)`` item when the
+        done line carries an error, so a caller that owns the record can classify
+        the turn. Off by default: the yielded items are otherwise unchanged.
         """
         start = time.monotonic()
         limit_hit = threading.Event()
         recorded = False
+        done_error = None
 
         def _record(outcome: str) -> None:
             nonlocal recorded
@@ -195,6 +237,7 @@ class CoachClient:
                         obj = json.loads(line)
                         if obj.get("done"):
                             done = True
+                            done_error = obj.get("error")
                             break
                         if "thinking" in obj:
                             yield ("thinking", obj["thinking"])
@@ -211,6 +254,8 @@ class CoachClient:
                 if not done and limit_hit.is_set():
                     # The close ended the body as a clean EOF.
                     raise TurnTimeout(self.turn_limit_s)
+                if done_error and report_error:
+                    yield ("error", done_error)
         except (httpx.ReadTimeout, httpx.WriteTimeout, httpx.PoolTimeout):
             _record("timeout")
             raise
@@ -226,7 +271,7 @@ class CoachClient:
         finally:
             if timer is not None:
                 timer.cancel()
-        _record("ok")
+        _record(done_error_outcome(done_error))
 
 
 def _abort_stream(response: httpx.Response, limit_hit: threading.Event) -> None:
