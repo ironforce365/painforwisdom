@@ -130,7 +130,8 @@ class CoachClient:
         return r.json()
 
     def stream_turn(
-        self, user_id: str, text: str, language_code: str | None = None
+        self, user_id: str, text: str, language_code: str | None = None,
+        *, record_metrics: bool = True,
     ) -> Iterator:
         """Stream a coaching turn from /turn/stream. Parses the NDJSON protocol —
         one JSON object per line — and yields, in order, until the terminal
@@ -157,6 +158,10 @@ class CoachClient:
         anything else, then re-raising. Exactly one record per turn: a caller that
         abandons the generator after the limit (closes it, or throws TurnTimeout
         into it) still gets the turn recorded as a timeout.
+
+        ``record_metrics=False`` records nothing: the caller owns the turn's
+        record. bot.py does that, because a turn can still fail after the stream
+        ended (a Telegram edit raising, for example).
         """
         start = time.monotonic()
         limit_hit = threading.Event()
@@ -164,7 +169,7 @@ class CoachClient:
 
         def _record(outcome: str) -> None:
             nonlocal recorded
-            if not recorded:
+            if record_metrics and not recorded:
                 recorded = True
                 metrics.record(time.monotonic() - start, outcome)
 

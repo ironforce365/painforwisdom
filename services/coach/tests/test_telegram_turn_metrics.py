@@ -1,0 +1,249 @@
+"""One metrics record per Telegram turn, whatever ends it.
+
+The bot owns the record of a streamed turn (stream_turn runs with
+record_metrics=False): "ok" only when the whole turn completed, "timeout" at the
+240 s limit, "down" for any other failure, including Telegram failures (the
+placeholder send, an edit) before or after the stream itself finished.
+
+Fakes only: a real CoachClient over httpx.MockTransport, Telegram calls are
+AsyncMocks. No network, no model, no memory service.
+"""
+from __future__ import annotations
+
+import asyncio
+import gc
+import json
+
+import httpx
+import pytest
+from telegram.error import NetworkError
+
+import telegram_bot.bot as bot
+from telegram_bot import metrics
+from telegram_bot.coach_client import DOWN_REPLY, CoachClient
+
+from tests.test_telegram_stream import _make_ctx, _make_update, _shown, built  # noqa: F401
+
+_BASE = "http://coach-agent:8800"
+
+
+@pytest.fixture
+def recorder(monkeypatch):
+    monkeypatch.setattr(metrics.recorder, "_latencies", [])
+    monkeypatch.setattr(metrics.recorder, "_outcomes", {"ok": 0, "timeout": 0, "down": 0})
+    return metrics.recorder
+
+
+def _ndjson(*objs) -> bytes:
+    return "".join(json.dumps(o) + "\n" for o in objs).encode()
+
+
+def _client(handler) -> CoachClient:
+    cc = CoachClient(_BASE, token="", turn_limit_s=240.0)
+    cc._client = httpx.Client(base_url=_BASE, transport=httpx.MockTransport(handler))
+    return cc
+
+
+_FULL_TURN = _ndjson(
+    {"stage": "retrieving"},
+    {"stage": "generating"},
+    {"delta": "Run "},
+    {"delta": "in the rain."},
+    {"done": True, "crisis": False},
+)
+
+
+def _records(recorder) -> tuple[dict, int]:
+    gc.collect()  # an abandoned generator is closed here: it must not record
+    return dict(recorder._outcomes), len(recorder._latencies)
+
+
+@pytest.fixture
+def fast_typing(monkeypatch):
+    """Re-send the typing action every 10 ms (4 s in production), so a typing
+    task left running shows up as more sends within _typing_stopped's window."""
+    real = bot._keep_typing
+    monkeypatch.setattr(bot, "_keep_typing", lambda b, chat_id: real(b, chat_id, interval=0.01))
+
+
+async def _typing_stopped(ctx) -> bool:
+    before = ctx.bot.send_chat_action.await_count
+    await asyncio.sleep(0.1)  # ten intervals of fast_typing
+    return ctx.bot.send_chat_action.await_count == before
+
+
+@pytest.mark.asyncio
+async def test_success_records_exactly_one_ok(built, recorder):  # noqa: F811
+    built.coach.stream_turn = _client(lambda req: httpx.Response(200, content=_FULL_TURN)).stream_turn
+    update, msg, _ = _make_update()
+    ctx = _make_ctx()
+
+    await built.on_message(update, ctx)
+
+    assert ctx.bot.edit_message_text.await_args_list[-1].kwargs["text"] == "Run in the rain."
+    assert _records(recorder) == ({"ok": 1, "timeout": 0, "down": 0}, 1)
+
+
+@pytest.mark.asyncio
+async def test_success_with_a_fake_iterator_records_exactly_one_ok(built, recorder):  # noqa: F811
+    built.coach.stream_turn.return_value = iter(["Run ", "in the rain."])
+    update, msg, _ = _make_update()
+    ctx = _make_ctx()
+
+    await built.on_message(update, ctx)
+
+    assert _records(recorder) == ({"ok": 1, "timeout": 0, "down": 0}, 1)
+    # The bot owns the record: the client is told not to write its own.
+    assert built.coach.stream_turn.call_args.kwargs == {"record_metrics": False}
+
+
+@pytest.mark.asyncio
+async def test_placeholder_edit_raising_mid_turn_records_one_error(built, recorder, fast_typing):  # noqa: F811
+    """The first edit of the placeholder raises while the stream is still open
+    (generator suspended on a chunk). The turn ends with the down reply and is
+    recorded once as an error, not zero times and not as ok."""
+    built.coach.stream_turn = _client(lambda req: httpx.Response(200, content=_FULL_TURN)).stream_turn
+    update, msg, _ = _make_update()
+    ctx = _make_ctx()
+    ctx.bot.edit_message_text.side_effect = NetworkError("edit failed")
+
+    await built.on_message(update, ctx)
+
+    # The error edit failed too, so the down reply came as a fresh message.
+    assert msg.reply_text.await_args_list[-1].args[0] == DOWN_REPLY
+    assert await _typing_stopped(ctx)
+    assert _records(recorder) == ({"ok": 0, "timeout": 0, "down": 1}, 1)
+
+
+@pytest.mark.asyncio
+async def test_final_edit_raising_after_the_stream_ended_records_one_error(built, recorder):  # noqa: F811
+    """The stream completed (the client would have said ok), then the final
+    flush edit raises: one record, error, no ok."""
+    built.coach.stream_turn = _client(lambda req: httpx.Response(200, content=_FULL_TURN)).stream_turn
+    update, msg, _ = _make_update()
+    ctx = _make_ctx()
+    calls = {"n": 0}
+
+    async def _edit(**kw):
+        calls["n"] += 1
+        if kw["text"] == "Run in the rain.":
+            raise NetworkError("final edit failed")
+
+    ctx.bot.edit_message_text.side_effect = _edit
+
+    await built.on_message(update, ctx)
+
+    assert DOWN_REPLY in _shown(msg, ctx)
+    assert _records(recorder) == ({"ok": 0, "timeout": 0, "down": 1}, 1)
+
+
+@pytest.mark.asyncio
+async def test_placeholder_send_raising_records_one_error(built, recorder, fast_typing):  # noqa: F811
+    """Sending the placeholder fails: the coach is never called, the failure
+    propagates as before, the typing indicator stops, one error record."""
+    built.coach.stream_turn.return_value = iter(["never read"])
+    update, msg, _ = _make_update()
+    msg.reply_text.side_effect = NetworkError("send failed")
+    ctx = _make_ctx()
+
+    with pytest.raises(NetworkError):
+        await built.on_message(update, ctx)
+
+    assert not built.coach.stream_turn.called
+    assert await _typing_stopped(ctx)
+    assert _records(recorder) == ({"ok": 0, "timeout": 0, "down": 1}, 1)
+
+
+@pytest.mark.asyncio
+async def test_coach_unreachable_records_one_error(built, recorder):  # noqa: F811
+    def _refuse(req):
+        raise httpx.ConnectError("refused")
+
+    built.coach.stream_turn = _client(_refuse).stream_turn
+    update, msg, placeholder = _make_update()
+    ctx = _make_ctx()
+
+    await built.on_message(update, ctx)
+
+    last = ctx.bot.edit_message_text.await_args_list[-1].kwargs
+    assert (last["message_id"], last["text"]) == (placeholder.message_id, DOWN_REPLY)
+    assert _records(recorder) == ({"ok": 0, "timeout": 0, "down": 1}, 1)
+
+
+@pytest.mark.asyncio
+async def test_stream_parse_failure_records_one_error(built, recorder):  # noqa: F811
+    body = _ndjson({"stage": "retrieving"}, {"delta": "Run "}) + b"{not json\n"
+    built.coach.stream_turn = _client(lambda req: httpx.Response(200, content=body)).stream_turn
+    update, msg, _ = _make_update()
+    ctx = _make_ctx()
+
+    await built.on_message(update, ctx)
+
+    assert ctx.bot.edit_message_text.await_args_list[-1].kwargs["text"] == DOWN_REPLY
+    assert _records(recorder) == ({"ok": 0, "timeout": 0, "down": 1}, 1)
+
+
+@pytest.mark.asyncio
+async def test_http_error_status_records_one_error(built, recorder):  # noqa: F811
+    built.coach.stream_turn = _client(lambda req: httpx.Response(500)).stream_turn
+    update, msg, _ = _make_update()
+    ctx = _make_ctx()
+
+    await built.on_message(update, ctx)
+
+    assert ctx.bot.edit_message_text.await_args_list[-1].kwargs["text"] == DOWN_REPLY
+    assert _records(recorder) == ({"ok": 0, "timeout": 0, "down": 1}, 1)
+
+
+@pytest.mark.asyncio
+async def test_conversation_log_raising_records_one_error(built, recorder, monkeypatch):  # noqa: F811
+    from telegram_bot.conversation_log import ConversationLog
+
+    real_append = ConversationLog.append
+
+    def _append(self, user_id, role, text, **kw):
+        if role == "coach":
+            raise OSError("disk full")
+        return real_append(self, user_id, role, text, **kw)
+
+    monkeypatch.setattr(ConversationLog, "append", _append)
+    built.coach.stream_turn = _client(lambda req: httpx.Response(200, content=_FULL_TURN)).stream_turn
+    update, msg, _ = _make_update()
+    ctx = _make_ctx()
+
+    await built.on_message(update, ctx)
+
+    assert _records(recorder) == ({"ok": 0, "timeout": 0, "down": 1}, 1)
+
+
+@pytest.mark.asyncio
+async def test_turn_limit_still_records_exactly_one_timeout(built, recorder, monkeypatch):  # noqa: F811
+    """The 240 s limit path is unchanged: one record, timeout (limit shortened)."""
+    import time as _time
+
+    def _chunks():
+        for _ in range(100):
+            _time.sleep(0.03)
+            yield "partial "
+
+    built.coach.stream_turn.return_value = _chunks()
+    monkeypatch.setattr(bot, "_TURN_LIMIT_S", 0.2)
+    update, msg, _ = _make_update()
+    ctx = _make_ctx()
+
+    await built.on_message(update, ctx)
+
+    assert _records(recorder) == ({"ok": 0, "timeout": 1, "down": 0}, 1)
+
+
+def test_stream_turn_without_record_metrics_records_nothing(recorder):
+    ok = _client(lambda req: httpx.Response(200, content=_FULL_TURN))
+    assert list(ok.stream_turn("1", "hi", record_metrics=False)) == ["Run ", "in the rain."]
+
+    def _refuse(req):
+        raise httpx.ConnectError("refused")
+
+    with pytest.raises(httpx.ConnectError):
+        list(_client(_refuse).stream_turn("1", "hi", record_metrics=False))
+
+    assert _records(recorder) == ({"ok": 0, "timeout": 0, "down": 0}, 0)
