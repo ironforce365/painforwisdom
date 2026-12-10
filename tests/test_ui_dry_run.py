@@ -130,7 +130,7 @@ def test_DT_D11_publishing_a_dry_run_is_refused_and_it_asks_nothing(settings, pr
     assert row["attention"] == []
     target = next(t for t in package.NODE_DIRS if package.read(rd, t))
     with pytest.raises(publish.PublishError) as refused:
-        publish.confirm(settings, "fx-done", target, {})
+        publish.confirm(settings, "fx-done", target, {}, publish.version(package.read(rd, target)))
     assert refused.value.status == 409
     assert "dry run" in refused.value.body["detail"]
 
