@@ -77,6 +77,10 @@ export function mount({ back: backRoot, tools, totals, cards, dry }, ctx) {
   let loadedSig = '';
   let toolsSig = '';
   let cardsSig = '';
+  // Card reads are numbered in the order they are sent; the count is never reset, so no number is reused. A read
+  // answer lands only if it is newer than the last answer of its kind applied: an older one answered late is stale.
+  let asked = 0;
+  let applied = { publish: 0, result: 0 };
 
   const renderTools = () => {
     const sig = JSON.stringify([run.run_id, run.status, run.manage, run.dry_run]);
@@ -155,16 +159,18 @@ export function mount({ back: backRoot, tools, totals, cards, dry }, ctx) {
     const sig = JSON.stringify([id, run.status, run.packages, ctx.state.view]);
     if (sig === loadedSig) return;
     loadedSig = sig;
-    const current = () => ctx.state.runId === id && run?.run_id === id;
-    ctx.api.publishPackages(id).then((body) => {
-      if (!current()) return;
-      publish = body;
-      renderCards();
-    }, () => {});
+    read('publish', id, ctx.api.publishPackages, (body) => { publish = body; });
     if (result?.status === 'ready' || ACTIVE.has(run.status)) return;
-    ctx.api.getResult(id).then((body) => {
-      if (!current()) return;
-      result = body;
+    read('result', id, ctx.api.getResult, (body) => { result = body; });
+  };
+
+  const read = (kind, id, ask, set) => {
+    asked += 1;
+    const n = asked;
+    ask(id).then((body) => {
+      if (ctx.state.runId !== id || run?.run_id !== id || n <= applied[kind]) return;
+      applied[kind] = n;
+      set(body);
       renderCards();
     }, () => {});
   };
@@ -184,6 +190,7 @@ export function mount({ back: backRoot, tools, totals, cards, dry }, ctx) {
     loadedSig = '';
     toolsSig = '';
     cardsSig = '';
+    applied = { publish: asked, result: asked }; // a read sent before this selection is stale, even for the same run
     tools.replaceChildren();
     cards.replaceChildren();
     dry.hidden = true;

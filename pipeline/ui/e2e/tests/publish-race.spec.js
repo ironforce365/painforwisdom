@@ -22,7 +22,7 @@ test.beforeEach(({ errors }) => {
 test.afterEach(({ page }) => page.unrouteAll({ behavior: 'ignoreErrors' }));
 
 /**
- * Every package read of RUN goes through here, numbered in an `x-read` header, and the page records each number once
+ * Every package read of `run` (RUN unless named) goes through here, numbered in an `x-read` header, and the page records each number once
  * it has parsed that answer. The Output view's handler for the answer runs in the same chain of microtasks, so once a
  * waitForFunction sees the number, the handler has run.
  * The Output view reads the artifacts and then the packages in one go; its read is the first package read after an
@@ -30,7 +30,8 @@ test.afterEach(({ page }) => page.unrouteAll({ behavior: 'ignoreErrors' }));
  * the answer until release(), `change` edits its JSON, `fail` answers 500. holdAll(true) holds every read until undone.
  * This relies on the browser handing requests to the route handlers in the order the page sent them.
  */
-async function packageReads(page) {
+async function packageReads(page, run = RUN) {
+  const base = `/api/runs/${run}`;
   await page.addInitScript(() => {
     window.pfwReads = [];
     const json = Response.prototype.json;
@@ -48,11 +49,11 @@ async function packageReads(page) {
   const arm = (armed, { hold = false, change = null, fail = false } = {}) => new Promise((resolve) => {
     next = { armed, hold, change, fail, resolve };
   });
-  await page.route(`**${BASE}/artifacts`, (route) => {
+  await page.route(`**${base}/artifacts`, (route) => {
     if (next) next.armed = true;
     return route.continue();
   });
-  await page.route(`**${BASE}/publish`, async (route) => {
+  await page.route(`**${base}/publish`, async (route) => {
     if (route.request().method() !== 'GET') return route.continue();
     sent += 1;
     const n = sent;
@@ -229,4 +230,37 @@ test('an older answer lands when the newer read failed', async ({ page, errors }
   await reads.settled(await viewRead(page, reads, { fail: true }));
   await reads.release();
   await expect(id(page, 'publish-warning-list-youtube')).toHaveText('the newest answer there is');
+});
+
+test('a read sent during a Prepare and answered after its answer changes nothing: the prepared form stays', async ({ page }) => {
+  const run = 'fx-unpackaged';
+  const reads = await packageReads(page, run);
+  const first = reads.view();
+  await page.goto(`/#/runs/${run}/output`);
+  await id(page, 'output-nav-youtube').click();
+  await expect(id(page, 'prepare-youtube')).toBeVisible();
+  await reads.settled(await first);
+  let letPrepareGo;
+  const prepareHeld = new Promise((resolve) => { letPrepareGo = resolve; });
+  const PREPARED = 999; // numbered like a read, so the page records when it has taken the Prepare answer in
+  await page.route(`**/api/runs/${run}/publish/youtube/prepare`, async (route) => {
+    await prepareHeld;
+    const response = await route.fetch();
+    return route.fulfill({ status: response.status(), headers: { 'x-read': String(PREPARED) }, json: await response.json() });
+  });
+  await id(page, 'prepare-youtube').click();
+  const during = await viewRead(page, reads, { hold: true }); // the server has no package yet when it answers this
+
+  // The reads the Prepare answer sets off wait too: only the Prepare answer itself can show the package.
+  reads.holdAll(true);
+  letPrepareGo();
+  await page.waitForFunction((n) => window.pfwReads.includes(n), PREPARED);
+  await reads.release([during]);
+
+  expect(await id(page, 'prepare-youtube').count()).toBe(0);
+  expect(await id(page, 'field-youtube-title').isVisible()).toBe(true);
+  reads.holdAll(false);
+  await reads.release();
+  await expect(id(page, 'field-youtube-title')).toBeVisible();
+  await expect(id(page, 'prepare-youtube')).toHaveCount(0);
 });
