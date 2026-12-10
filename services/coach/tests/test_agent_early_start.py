@@ -431,10 +431,21 @@ def test_agent_client_starts_while_retrieval_runs(server, monkeypatch, tmp_path,
 # --- 3. Tools and round-trip bound in the options ---------------------------
 
 
+def _flag(argv: list[str], name: str) -> str:
+    """The value of CLI flag ``name``, given as ``--name value`` (SDK 0.2.189)
+    or as ``--name=value`` (0.2.190 and later)."""
+    for i, arg in enumerate(argv):
+        if arg == name:
+            return argv[i + 1]
+        if arg.startswith(name + "="):
+            return arg[len(name) + 1:]
+    raise AssertionError(f"{name} not in the CLI's arguments: {argv}")
+
+
 def test_cli_gets_no_builtin_tools_and_a_round_trip_bound(server, monkeypatch, tmp_path):
-    """The agent CLI runs with `--tools ""` (no built-in tool: no Bash, Read,
-    ToolSearch...) and `--max-turns 3`. The coach's own search_vault tool is
-    an MCP tool and stays allowed."""
+    """The agent CLI runs with an empty `--tools` (no built-in tool: no Bash,
+    Read, ToolSearch...) and `--max-turns 3`. The coach's own search_vault tool
+    is an MCP tool and stays allowed."""
     cli = FakeCli(tmp_path, monkeypatch)
     turns = Turns(monkeypatch)
     user = "options-check"
@@ -442,9 +453,9 @@ def test_cli_gets_no_builtin_tools_and_a_round_trip_bound(server, monkeypatch, t
         timed = _stream(server, user, "A")
         assert _lines(timed)[-1].get("done") is True
         argv = cli.spawned()[0]["argv"]
-        assert argv[argv.index("--tools") + 1] == ""
-        assert argv[argv.index("--max-turns") + 1] == "3"
-        assert argv[argv.index("--allowedTools") + 1] == "mcp__vault_rag"
+        assert _flag(argv, "--tools") == ""
+        assert _flag(argv, "--max-turns") == "3"
+        assert _flag(argv, "--allowedTools") == "mcp__vault_rag"
         _assert_all_closed(cli, turns)
     finally:
         svc._sessions.reset(user)
