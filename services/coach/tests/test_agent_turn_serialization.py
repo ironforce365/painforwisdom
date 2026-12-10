@@ -9,9 +9,9 @@ stored last, so B's exchange dropped out of the conversation. Now B waits until
 A has stored its session and written its inbox entry, then resumes A's session
 (A's memory write runs on without the lock: test_agent_turn_lock_scope.py).
 
-Also: turns of different users are not serialized; the wait counts against the
-waiting turn's budget; a failed turn releases the lock. The agent, gate and side
-effects are fakes: no model, no embeddings, no credentials.
+Also: turns of different users are not serialized; the wait for the lock has a
+bound of its own (as long as the budget); a failed turn releases the lock. The
+agent, gate and side effects are fakes: no model, no embeddings, no credentials.
 """
 from __future__ import annotations
 
@@ -279,9 +279,9 @@ def test_two_users_run_in_parallel(server, monkeypatch):
 
 
 def test_budget_runs_out_while_waiting(server, monkeypatch):
-    """A holds the lock in its gate (outside its budget) longer than B's whole
-    budget: B ends as a budget expiry does, its agent never runs, and A still
-    finishes normally."""
+    """A holds the lock in its gate (outside its budget) longer than B may wait
+    for the lock (a bound of its own, as long as the budget): B ends as a budget
+    expiry does, its agent never runs, and A still finishes normally."""
     user = "waits-too-long"
     monkeypatch.setenv("COACH_STREAM_BUDGET_S", "0.4")
     coach = Coach(monkeypatch, slow_gate={"A": 1.2})
@@ -308,7 +308,7 @@ def test_budget_runs_out_while_waiting(server, monkeypatch):
 
 
 def test_turn_budget_runs_out_while_waiting(server, monkeypatch):
-    """/turn: same bound; the reply is the canned connection-trouble reply."""
+    """/turn: same wait bound; the reply is the canned connection-trouble reply."""
     user = "turn-waits-too-long"
     monkeypatch.setenv("COACH_STREAM_BUDGET_S", "0.4")
     coach = Coach(monkeypatch, slow_gate={"A": 1.2})

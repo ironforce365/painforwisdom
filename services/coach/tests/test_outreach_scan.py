@@ -227,3 +227,49 @@ async def test_user_message_mid_generation_drops_the_stale_nudge(tmp_path: Path)
     assert n == 0
     assert sent == []
     assert store.get("42").last_outreach_ts is None  # nothing was attempted at them
+
+
+@pytest.mark.asyncio
+async def test_reset_mid_generation_drops_the_nudge(tmp_path: Path):
+    # /restart while the outreach is generated: the bot clears the user's
+    # outreach state, so the old check saw no user message and sent the nudge
+    # right after the welcome. A user cleared meanwhile gets nothing.
+    store = OutreachStore(tmp_path / "o.json")
+    store.record_user_message("42", NOON - timedelta(hours=40))
+    store.set_due_at("42", NOON - timedelta(hours=1))
+
+    class ResetCoach(FakeCoach):
+        def outreach(self, user_id, **kw):
+            store.clear(user_id)  # /restart lands while generation is in flight
+            return super().outreach(user_id, **kw)
+
+    n, sent = await _scan(store, ResetCoach())
+
+    assert n == 0
+    assert sent == []
+    assert "42" not in store.all_users()  # the scan does not bring the user back
+
+
+@pytest.mark.asyncio
+async def test_outreach_skipped_by_the_coach_is_logged_not_sent(tmp_path: Path, caplog):
+    # 409: a turn or a reset of the user ran or arrived, and the coach skipped
+    # or cancelled the outreach. Nothing is sent, no attempt is recorded (the
+    # next tick decides again), and it is an info line, not a traceback.
+    from telegram_bot.coach_client import OutreachSkipped
+
+    store = OutreachStore(tmp_path / "o.json")
+    store.record_user_message("42", NOON - timedelta(hours=40))
+    store.set_due_at("42", NOON - timedelta(hours=1))
+
+    class SkippingCoach(FakeCoach):
+        def outreach(self, user_id, **kw):
+            raise OutreachSkipped("a turn of this user arrived; outreach cancelled")
+
+    with caplog.at_level("INFO", logger="coach.telegram"):
+        n, sent = await _scan(store, SkippingCoach())
+
+    assert n == 0
+    assert sent == []
+    assert store.get("42").last_outreach_ts is None
+    skipped = [r for r in caplog.records if "skipped by the coach" in r.getMessage()]
+    assert len(skipped) == 1 and skipped[0].levelname == "INFO" and skipped[0].exc_info is None

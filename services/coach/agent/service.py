@@ -256,13 +256,20 @@ def _detach(coro, label: str) -> asyncio.Task:
 # holds, and it never fails a turn (read_user_memory returns nothing on any
 # error). Memory writes of one user still run in order (`_start_memory_write`).
 # Turns of different users never wait on each other. The lock is FIFO
-# (asyncio.Lock), so turns of one user run in arrival order. The wait counts
-# against the waiting turn's own budget (COACH_STREAM_BUDGET_S).
+# (asyncio.Lock), so turns of one user run in arrival order. The wait for the
+# lock has its own bound (as long as COACH_STREAM_BUDGET_S) and does not draw on
+# the turn's budget: the budget starts once the turn holds the lock.
 #
-# /outreach is skipped (409) while a turn of its user runs or waits, and holds
-# the lock while it runs. /reset answers at once; when a turn or memory write of
-# the user is in flight it resets in the background once they end (at most
-# RESET_WAIT_S), under the lock.
+# /outreach yields to the user: it is skipped (409) while a turn of its user
+# runs or waits, and a turn (or /reset) of the user that arrives while it runs
+# cancels it (`_yield_outreach`: when the request arrives, and again once the
+# turn has joined the lock queue, so an outreach that started in between is
+# cancelled too); the cancelled outreach answers 409, puts the user's session
+# back as it was and releases the lock as its cancellation lands (also when it
+# was cancelled before its task had started: `_end_outreach_run`).
+# /reset answers at once; when a turn or memory write of the user is in flight
+# it resets in the background once they end (at most RESET_WAIT_S), under the
+# lock.
 RESET_WAIT_S = 180.0  # longest a background reset waits for the user's turn
 MEMORY_CHAIN_WAIT_S = 30.0  # longest a memory write waits for the previous one
 
@@ -302,13 +309,16 @@ class _UserTurnLocks:
         if entry[1] == 0 and self._entries.get(user_id) is entry:
             del self._entries[user_id]
 
-    async def acquire(self, user_id: str) -> _TurnHold:
+    async def acquire(self, user_id: str, on_join=None) -> _TurnHold:
         """Wait for ``user_id``'s lock. Cancelled or timed out while waiting, the
-        turn leaves the queue and holds nothing."""
+        turn leaves the queue and holds nothing. ``on_join`` is called once the
+        turn counts as waiting (`waiting_or_running`), before it waits."""
         entry = self._entries.get(user_id)
         if entry is None:
             entry = self._entries[user_id] = [asyncio.Lock(), 0]
         entry[1] += 1
+        if on_join is not None:
+            on_join()
         try:
             await entry[0].acquire()
         except BaseException:
@@ -323,6 +333,73 @@ class _UserTurnLocks:
 
 
 _user_turns = _UserTurnLocks()
+
+
+def _lock_wait_s() -> float:
+    """Longest a turn waits for its user's lock. Its own bound, as long as the
+    generation budget, so the wait never draws on that budget."""
+    return _stream_budget_s()
+
+
+class _OutreachRun:
+    """An /outreach running under its user's lock."""
+
+    def __init__(self) -> None:
+        self.task: asyncio.Task | None = None
+        self.cancelled_by: str | None = None  # why a turn or a reset cancelled it
+
+
+# The outreach running for each user (holding that user's lock).
+_outreaches: dict[str, _OutreachRun] = {}
+
+# Grounding thread of a forked session. A finished outreach stores its fork's
+# session id as the user's session, but grounding data (pending validations,
+# regression corpus) is keyed by thread, so the user's thread must not change
+# with it: fork session id -> the thread the user's session had before the
+# fork. At most one entry per user (the current fork); in memory, like
+# `_sessions`. See `_grounding_thread`.
+_fork_threads: dict[str, str] = {}
+
+
+def _grounding_thread(user_id: str) -> str:
+    """The thread id the grounding gate and the validation detector key the
+    user's data by: the user's session id, or the session it was forked from
+    by an outreach (`_fork_threads`); the user id before the first turn."""
+    sid = _sessions.get(user_id)
+    if not sid:
+        return user_id
+    return _fork_threads.get(sid, sid)
+
+
+# Set while an outreach runs its agent: the outreach forks the user's session
+# (`fork_session`), so the CLI writes its exchange to a new session file and the
+# session the user's turns resume is never written by it. Only a finished
+# outreach stores the fork's id; a cancelled one leaves no trace in the session.
+_outreach_fork: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "_outreach_fork", default=False
+)
+
+
+def _yield_outreach(user_id: str, why: str) -> None:
+    """Cancel ``user_id``'s running outreach, if any: a turn or a reset of the
+    user wins over it. The outreach releases the lock once the cancellation
+    has landed (the agent client's teardown), so the caller then waits only
+    for that, not for the generation to end."""
+    run = _outreaches.get(user_id)
+    if run is None or run.task is None or run.task.done() or run.cancelled_by:
+        return
+    run.cancelled_by = why
+    run.task.cancel()
+    log.info("outreach of user %s cancelled: %s", user_id, why)
+
+
+def _yielding(user_id: str, why: str):
+    """``on_join`` for `_UserTurnLocks.acquire`: once a turn (or a reset) of the
+    user is in the lock queue, a running outreach of the user gives way. An
+    outreach that starts after that sees the turn waiting and is skipped; one
+    that started before (after the handler's own early `_yield_outreach`, while
+    a stream turn was still sending its first line) is cancelled here."""
+    return lambda: _yield_outreach(user_id, why)
 
 # The latest memory write of each user, while it runs. A new write of the same
 # user waits for it (at most MEMORY_CHAIN_WAIT_S), so writes land in turn order
@@ -371,13 +448,14 @@ def _abandon(acquiring: asyncio.Task) -> None:
     acquiring.cancel()
 
 
-async def _acquire_unless_gone(user_id: str, ch: "_LineChannel", deadline: float):
+async def _acquire_unless_gone(user_id: str, ch: "_LineChannel", deadline: float,
+                               on_join=None):
     """Wait for ``user_id``'s lock until ``deadline``, unless the stream's
     reader leaves first. Returns the hold; ``None`` when the deadline passed;
     ``_GONE`` when the reader left before the turn held the lock (it then holds
     nothing and has left the queue; a hold won at the moment the reader left is
     given back, as the turn has not started)."""
-    acquiring = asyncio.ensure_future(_user_turns.acquire(user_id))
+    acquiring = asyncio.ensure_future(_user_turns.acquire(user_id, on_join))
     gone = asyncio.ensure_future(ch.gone.wait())
     try:
         timeout = max(0.0, deadline - asyncio.get_running_loop().time())
@@ -1147,6 +1225,10 @@ def _build_agent_options(user_id: str, *, partial: bool = False):
         },
         include_partial_messages=partial,
     )
+    if session_id and _outreach_fork.get():
+        # An outreach never writes the session the user's turns resume: it
+        # continues a fork of it (see `_outreach_fork`).
+        kwargs["fork_session"] = True
     if partial and _rationale_enabled():
         # The CLI bundled with the SDK (2.1.332 in claude-agent-sdk 0.2.189)
         # asks the API for thinking display "omitted" (signature only, no text)
@@ -1332,20 +1414,23 @@ async def _gate_and_guard(
 
 @app.post("/turn", response_model=Reply)
 async def turn(t: Turn, background: BackgroundTasks) -> Reply:
+    # The user is here: a running outreach of theirs gives way at once.
+    _yield_outreach(t.user_id, "a turn of this user arrived")
     hit = check_message(t.text)
     if hit is not None:
         return Reply(reply=hit.canned_reply, crisis=True)
 
-    # One turn of a user at a time (`_user_turns`). The wait for the user's
-    # previous turn counts against this turn's budget.
-    deadline = asyncio.get_running_loop().time() + _stream_budget_s()
+    # One turn of a user at a time (`_user_turns`). The wait for the lock has
+    # its own bound; the turn's budget starts once it holds the lock.
     try:
-        async with asyncio.timeout_at(deadline):
-            hold = await _user_turns.acquire(t.user_id)
+        async with asyncio.timeout(_lock_wait_s()):
+            hold = await _user_turns.acquire(
+                t.user_id, _yielding(t.user_id, "a turn of this user arrived"))
     except TimeoutError:
-        log.error("turn budget exceeded (%.0fs) waiting for the previous turn of user %s",
-                  _stream_budget_s(), t.user_id)
+        log.error("turn of user %s waited %.0fs for the previous turn; giving up",
+                  t.user_id, _lock_wait_s())
         return Reply(reply=conn_trouble_reply(t.language_code), crisis=False)
+    deadline = asyncio.get_running_loop().time() + _stream_budget_s()
     try:
         reply, memory_task = await _turn_locked(t, deadline)
     finally:
@@ -1362,7 +1447,7 @@ async def _turn_locked(t: Turn, deadline: float) -> Tuple[Reply, asyncio.Task | 
     """/turn once it holds its user's lock. Returns the reply and the detached
     memory write, if one was started."""
     is_test = t.channel == "test"
-    thread_id = _sessions.get(t.user_id) or t.user_id
+    thread_id = _grounding_thread(t.user_id)
     # Stream 2: match the incoming text against this thread's open validations
     # (questions the coach previously asked / reads it stated). Confirmations and
     # corrections are logged to the corpus and close their items. No-op when the
@@ -1392,8 +1477,8 @@ async def _turn_locked(t: Turn, deadline: float) -> Tuple[Reply, asyncio.Task | 
                     # coroutine in its own Task, whose context COPY would swallow
                     # the doctrine/memory ContextVars _compose_turn_prompt sets
                     # for the grounding gate. timeout_at() stays in this task's
-                    # context. The deadline is the turn's budget, which the wait
-                    # for the user's lock has already drawn on.
+                    # context. The deadline is the turn's budget, counted from
+                    # when it took the user's lock.
                     try:
                         async with asyncio.timeout_at(deadline):
                             reply_text, sources = await _chat_with_agent(t.user_id, t.text)
@@ -1486,7 +1571,8 @@ async def turn_stream(t: Turn) -> StreamingResponse:
     services/coach/README.md. The body runs as a task of its own
     (`_run_stream_body`): a client that goes away stops the sending, not the
     turn. One turn per user at a time (`_user_turns`): a turn waits, sending
-    retrieving keep-alives, until the user's previous turn has finished.
+    retrieving keep-alives, until the user's previous turn has finished. A
+    running outreach of the user is cancelled instead of waited for.
 
     The 'story' UX (2026-07-04 review, R7): the model's reasoning streams live as
     ``thinking`` chunks within a few seconds, so the user watches the coach think
@@ -1497,6 +1583,8 @@ async def turn_stream(t: Turn) -> StreamingResponse:
     A crisis pre-filter hit short-circuits to a single canned delta + the done
     line with crisis=true.
     """
+    # The user is here: a running outreach of theirs gives way at once.
+    _yield_outreach(t.user_id, "a turn of this user arrived")
     inbox_root = Path(os.environ.get("COACH_INBOX_ROOT", "/vault/_inbox"))
     stage = _StageState()
 
@@ -1518,21 +1606,25 @@ async def turn_stream(t: Turn) -> StreamingResponse:
         # retrieval work starts, and before waiting for the user's previous turn.
         ch.emit(stage.start(STAGE_RETRIEVING))
         await ch.sent()
-        # One turn of a user at a time (`_user_turns`). The wait counts against
-        # this turn's budget; retrieving is kept alive while it lasts. A turn
+        # One turn of a user at a time (`_user_turns`). The wait has its own
+        # bound and does not draw on the turn's budget, which starts once the
+        # turn holds the lock; retrieving is kept alive while it lasts. A turn
         # whose client leaves before it holds the lock is dropped.
-        deadline = asyncio.get_running_loop().time() + _stream_budget_s()
+        wait_until = asyncio.get_running_loop().time() + _lock_wait_s()
         stage.waiting = True
         try:
-            hold = await _acquire_unless_gone(t.user_id, ch, deadline)
+            hold = await _acquire_unless_gone(
+                t.user_id, ch, wait_until,
+                _yielding(t.user_id, "a turn of this user arrived"))
         finally:
             stage.waiting = False
-        if hold is None:  # the budget ran out while waiting
+        if hold is None:  # the wait for the lock ran out
             _fail(ch, "budget_exceeded")
             return
         if hold is _GONE:
             log.info("stream turn dropped: client of user %s left before it started", t.user_id)
             return
+        deadline = asyncio.get_running_loop().time() + _stream_budget_s()
         try:
             await _locked(ch, deadline)
         finally:
@@ -1543,7 +1635,7 @@ async def turn_stream(t: Turn) -> StreamingResponse:
     async def _locked(ch: _LineChannel, deadline: float) -> None:
         """The turn once it holds its user's lock."""
         is_test = t.channel == "test"
-        thread_id = _sessions.get(t.user_id) or t.user_id
+        thread_id = _grounding_thread(t.user_id)
         # Stream 2: incoming text vs this thread's open validations (see /turn).
         # R5: bookkeeping → run concurrently with generation, join before the gate.
         detect_task = None
@@ -1579,8 +1671,8 @@ async def turn_stream(t: Turn) -> StreamingResponse:
                 # Generation time only: lines are queued for the response without
                 # waiting for the client, so a slow reader never stretches it and
                 # the budget's cancellation always lands inside this block. The
-                # deadline is the turn's budget, which the wait for the user's
-                # lock has already drawn on.
+                # deadline is the turn's budget, counted from when it took the
+                # user's lock.
                 with perf_step("agent_stream", gate=buffered) as stream_fields:
                     try:
                         async with asyncio.timeout_at(deadline):
@@ -1764,19 +1856,67 @@ async def outreach(req: OutreachRequest) -> Reply:
     directive is not the user's words). It resumes the user's session so the nudge
     is in-context, and runs the same grounding gate + topic guard.
 
-    It runs under the user's turn lock (`_user_turns`), like a turn. While a turn
-    of the user runs or waits it is skipped, never queued: 409, and the
-    scheduler retries on its next tick like any failed generation."""
-    if _user_turns.waiting_or_running(req.user_id):
-        log.info("outreach skipped for %s: a turn of this user is running", req.user_id)
+    It runs under the user's turn lock (`_user_turns`), like a turn, and yields
+    to the user. While a turn of the user runs or waits it is skipped, never
+    queued: 409. A turn or a reset of the user that arrives while it runs
+    cancels it (`_yield_outreach`): 409 again, the user's session is as it was
+    before the outreach, and the lock is free once the cancellation has landed.
+    The scheduler logs either 409, sends nothing and decides again on a later
+    tick."""
+    user_id = req.user_id
+    if _user_turns.waiting_or_running(user_id):
+        log.info("outreach skipped for %s: a turn of this user is running", user_id)
         raise HTTPException(status_code=409,
                             detail="a turn of this user is running; outreach skipped")
-    # Nobody holds or waits for the lock, so this does not wait.
-    hold = await _user_turns.acquire(req.user_id)
+    # Nobody holds or waits for the lock, so this does not wait, and the run is
+    # registered before anything else of this user can run.
+    hold = await _user_turns.acquire(user_id)
+    run = _OutreachRun()
+    run.task = asyncio.create_task(_outreach_held(req, hold, run), name="outreach")
+    _outreaches[user_id] = run
+    # A task cancelled before its first step never runs its body, so its
+    # `finally` would not free the lock: the done callback always does.
+    run.task.add_done_callback(lambda _t: _end_outreach_run(user_id, run, hold))
+    try:
+        await asyncio.wait({run.task})  # never cancels the run by itself
+    except BaseException:  # this handler is cancelled (shutdown): stop the run
+        run.task.cancel()
+        raise
+    if run.cancelled_by:
+        raise HTTPException(status_code=409, detail=f"{run.cancelled_by}; outreach cancelled")
+    return run.task.result()
+
+
+async def _outreach_held(req: OutreachRequest, hold: _TurnHold, run: _OutreachRun) -> Reply:
+    """The outreach as a task of its own, so a turn or a reset can cancel it.
+    It holds ``hold`` until it ends. Cancelled, it puts the user's session
+    back as it was before (the agent may already have stored the fork's id)
+    and only then releases the lock, so the next turn resumes the user's own
+    session."""
+    user_id = req.user_id
+    session_before = _sessions.get(user_id)
+    _outreach_fork.set(True)  # this task's own context
     try:
         return await _outreach_locked(req)
+    except asyncio.CancelledError:
+        run.cancelled_by = run.cancelled_by or "cancelled"
+        raise
     finally:
-        hold.release()
+        if run.cancelled_by and _sessions.get(user_id) != session_before:
+            _fork_threads.pop(_sessions.get(user_id) or "", None)
+            if session_before is None:
+                _sessions.reset(user_id)
+            else:
+                _sessions.set(user_id, session_before)
+        _end_outreach_run(user_id, run, hold)
+
+
+def _end_outreach_run(user_id: str, run: _OutreachRun, hold: _TurnHold) -> None:
+    """Unregister the outreach and free its user's lock. Called twice (end of
+    the task body, then its done callback); the second call is a no-op."""
+    if _outreaches.get(user_id) is run:
+        del _outreaches[user_id]
+    hold.release()
 
 
 async def _outreach_locked(req: OutreachRequest) -> Reply:
@@ -1785,6 +1925,8 @@ async def _outreach_locked(req: OutreachRequest) -> Reply:
     slug_text_token = _turn_slug_text.set({})
     doctrine_token = _turn_doctrine_text.set("")
     memory_token = _turn_memory_text.set("")
+    session_before = _sessions.get(req.user_id)
+    thread_before = _grounding_thread(req.user_id)
     try:
         try:
             # asyncio.timeout, not wait_for — same ContextVar reasoning as /turn.
@@ -1794,6 +1936,12 @@ async def _outreach_locked(req: OutreachRequest) -> Reply:
             log.error("outreach budget exceeded (%.0fs); skipping outreach for %s",
                       _stream_budget_s(), req.user_id)
             raise HTTPException(status_code=503, detail="generation timed out; outreach skipped")
+        fork = _sessions.get(req.user_id)
+        if session_before and fork and fork != session_before:
+            # The user's session is now the outreach's fork; their grounding
+            # thread stays what it was (`_fork_threads`).
+            _fork_threads[fork] = thread_before
+            _fork_threads.pop(session_before, None)
         if is_api_error_reply(reply_text):
             # Proactive path: there is no user waiting, so the never-spam answer
             # to a dead API is to send NOTHING. 503 tells the scheduler to skip.
@@ -1803,7 +1951,7 @@ async def _outreach_locked(req: OutreachRequest) -> Reply:
             reply_text,
             sources=_slugs_to_sources(sources),
             user_id=req.user_id,
-            thread_id=_sessions.get(req.user_id) or req.user_id,
+            thread_id=_grounding_thread(req.user_id),
             language_code=req.language_code,
         )
     finally:
@@ -1827,8 +1975,11 @@ async def reset(t: ResetRequest) -> dict:
     it resets at once and answers ``{"status": "reset", ...}``, as before.
     Otherwise it answers at once with ``"pending": true`` and resets in the
     background (`_reset_when_free`); it has already joined the lock queue then,
-    so a message sent after the reply runs after the reset."""
+    so a message sent after the reply runs after the reset. A running outreach
+    of the user is cancelled first (`_yield_outreach`): it is never delivered
+    after the reset."""
     user_id = t.user_id
+    _yield_outreach(user_id, "this user was reset")
     if _user_turns.waiting_or_running(user_id) or user_id in _memory_writes:
         _detach(_reset_when_free(user_id), "reset")
         await asyncio.sleep(0)  # the reset takes its place in the lock queue
@@ -1843,6 +1994,7 @@ async def reset(t: ResetRequest) -> dict:
 
 
 async def _reset_now(user_id: str) -> None:
+    _fork_threads.pop(_sessions.get(user_id) or "", None)
     _sessions.reset(user_id)
     await asyncio.to_thread(delete_user_memory, user_id)
 
@@ -1856,7 +2008,8 @@ async def _reset_when_free(user_id: str) -> None:
     hold: _TurnHold | None = None
     try:
         async with asyncio.timeout_at(deadline):
-            hold = await _user_turns.acquire(user_id)
+            hold = await _user_turns.acquire(
+                user_id, _yielding(user_id, "this user was reset"))
             pending = _memory_writes.get(user_id)
             if pending is not None:
                 await asyncio.wait({pending})  # never cancels the write

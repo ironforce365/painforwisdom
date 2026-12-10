@@ -209,3 +209,24 @@ def test_turn_demotes_doctrine_only_fact_end_to_end(monkeypatch, tmp_path):
     body = r.json()["reply"]
     assert "four months of recovery" not in body
     assert "Has a flare like this cost you a long recovery before?" in body
+
+
+def test_outreach_forks_the_session_turns_do_not():
+    """An outreach continues a fork of the user's session (fork_session), so a
+    cancelled outreach never writes the session the user's turns resume. Turns
+    keep resuming the session itself. No fork without a session to resume."""
+    import agent.service as svc
+
+    user = "fork-user"
+    svc._sessions.set(user, "sid-1")
+    try:
+        assert svc._build_agent_options(user).fork_session is False
+        token = svc._outreach_fork.set(True)
+        try:
+            opts = svc._build_agent_options(user)
+            assert opts.resume == "sid-1" and opts.fork_session is True
+            assert svc._build_agent_options("no-session-user").fork_session is False
+        finally:
+            svc._outreach_fork.reset(token)
+    finally:
+        svc._sessions.reset(user)
