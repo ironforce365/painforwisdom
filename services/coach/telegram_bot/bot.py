@@ -24,6 +24,7 @@ from telegram_bot import i18n, metrics
 from telegram_bot.allowlist import Allowlist
 from telegram_bot.coach_client import (
     TIMEOUT_REPLY, TURN_LIMIT_S, CoachClient, TurnTimeout, coach_error_reply,
+    done_error_outcome,
 )
 from telegram_bot.conversation_log import ConversationLog
 from telegram_bot.outreach import (
@@ -102,10 +103,14 @@ async def _stream_reply(coach, user, msg, ctx, text: str, convo=None, outreach=N
 
     Metrics: the turn is recorded exactly once, here, when it ends (stream_turn
     is called with record_metrics=False). "ok" only when the whole turn
-    completed, including the final edits and the conversation log; "timeout" at
-    the limit or on a read/write/pool timeout; "down" for any other failure,
-    including one raised by Telegram (placeholder send, an edit) after the
-    stream itself finished.
+    completed, including the final edits and the conversation log, and the
+    coach's done line carried no error; "timeout" at the limit or on a
+    read/write/pool timeout; "down" for any other failure, including one raised
+    by Telegram (placeholder send, an edit) after the stream itself finished.
+    A done line with an error (the coach caught a failure and streamed its
+    canned reply) still shows that reply as today, but the turn is recorded as
+    ``done_error_outcome(error)``: "timeout" for budget_exceeded, "down" for
+    api_unreachable, agent_failed or any other value.
     """
     start = time.monotonic()
     deadline = start + _TURN_LIMIT_S
@@ -150,6 +155,7 @@ async def _stream_reply(coach, user, msg, ctx, text: str, convo=None, outreach=N
     rationale = ""
     answer = ""
     saw_thinking = False
+    done_error = None  # the done line's error field, if the coach sent one
 
     def _rationale_body() -> str:
         return f"{i18n.thinking_label(lang)}\n\n{rationale}"
@@ -168,7 +174,8 @@ async def _stream_reply(coach, user, msg, ctx, text: str, convo=None, outreach=N
         chat_id = placeholder.chat_id
         edit_rationale = _make_editor(placeholder.message_id)
         it = await asyncio.to_thread(
-            coach.stream_turn, str(user.id), text, lang, record_metrics=False
+            coach.stream_turn, str(user.id), text, lang,
+            record_metrics=False, report_error=True,
         )
         while True:
             remaining = deadline - time.monotonic()
@@ -187,6 +194,11 @@ async def _stream_reply(coach, user, msg, ctx, text: str, convo=None, outreach=N
                 raise TurnTimeout(_TURN_LIMIT_S) from None
             if chunk is sentinel:
                 break
+            if isinstance(chunk, tuple) and chunk and chunk[0] == "error":
+                # The done line's error: the canned reply already came as the
+                # answer. Only the metrics outcome changes.
+                done_error = chunk[1]
+                continue
             await _stop_typing()  # first chunk → indicator gives way to the story
             if isinstance(chunk, tuple) and chunk and chunk[0] == "thinking":
                 saw_thinking = True
@@ -226,7 +238,7 @@ async def _stream_reply(coach, user, msg, ctx, text: str, convo=None, outreach=N
                 outreach.record_coach_message(
                     str(user.id), datetime.now(timezone.utc), clean
                 )
-        outcome = "ok"
+        outcome = done_error_outcome(done_error)
     except Exception as exc:
         # Same split as the reply: what reads as "still with you" is a timeout,
         # anything else an error.

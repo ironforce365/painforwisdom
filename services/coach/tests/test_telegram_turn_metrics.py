@@ -3,7 +3,9 @@
 The bot owns the record of a streamed turn (stream_turn runs with
 record_metrics=False): "ok" only when the whole turn completed, "timeout" at the
 240 s limit, "down" for any other failure, including Telegram failures (the
-placeholder send, an edit) before or after the stream itself finished.
+placeholder send, an edit) before or after the stream itself finished. A done
+line with an error field records the mapped outcome (budget_exceeded ->
+timeout, any other error -> down) while the user still sees the canned reply.
 
 Fakes only: a real CoachClient over httpx.MockTransport, Telegram calls are
 AsyncMocks. No network, no model, no memory service.
@@ -94,7 +96,9 @@ async def test_success_with_a_fake_iterator_records_exactly_one_ok(built, record
 
     assert _records(recorder) == ({"ok": 1, "timeout": 0, "down": 0}, 1)
     # The bot owns the record: the client is told not to write its own.
-    assert built.coach.stream_turn.call_args.kwargs == {"record_metrics": False}
+    assert built.coach.stream_turn.call_args.kwargs == {
+        "record_metrics": False, "report_error": True,
+    }
 
 
 @pytest.mark.asyncio
@@ -247,3 +251,97 @@ def test_stream_turn_without_record_metrics_records_nothing(recorder):
         list(_client(_refuse).stream_turn("1", "hi", record_metrics=False))
 
     assert _records(recorder) == ({"ok": 0, "timeout": 0, "down": 0}, 0)
+
+
+# --- A done line with an error field (README "Turn protocol") --------------------
+# The coach caught a failure and streamed its canned reply as the answer. The user
+# sees that reply as before; the turn is not recorded ok.
+
+_CANNED = "Connection trouble on my side. Try again in a minute."
+
+
+def _failed_turn(error) -> bytes:
+    done = {"done": True, "crisis": False}
+    if error is not None:
+        done["error"] = error
+    return _ndjson({"stage": "retrieving"}, {"stage": "generating"}, {"delta": _CANNED}, done)
+
+
+_DONE_ERROR_CASES = [
+    ("budget_exceeded", {"ok": 0, "timeout": 1, "down": 0}),
+    ("api_unreachable", {"ok": 0, "timeout": 0, "down": 1}),
+    ("agent_failed", {"ok": 0, "timeout": 0, "down": 1}),
+    ("some_future_cause", {"ok": 0, "timeout": 0, "down": 1}),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error,expected", _DONE_ERROR_CASES)
+async def test_done_error_records_the_mapped_outcome_and_keeps_the_reply(
+    built, recorder, error, expected,  # noqa: F811
+):
+    built.coach.stream_turn = _client(
+        lambda req: httpx.Response(200, content=_failed_turn(error))
+    ).stream_turn
+    update, msg, placeholder = _make_update()
+    ctx = _make_ctx()
+
+    await built.on_message(update, ctx)
+
+    # Same reply as today: the canned text, in the placeholder, nothing else.
+    last = ctx.bot.edit_message_text.await_args_list[-1].kwargs
+    assert (last["message_id"], last["text"]) == (placeholder.message_id, _CANNED)
+    assert _shown(msg, ctx)[-1] == _CANNED
+    assert _records(recorder) == (expected, 1)
+
+
+@pytest.mark.asyncio
+async def test_done_error_from_a_fake_iterator_records_the_mapped_outcome(built, recorder):  # noqa: F811
+    """The ("error", cause) item is never shown to the user."""
+    built.coach.stream_turn.return_value = iter([_CANNED, ("error", "agent_failed")])
+    update, msg, placeholder = _make_update()
+    ctx = _make_ctx()
+
+    await built.on_message(update, ctx)
+
+    texts = [c.kwargs["text"] for c in ctx.bot.edit_message_text.await_args_list]
+    assert texts == [_CANNED]
+    assert _records(recorder) == ({"ok": 0, "timeout": 0, "down": 1}, 1)
+
+
+@pytest.mark.parametrize(
+    "error,outcome",
+    [(None, "ok"), ("", "ok"), ("budget_exceeded", "timeout"), ("api_unreachable", "down"),
+     ("agent_failed", "down"), ("some_future_cause", "down")],
+)
+def test_done_error_outcome_mapping(error, outcome):
+    from telegram_bot.coach_client import done_error_outcome
+
+    assert done_error_outcome(error) == outcome
+
+
+@pytest.mark.parametrize("error,expected", _DONE_ERROR_CASES)
+def test_stream_turn_own_record_uses_the_mapped_outcome(recorder, error, expected):
+    """stream_turn recording itself (record_metrics=True): same mapping; the
+    yielded items are unchanged unless report_error is asked for."""
+    cc = _client(lambda req: httpx.Response(200, content=_failed_turn(error)))
+
+    assert list(cc.stream_turn("1", "hi")) == [_CANNED]
+    assert _records(recorder) == (expected, 1)
+
+
+@pytest.mark.parametrize("error", [e for e, _ in _DONE_ERROR_CASES])
+def test_stream_turn_report_error_yields_the_cause_last(recorder, error):
+    cc = _client(lambda req: httpx.Response(200, content=_failed_turn(error)))
+
+    items = list(cc.stream_turn("1", "hi", record_metrics=False, report_error=True))
+
+    assert items == [_CANNED, ("error", error)]
+    assert _records(recorder) == ({"ok": 0, "timeout": 0, "down": 0}, 0)
+
+
+def test_stream_turn_report_error_without_error_yields_only_the_answer(recorder):
+    cc = _client(lambda req: httpx.Response(200, content=_failed_turn(None)))
+
+    assert list(cc.stream_turn("1", "hi", report_error=True)) == [_CANNED]
+    assert _records(recorder) == ({"ok": 1, "timeout": 0, "down": 0}, 1)
