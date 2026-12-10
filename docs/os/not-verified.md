@@ -145,6 +145,20 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
 
 ## Coach
 
+- **Coach agent loop trim (task t-95738b2e, decisions 2026-12-09): needs a coach ship, then a look at
+  production.** Tested only with a stand-in agent CLI and fake retrieval. Check after the ship:
+  - `agent_roundtrips=<n>` on `perf step=agent_stream` and `step=agent_total` lines: its spread (mostly
+    1, some 2; the 2026-12-06 turn showed 6 under the old count, which counted CLI messages, not
+    model calls), and how often `max_turns_hit=1` appears (expected rare).
+  - Time to the first generating line (unchanged: it marks the end of retrieval) and to the first
+    model output. `step=agent_stream` and `step=agent_query` should drop by about the client
+    start-up (~3.5-4 s estimated, never measured for the SDK's bundled CLI), and by one round trip
+    (~5-12 s) on turns that used to make an avoidable `search_vault` call.
+  - That the CLI exits promptly on stdin EOF while it is still starting: a turn whose retrieval
+    fails waits for that close (at most ~5 s by the SDK's grace period).
+  - That `--max-turns 3` counts model calls (read from Claude Code's query loop, not run), and that
+    no ToolSearch block appears in agent sessions with `--tools ""` (report §3 g). If one does,
+    consider `ENABLE_TOOL_SEARCH`.
 - **Owner decision open: what a coach turn does when doctrine retrieval fails** (decisions 2026-12-05).
   Today it answers without doctrine and nobody sees it in the reply: `retrieve_doctrine_for_turn` logs the
   exception and returns nothing, the prompt has no `<doctrine>` block, the grounding gate gets no D1 source,
