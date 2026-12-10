@@ -88,6 +88,10 @@ object per line (`agent/service.py:turn_stream`). The line types:
 Rules for clients:
 
 - There is no separate error line: `error` is a field of the `done` line.
+- The Telegram bot shows the canned reply of a failed turn like any answer, but records the turn in
+  its metrics (`telegram_bot/metrics.py`) by the `error` value, not as `ok`: `budget_exceeded` as
+  `timeout`, `api_unreachable`, `agent_failed` or any other value as `down`
+  (`coach_client.done_error_outcome`).
 - Stage lines only report progress. They carry no text and are never answer text. They come in
   the order retrieving, generating, checking, each repeated only as a keep-alive.
 - No keep-alive is sent while retrieving (except while the turn waits for the same user's previous
