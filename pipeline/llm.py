@@ -161,8 +161,15 @@ def _is_rate_limit(exc: Exception) -> bool:
     "429" (e.g. 1429). A mid-stream SSE `error` event of type rate_limit_error arrives
     as InternalServerError (status_code 500, the event's type dropped, only its message
     kept): not a rate limit here, the node RetryPolicy retries it (docs/os/decisions.md).
+
+    Never raises: it runs inside call_llm's except block, so an exception of its own would
+    replace the error being handled. An error that cannot be inspected (a `response` or
+    `status_code` property that raises) is not a rate limit, and the caller re-raises it.
     """
-    return isinstance(exc, litellm.RateLimitError) or _status_code(exc) == 429
+    try:
+        return isinstance(exc, litellm.RateLimitError) or _status_code(exc) == 429
+    except Exception:
+        return False
 
 
 # Longest legitimate call seen: kb_curator, ~101 s (2026-11-22). The deadline is a
@@ -177,6 +184,11 @@ CONNECT_TIMEOUT_S = 30.0
 # a value (0.001, or a unit mixed up) is a mistake. 1 s still lets the tests run the deadline
 # fast against the local fake server.
 MIN_DEADLINE_S = 1.0
+# Largest PIPELINE_LLM_DEADLINE_S taken as meant: one day. The deadline is a hang guard (longest
+# call ~101 s), so no real value comes near it. Above threading.TIMEOUT_MAX (~9.2e9 s) the worker
+# join raises OverflowError on every call, which is not transient, so the node fails without retry;
+# a huge value (1e10, 1e300) is a mistake like a sub-second one and falls back to the default.
+MAX_DEADLINE_S = 86400.0
 # Bad PIPELINE_LLM_DEADLINE_S values already warned about: _deadline_s runs on every request.
 _DEADLINE_WARNED: set = set()
 
@@ -189,11 +201,12 @@ def _deadline_s() -> float:
         value = float(raw)
     except ValueError:
         value = math.nan
-    if not (MIN_DEADLINE_S <= value < math.inf):  # also rejects nan
+    if not (MIN_DEADLINE_S <= value <= MAX_DEADLINE_S):  # also rejects nan and inf
         if raw not in _DEADLINE_WARNED:  # once per process for a given bad value
             _DEADLINE_WARNED.add(raw)
-            print(f"[llm] WARNING: PIPELINE_LLM_DEADLINE_S={raw!r} is not a finite number of at least "
-                  f"{MIN_DEADLINE_S:.0f} s; using {DEFAULT_DEADLINE_S:.0f} s", file=sys.stderr)
+            print(f"[llm] WARNING: PIPELINE_LLM_DEADLINE_S={raw!r} is not a number from "
+                  f"{MIN_DEADLINE_S:.0f} to {MAX_DEADLINE_S:.0f} s; using {DEFAULT_DEADLINE_S:.0f} s",
+                  file=sys.stderr)
         return DEFAULT_DEADLINE_S
     return value
 
