@@ -35,7 +35,7 @@
     "branch": "main",
     "content_dir": "src/content/posts",
     "image_dir": "public/images",
-    "url_template": "https://painforwisdom-site.pages.dev/{yyyy}/{mm}/{dd}/{slug}/"
+    "url_template": "https://blog.painforwisdom.com/{yyyy}/{mm}/{dd}/{slug}/"
   },
   "profiles": {
     "sandbox": {

@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -24,6 +25,10 @@ from pipeline.publish import specs
 SLUG = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 _DATE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
 LIVE_TIMEOUT_S, LIVE_INTERVAL_S = 300, 10  # a Pages build takes a minute or two
+# The site's name as its layout renders it in every <title>: `<post title> · <SITE_NAME>`, the home and 404
+# pages included. Must match the site repo's layout (ironforce365/painforwisdom-site); a mismatch fails every
+# publish as not live, it never passes one.
+SITE_NAME = "Pain for Wisdom"
 _AUTHOR = {"GIT_AUTHOR_NAME": "painforwisdom pipeline", "GIT_AUTHOR_EMAIL": "pipeline@painforwisdom.invalid"}
 
 
@@ -79,52 +84,84 @@ def _request(url: str) -> urllib.request.Request:
     return urllib.request.Request(url, headers={"User-Agent": "painforwisdom-pipeline"})
 
 
-def _probe(url: str) -> int:
-    """HTTP status of a GET, 0 when the host does not answer."""
+def _host(url: str) -> str:
+    return urlsplit(url).hostname or ""  # lower-cased, no port; scheme ignored
+
+
+def _page_title(url: str, site_host: str = "") -> tuple[int, str]:
+    """(HTTP status, unescaped <title>) of a GET, as answered by the site.
+
+    The site is url's own host or `site_host` (the host of blog.url_template). urllib follows redirects;
+    an answer whose final url is on any other host is (0, ""), as is no answer at all. Until the custom
+    domain is attached, blog.painforwisdom.com 302s to the old WordPress.com blog, which answers 200 (and
+    404) on the same /yyyy/mm/dd/slug/ paths. After it, pages.dev may redirect to the custom domain: a url
+    recorded on pages.dev then reads the custom domain's answer.
+    """
+    hosts = {_host(url), site_host.lower()} - {""}
     try:
         with urllib.request.urlopen(_request(url), timeout=15) as resp:  # noqa: S310 - url is our own url_template
-            return resp.status
-    except urllib.error.HTTPError as exc:
-        return exc.code
-    except (urllib.error.URLError, OSError):
-        return 0
-
-
-def _wait_live(url: str, sha: str) -> None:
-    deadline = time.monotonic() + LIVE_TIMEOUT_S
-    while (status := _probe(url)) != 200:
-        if time.monotonic() >= deadline:
-            raise RuntimeError(f"pushed {sha} but {url} not live after {LIVE_TIMEOUT_S}s (last status {status})")
-        time.sleep(LIVE_INTERVAL_S)
-
-
-def _page_title(url: str) -> tuple[int, str]:
-    """(HTTP status, unescaped <title>) of a GET; (0, "") when the host does not answer."""
-    try:
-        with urllib.request.urlopen(_request(url), timeout=15) as resp:  # noqa: S310 - url is our own url_template
+            if _host(resp.geturl()) not in hosts:
+                return 0, ""
             status, page = resp.status, resp.read(500_000).decode("utf-8", "replace")
     except urllib.error.HTTPError as exc:
-        return exc.code, ""
+        return (exc.code if _host(exc.geturl() or url) in hosts else 0), ""
     except (urllib.error.URLError, OSError):
         return 0, ""
     m = re.search(r"<title[^>]*>(.*?)</title>", page, re.IGNORECASE | re.DOTALL)
-    return status, html.unescape(m.group(1)).strip() if m else ""
+    return status, " ".join(html.unescape(m.group(1)).split()) if m else ""
 
 
-def _wait_gone(url: str, sha: str) -> None:
-    """Gone is a 404/410, or the home page's title.
+def _norm(title: str) -> str:
+    return unicodedata.normalize("NFC", " ".join(title.split()))
+
+
+def _shows_post(page_title: str, post_title: str) -> bool:
+    """The page's whole <title> is the post's as the site renders it: `<post title> · SITE_NAME`, or bare."""
+    page, want = _norm(page_title), _norm(post_title)
+    return bool(want) and page in (want, f"{want} · {SITE_NAME}")
+
+
+def _titled_like_the_site(title: str) -> bool:
+    """Such a post's <title> is the home page's: neither live nor gone could be told from its page."""
+    return _norm(title).casefold() == SITE_NAME.casefold()
+
+
+def _wait_live(url: str, sha: str, title: str, site_host: str = "") -> None:
+    """Live is a 200 from the site (see `_page_title`) whose whole <title> is this post's rendered title.
+
+    publish fills url from url_template, so its own host is `site_host` too.
+
+    Status alone is not proof: another page can answer 200 on the path, and while a build is pending
+    after an edited title the previous build still answers 200 with the old title.
+    """
+    deadline = time.monotonic() + LIVE_TIMEOUT_S
+    while True:
+        status, shown = _page_title(url, site_host)
+        if status == 200 and _shows_post(shown, title):
+            return
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"pushed {sha} but {url} not live after {LIVE_TIMEOUT_S}s "
+                               f"(last status {status}, title {shown!r})")
+        time.sleep(LIVE_INTERVAL_S)
+
+
+def _wait_gone(url: str, sha: str, site_host: str = "") -> None:
+    """Gone is a 404/410, or the home page's title, both answered by the site (see `_page_title`).
 
     Unknown paths answer 404 since the site's 404 page (site PR 11, 2026-12-02); before it Pages
-    answered them 200 with the home page (kn-f1c82e8a), and that fallback is still accepted.
+    answered them 200 with the home page (kn-f1c82e8a), and that fallback is still accepted. url is the
+    recorded one, polled on its own host: a post recorded on pages.dev is polled on pages.dev, and if
+    pages.dev redirects to the custom domain (`site_host`), the custom domain's answer counts.
+    A 5xx is neither: polling goes on.
     """
     parts = urlsplit(url)
     home = urlunsplit((parts.scheme, parts.netloc, "/", "", ""))
     deadline = time.monotonic() + LIVE_TIMEOUT_S
     while True:
-        status, title = _page_title(url)
+        status, title = _page_title(url, site_host)
         if status in (404, 410):
             return
-        if status == 200 and title and _page_title(home) == (200, title):
+        if status == 200 and title and _page_title(home, site_host) == (200, title):
             return
         if time.monotonic() >= deadline:
             raise RuntimeError(f"pushed {sha} but {url} still serves the post after {LIVE_TIMEOUT_S}s "
@@ -153,6 +190,9 @@ def publish(run_dir: Path, package: dict) -> dict:
     slug, date = fields["slug"], _DATE.match(fields.get("date", ""))
     if not date:
         raise ValueError(f"date: {fields.get('date')!r} is not YYYY-MM-DD")
+    if _titled_like_the_site(fields["title"]):
+        raise ValueError(f"title: {fields['title']!r} is the site's name ({SITE_NAME!r}); its page could not be "
+                         "told from the home page: choose another title")
     _deploy_key()
     image = next((Path(a["path"]) for a in package["assets"] if a["role"] == "featured_image"), None)
     with tempfile.TemporaryDirectory(prefix="blog-publish-") as tmp:
@@ -173,7 +213,7 @@ def publish(run_dir: Path, package: dict) -> dict:
         sha = _git(repo, "rev-parse", "HEAD")
     yyyy, mm, dd = date.groups()
     url = config["url_template"].format(yyyy=yyyy, mm=mm, dd=dd, slug=slug)
-    _wait_live(url, sha)
+    _wait_live(url, sha, fields["title"], _host(config["url_template"]))
     _write_back(run_dir, package, url)
     return {"id": sha, "url": url}
 
@@ -200,7 +240,7 @@ def unpublish(run_dir: Path, package: dict) -> dict:
             _git(repo, "commit", "-m", f"unpublish: {fields['title']}")
             _git(repo, "push", "origin", f"HEAD:{config['branch']}")
         sha = _git(repo, "rev-parse", "HEAD")
-    _wait_gone(url, sha)
+    _wait_gone(url, sha, _host(config["url_template"]))
     _clear_back(run_dir, package)
     return {"id": sha, "url": url}
 

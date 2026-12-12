@@ -22,7 +22,8 @@ exists for A/B against v1 and is not the prod path (spec `2026-11-09-session-pip
 ## Who uses it
 
 - The owner: records runs, operates the console, reviews posts before publish (`OPERATIONS.md` §9).
-- Blog readers at `https://painforwisdom-site.pages.dev` (`config/publishing.json` `blog.url_template`).
+- Blog readers at `https://blog.painforwisdom.com` (`config/publishing.json` `blog.url_template`, PR #163, merged only
+  once the domain serves the site); `https://painforwisdom-site.pages.dev` serves the same build (preview/technical host).
 - Coach pilot users, admitted by allowlist over Telegram (PR #72, `services/coach/README.md` Setup).
 
 ## Stage: product (confirmed by the user 2026-12-01)
@@ -80,5 +81,6 @@ Site repo has its own tests (vitest with `@cloudflare/vitest-plugin`, kn-39dfb41
 - Prod runs: `processed/` of the live checkout (`OPERATIONS.md` §9).
 - Services (systemd `--user`): `painforwisdom-console.service`, daily-brief and augment-research
   units (`OPERATIONS.md` §8, §9). Coach: docker compose stack on the same host (`services/coach/README.md`).
-- Blog: Cloudflare Pages project `painforwisdom-site`, branch `main`, no custom domain yet
-  (spec `2026-11-19-blog-engage.md` §1). Read a failed build: kn-f3313809.
+- Blog: Cloudflare Pages project `painforwisdom-site`, branch `main`, custom domain `blog.painforwisdom.com`
+  (attached before PR #163 merged; on 2026-12-04 it still 302'd to WordPress.com, see `not-verified.md`;
+  spec `2026-11-19-blog-engage.md` §1 predates it). Read a failed build: kn-f3313809.
