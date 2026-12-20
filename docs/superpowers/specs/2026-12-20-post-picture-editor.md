@@ -65,10 +65,12 @@ worse than today: it falls back to the centre crop.
 **Tests** (`tests/test_framing.py`, core job, no ffmpeg): edges of the arithmetic (rect at each
 frame edge is clamped inside; width below the minimum is raised; width above `max_rect` is
 lowered; aspect kept to the rounding rule on landscape, portrait and square frames; frames
-smaller than 1200x630), `auto_rect` with no face equals the old centre window, `auto_rect` with
+smaller than 1200x630), `auto_rect` with no face equals the window `_center_crop_resize` itself
+cuts (compare against that function's output, not against `max_rect`), `auto_rect` with
 a face near the top edge contains the whole face box, `render` output is 1200x630 and atomic,
 `detect_face` returns None on a synthetic face-free image and a box on the face fixture
-(see Agent profile, "Face fixture").
+(see Agent profile, "Face fixture"). This section commits the face fixture and its licence note;
+later sections reuse it. `tests/test_image_extractor.py` keeps passing.
 
 ## 3. Candidate frames per run and the face-aware default
 
@@ -104,8 +106,11 @@ it in the PR body.
 fixture placed in the upper third over a synthetic background; assert the OLD centre window
 `max_rect` misses the face box and the NEW `featured.jpg` region contains it); storage bounds;
 face preferred over a sharper face-free frame (stub `detect_face` per frame); no-face fallback
-equals the centre crop; `ensure_candidates` on an old run with video (re-extracts, `featured.jpg`
-bytes unchanged), with existing frames (no ffmpeg call), with a missing video (reason string).
+equals the centre crop; a second run of the node leaves no stale frames (`frames.tmp/` swap);
+the metric carries `face_found` and `frames_bytes`; `ensure_candidates` on an old run with video
+(re-extracts, `featured.jpg` bytes and package JSON bytes unchanged), with existing frames (no
+ffmpeg call), with a missing video, with no video, and with extraction failing (each reason
+string). `pick_and_resize_best`'s return tuple and its callers stay compatible.
 Save the before and after JPEGs of the acceptance video to `docs/screenshots/post-picture/`
 (`portrait-before.jpg`, `portrait-after.jpg`) for section 6.
 
@@ -159,12 +164,19 @@ edited file is always `.jpg`, so `blog.unpublish`'s `<slug><suffix>` stays right
 candidate frames (generated with numpy/OpenCV: gradients and shapes, no faces, no person) and a
 valid `frames.json`, so the console browser job (no ffmpeg) has something to edit.
 
-**Tests** (`tests/test_ui_publish_picture.py`, console job): frames ready / extracting /
-unavailable (no video, missing video); file route refuses an unlisted name; save with edit
-renders and records; save with `automatic` reverts; stale version refused with nothing written
-(image bytes and package unchanged); invalid rect and unknown frame refused; `published`
-refused, `unpublished` accepted; non-blog target refused; `kept_on_replay` keeps an edit and
-drops it when the file is gone.
+Call it as `image_extractor.ensure_candidates(...)` (module attribute, looked up at call time),
+never `from ... import ensure_candidates`, so this section can land before or after section 3.
+
+**Tests** (`tests/test_ui_publish_picture.py`, console job, no ffmpeg, `ensure_candidates`
+monkeypatched): frames ready / extracting / unavailable (no video, missing video); active run
+starts no re-extraction; file route refuses an unlisted name; save with edit renders, records and
+bumps `version` once; save with `automatic` reverts; stale version refused with nothing written
+(`featured-edited.jpg` bytes and package JSON bytes identical); invalid rect and unknown frame
+refused; `published` refused (and `blog.publish` never called by a save), `unpublished`
+accepted; non-blog target refused; `kept_on_replay` keeps an edit while its file exists, drops it
+when the file is gone, and its existing fields/mode/status merge is unchanged; the fake runner's
+`frames.json` passes `framing.valid_rect` for every frame. `tests/test_ui_publish_version.py`
+keeps passing and the 400/409 order in `save` is unchanged.
 
 ## 5. Picture editor in the publish panel
 
@@ -195,7 +207,9 @@ editor shows the server's reason and no controls (`data-testid="picture-unavaila
 `published`: no edit control; a note says to unpublish to change the picture.
 
 **Tests** (`pipeline/ui/e2e/tests/picture.spec.js`): choose another frame, drag, zoom, save,
-reload and see the saved crop; go back to automatic and save; unavailable state; extracting state
+reload and assert the saved frame and rect values are restored; the picture URL carries `?v=`;
+drag to a frame corner at minimum width and save without a 400 (JS clamp matches `framing.py`);
+go back to automatic and save; unavailable state; extracting state
 (drive it with `page.route` on the frames API, since the browser job has no ffmpeg); published
 state hides editing; stale save shows the conflict. `cd pipeline/ui/e2e && npm test` passes with
 the 100% gate. Screenshots under `docs/screenshots/pipeline-console/`: `picture-candidates.png`,
@@ -213,14 +227,18 @@ Docs only, plus reading. Uses sections 2 to 5 as merged.
   `docs/os/decisions.md`'s entry or the PR text.
 - `docs/os/decisions.md`: three dated entries with why and source: the face detector (Haar,
   section 2); what is stored per run and its bound (section 3); the published-post rule
-  (section 4, "Published posts").
+  (section 4, "Published posts"), citing the tests that prove it in
+  `tests/test_ui_publish_picture.py` and `pipeline/ui/e2e/tests/picture.spec.js`.
+- If the bad post's run folder cannot be read, say so in `docs/os/not-verified.md` and give the
+  diagnosis from the code alone.
 - `docs/os/not-verified.md`: after the ship, on a real prod run: a face-aware automatic picture
   on a portrait and a landscape video; disk use of `frames/`; extract-image run-time change; an
   edit saved and published lands as `public/images/<slug>.jpg`; an old run re-extracts.
 - `OPERATIONS.md` section 9 "Publishing": how to use the editor, what each state means, how to
   change a live post's picture (unpublish, edit, publish).
-- The feature's final PR text: screenshots of the editor and the before/after, and the line
-  "needs a pipeline ship".
+- The feature's final PR text: screenshots of the editor and the before/after, the face fixture
+  photo with its source and licence, and the line "needs a pipeline ship". The user must see the
+  chosen fixture photo before the PR merges: ask the client to confirm it and wait for the answer.
 
 ## Agent profile
 
@@ -274,9 +292,10 @@ choose a frame and recenter the crop in the console's publish panel before publi
 
 ### Face fixture
 The public repo must never contain real footage or pictures of the owner, and no real person in
-screenshots. Tests that need a detectable face use ONE committed licence-free image under
-`tests/fixtures/` (public domain or CC0, licence and source written in
-`tests/fixtures/README.md` next to it); everything else is synthetic. If no such image can be
+screenshots. Tests that need a detectable face use ONE small committed licence-free portrait of a
+person who is not the owner, under `tests/fixtures/` (public domain or CC0; source URL and licence
+written in `tests/fixtures/README.md` next to it), used only in Python tests and the before/after
+images (approved by the client's delegate, Q5773). Everything else is synthetic. If no such image can be
 obtained, stop and ask the client before inventing a substitute. The console e2e fixtures and
 screenshots use synthetic frames only (no face).
 
