@@ -1,6 +1,7 @@
 // Publish panel for any target, rendered only from the C9 package and its field_specs (spec 2026-11-03 §1.2, 2026-11-05 §2 P).
 import { el, icon, RENDER } from '../drawer.js';
 import { fmtDuration } from '../format.js';
+import { pictureEditor } from './crop.js';
 import { base, reasonOf, SECTION_OF, targetLabel } from './model.js';
 import { button, linkEl, sync } from './ui.js';
 
@@ -158,7 +159,10 @@ function assetEl(env, target, asset) {
     : el('img', { src: url, alt: asset.role, 'data-testid': id });
   const figure = el('figure', { class: 'asset', 'data-testid': `asset-${id}`, title: asset.path }, media, el('figcaption', {}, base(asset.path)), missing);
   if (asset.role === 'video') figure.prepend(...convertWhenUndecodable(env, target, asset.role, media, id, cannotShow, url));
-  else media.addEventListener('error', cannotShow);
+  else {
+    media.addEventListener('error', cannotShow);
+    media.addEventListener('load', () => { missing.hidden = true; }); // another picture was saved
+  }
   return figure;
 }
 
@@ -174,6 +178,8 @@ function buildForm(first, env) {
     return [name, Object.assign(control, { root, error, spec })];
   }));
   const list = Object.values(fields);
+  const figures = first.assets.map((a) => assetEl(env, target, a));
+  const picture = pictureEditor(env, first, figures);
   const read = () => Object.fromEntries(Object.entries(fields).map(([name, f]) => [name, f.read()]));
   let sig = formSig(first);
   let baseline = read();
@@ -183,7 +189,14 @@ function buildForm(first, env) {
   let busy = false;
   let messages = [];
   let discard = false; // Reload was asked for: the next package replaces this form, edits or not
-  const dirty = () => JSON.stringify(read()) !== JSON.stringify(baseline);
+  const dirty = () => JSON.stringify(read()) !== JSON.stringify(baseline) || picture.staged() !== undefined;
+  /** A write was answered: this form is now the package the server holds, but for what was edited meanwhile. */
+  const landed = (pkg, sent) => {
+    baseline = sent;
+    sig = formSig(pkg);
+    version = pkg.version;
+    picture.landed(pkg);
+  };
 
   const status = el('span', { class: 'pub-status', 'data-testid': `status-${target}` });
   const mode = el('span', { class: 'pub-mode', 'data-testid': `mode-${target}` }, first.mode);
@@ -243,7 +256,7 @@ function buildForm(first, env) {
     ...Object.entries(first.readonly).map(([k, v]) => el('div', {}, el('dt', {}, k), el('dd', {}, String(v ?? '–')))));
   const fieldset = el('fieldset', { class: 'pub-body' },
     el('div', { class: 'pub-side' }, ...side, readonly),
-    el('div', { class: 'pub-main' }, ...first.assets.map((a) => assetEl(env, target, a)), ...prose));
+    el('div', { class: 'pub-main' }, ...figures, ...prose));
 
   const show = (errors) => {
     list.forEach((f) => f.error.replaceChildren());
@@ -264,9 +277,7 @@ function buildForm(first, env) {
     if (request.publishing) going(true); // before the answer: the request itself can take a moment
     show([]);
     request.then((pkg) => {
-      baseline = sent;
-      sig = formSig(pkg);
-      version = pkg.version;
+      landed(pkg, sent);
       done();
       env.runChanged();
       return env.setPackage(pkg);
@@ -283,10 +294,20 @@ function buildForm(first, env) {
     const values = read();
     const local = problems(specs, values);
     show(local);
-    if (!local.length) act(Object.assign(env.api.publish(env.runId, target, values, ack.checked, version), { publishing: true }), () => {});
+    if (local.length) return;
+    const image = picture.staged();
+    const acked = ack.checked;
+    const send = (from) => env.api.publish(env.runId, target, values, acked, from);
+    // A publish takes no picture, so one that is not saved yet is saved first: never publish another than the one on screen.
+    const request = image ? env.api.savePackage(env.runId, target, values, version, image).then((pkg) => {
+      landed(pkg, values);
+      env.setPackage(pkg);
+      return send(pkg.version);
+    }) : send(version);
+    act(Object.assign(request, { publishing: true }), () => {});
   });
   save.addEventListener('click', () => {
-    act(env.api.savePackage(env.runId, target, read(), version), () => { notice.textContent = 'Saved'; });
+    act(env.api.savePackage(env.runId, target, read(), version, picture.staged()), () => { notice.textContent = 'Saved'; });
   });
 
   // Unpublish removes a public page: it asks for the slug typed out, never a click alone.
@@ -340,6 +361,7 @@ function buildForm(first, env) {
       // The same fields, specs and files as this form was built from: a save from it is not stale against this package.
       if (formSig(pkg) === sig) version = pkg.version;
       const live = pkg.status === 'published';
+      picture.paint(version, live);
       const finished = live || pkg.status === 'unpublishing' || (pkg.mode === 'auto' && !['failed', 'unpublished'].includes(pkg.status));
       const blocked = env.locked() || BUSY.has(pkg.status);
       fieldset.disabled = blocked || finished;
