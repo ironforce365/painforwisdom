@@ -23,7 +23,7 @@ from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from pathlib import Path
 from typing import Iterable, Optional, Sequence
 
-from pipeline import hitl
+from pipeline import framing, hitl
 from pipeline.publish import package as publish_package
 from pipeline.publish.specs import WORDPRESS
 from pipeline.ui.launcher import input_kind
@@ -39,6 +39,10 @@ POLL_S = 0.05
 GRAPH_SOURCE = Path(__file__).resolve().parents[1] / "graph.py"
 _PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+
+FRAME_W, FRAME_H = 1080, 1920  # what a portrait phone video gives
+_FRAMES = [(42.0, 310.0, (120, 60, 30)), (48.0, 520.0, (40, 120, 60)), (54.0, 450.0, (60, 70, 150)),
+           (60.0, 280.0, (110, 40, 110))]  # (timestamp_s, score, BGR colour)
 
 # node: (state key, agent dir, file name, content)
 ARTIFACTS: dict[str, tuple[str, str, str, bytes]] = {
@@ -122,6 +126,10 @@ class FakeRun:
         d.mkdir(exist_ok=True)
         (d / name).write_bytes(content)
         return {key: str(d / name)}
+
+    def _frames(self, node: str) -> None:
+        if node == "extract_image":
+            write_frames(self.rd / "wordpress-draft" / "frames")
 
     def _metric(self, node: str, duration_s: float) -> None:
         stage = NODE_TO_STAGE.get(node)
@@ -219,6 +227,7 @@ class FakeRun:
             raise RuntimeError(msg)
         duration = round(time.time() - t0, 3)
         outputs = self._outputs(node)
+        self._frames(node)
         self._package(node)
         self._metric(node, duration)
         self.event(node, "end", duration_s=duration, noop=False, outputs=outputs,
@@ -291,6 +300,43 @@ def execute(run: FakeRun, preds: dict[str, set[str]], already_done: Iterable[str
                     done.add(node)
                 elif error is None:
                     error = str(exc)
+
+
+def _frame_picture(index: int, colour: tuple[int, int, int]):
+    """A gradient, a line every 240 rows and one shape that moves from frame to frame: enough to see which part a crop keeps."""
+    import cv2  # noqa: PLC0415 - only this node of a fake run needs OpenCV
+    import numpy as np  # noqa: PLC0415
+
+    ramp = np.linspace(0.4, 1.6, FRAME_H).reshape(-1, 1, 1) * np.array(colour, dtype=float)
+    image = np.ascontiguousarray(np.broadcast_to(np.clip(ramp, 0, 255), (FRAME_H, FRAME_W, 3)).astype(np.uint8))
+    for y in range(0, FRAME_H, 240):
+        cv2.line(image, (0, y), (FRAME_W, y), (200, 200, 200), 2)
+    centre = (270 + 180 * index, 400 + 340 * index)
+    if index % 2:
+        cv2.rectangle(image, (centre[0] - 130, centre[1] - 130), (centre[0] + 130, centre[1] + 130), (230, 230, 230), -1)
+    else:
+        cv2.circle(image, centre, 140, (230, 230, 230), -1)
+    return image
+
+
+def write_frames(folder: Path) -> dict:
+    """Synthetic candidate frames and their frames.json, as pipeline.image_extractor leaves them. No ffmpeg, no person."""
+    import cv2  # noqa: PLC0415
+
+    folder.mkdir(parents=True, exist_ok=True)
+    frames = []
+    for i, (timestamp_s, score, colour) in enumerate(_FRAMES):
+        name = f"frame_{i:02d}.jpg"
+        ok, jpeg = cv2.imencode(".jpg", _frame_picture(i, colour), [cv2.IMWRITE_JPEG_QUALITY, 90])
+        assert ok
+        (folder / name).write_bytes(jpeg.tobytes())
+        frames.append({"file": name, "timestamp_s": timestamp_s, "score": score, "focus": score, "brightness_term": 1.0,
+                       "width": FRAME_W, "height": FRAME_H, "face": None,
+                       "auto_rect": framing.auto_rect(FRAME_W, FRAME_H, None)})
+    data = {"schema": 1, "source": "pipeline", "detector": "haar-opencv",
+            "chosen": max(frames, key=lambda f: f["score"])["file"], "frames": frames}
+    (folder / "frames.json").write_text(json.dumps(data, indent=2))
+    return data
 
 
 def fake_preview(dest: Path, step_s: float) -> int:

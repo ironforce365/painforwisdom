@@ -20,6 +20,7 @@ class PublishBody(BaseModel):
 
 class SaveBody(PublishBody):
     version: Optional[str] = None  # missing: refused with a clear 400 by publish.save/confirm, not pydantic's 422
+    image: Any = None  # {"frame", "rect"} or {"automatic": true}; checked by publish.save, for the same reason
 
 
 class ConfirmBody(SaveBody):
@@ -36,6 +37,8 @@ def get_publish(request: Request, run_id: str) -> dict:
 
 @router.post("/api/runs/{run_id}/publish/{target}", status_code=202)
 def post_publish(request: Request, run_id: str, target: str, body: ConfirmBody):
+    if body.image is not None:  # publishing without it would put another picture online than the one on screen
+        return JSONResponse({"detail": "image: save the picture before publishing"}, status_code=400)
     try:
         return publish.confirm(request.app.state.settings, run_id, target, body.fields, body.version,
                                body.acknowledge_warnings)
@@ -46,9 +49,25 @@ def post_publish(request: Request, run_id: str, target: str, body: ConfirmBody):
 @router.put("/api/runs/{run_id}/publish/{target}")
 def put_publish(request: Request, run_id: str, target: str, body: SaveBody):
     try:
-        return publish.save(request.app.state.settings, run_id, target, body.fields, body.version)
+        return publish.save(request.app.state.settings, run_id, target, body.fields, body.version, image=body.image)
     except publish.PublishError as e:
         return JSONResponse(e.body, status_code=e.status)
+
+
+@router.get("/api/runs/{run_id}/publish/blog/frames")
+def get_frames(request: Request, run_id: str):
+    try:
+        return publish.frames(request.app.state.settings, run_id)
+    except publish.PublishError as e:
+        return JSONResponse(e.body, status_code=e.status)
+
+
+@router.get("/api/runs/{run_id}/publish/blog/frames/{file}")
+def get_frame(request: Request, run_id: str, file: str) -> FileResponse:
+    path = publish.frame_file(request.app.state.settings, run_id, file)
+    if path is None:
+        raise HTTPException(404, "unknown frame")
+    return FileResponse(path, media_type="image/jpeg")
 
 
 class UnpublishBody(BaseModel):
