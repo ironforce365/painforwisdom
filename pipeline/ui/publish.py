@@ -9,10 +9,11 @@ import sys
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import quote
 
 from pipeline import publishing_config, runtime
 from pipeline.publish import blog, package, post_text, specs, video_meta
-from pipeline.ui import launcher, runs
+from pipeline.ui import launcher, picture, runs
 from pipeline.ui.settings import Settings
 
 PUBLISHER_DIED = "publisher died before recording a result"
@@ -141,6 +142,14 @@ def _input_video(rd: Path, rec: dict) -> Optional[Path]:
     return path if path and launcher.input_kind(path.name) == "video" else None
 
 
+def _recorded_video(rd: Path, rec: dict) -> Optional[Path]:
+    """`_input_video`, else the video the run was launched on though it is gone: the reason can then name it."""
+    found, path = _input_video(rd, rec), rec["input"].get("path")
+    if found or not path or launcher.input_kind(Path(str(path)).name) != "video":
+        return found
+    return runtime.PROJECT_ROOT / str(path)
+
+
 def _mmddyy(path: Optional[str]) -> str:
     """The date in the input's name; date_from_filename would answer today for an undated one."""
     if not path or not _DATED.search(Path(path).name):
@@ -173,7 +182,6 @@ def _wordpress_package(rd: Path, rec: dict, config: dict, source: tuple[str, str
 def _blog_package(rd: Path, rec: dict, source: tuple[str, str]) -> dict:
     title, body = source
     meta = _read_json(rd / "wordpress-draft" / "meta.json")
-    featured = next(iter(sorted((rd / "wordpress-draft").glob("featured.*"))), None)
     url, path = meta.get("youtube_url"), rec["input"].get("path")
     date = meta.get("video_date") or (runtime.date_from_filename(path) if path and _DATED.search(Path(path).name) else "")
     return blog.new_package(
@@ -181,7 +189,7 @@ def _blog_package(rd: Path, rec: dict, source: tuple[str, str]) -> dict:
         tags=_strs(meta.get("tags")) or ["painforwisdom"], date=date[:10] if isinstance(date, str) else "",
         youtube_url=url if isinstance(url, str) and not package.validate_fields(
             {"field_specs": {"youtube_url": specs.BLOG["youtube_url"]}}, {"youtube_url": url}) else "",
-        notion_blog_page_id=meta.get("notion_blog_page_id", ""), image=featured.resolve() if featured else None)
+        notion_blog_page_id=meta.get("notion_blog_page_id", ""), image=picture.automatic_file(rd))
 
 
 def _blog_summary(post_md: str) -> str:
@@ -255,8 +263,32 @@ def prepare(settings: Settings, run_id: str, target: str) -> dict:
         package.release_lock(rd, target)
 
 
-def save(settings: Settings, run_id: str, target: str, fields: dict, from_version: Optional[str]) -> dict:
+def frames(settings: Settings, run_id: str) -> dict:
+    """The frames the blog post's picture can be cut from, and the edit saved now (None: the automatic picture)."""
+    rd = runs.run_dir(settings.processed_root, run_id)
+    if rd is None:
+        raise PublishError(404, {"detail": "unknown run"})
+    rec = runs._record(rd, None)
+    got = picture.state(rd, _recorded_video(rd, rec), rec["status"] in runs.ACTIVE)
+    if got["state"] != "ready":
+        return got
+    base = f"/api/runs/{quote(run_id, safe='')}/publish/{picture.TARGET}/frames"
+    listed = [{**f, "url": f"{base}/{quote(f['file'], safe='')}"} for f in got["frames"]["frames"]]
+    return {"state": "ready", "frames": {**got["frames"], "frames": listed},
+            "current": picture.current(package.read(rd, picture.TARGET))}
+
+
+def frame_file(settings: Settings, run_id: str, name: str) -> Optional[Path]:
+    rd = runs.run_dir(settings.processed_root, run_id)
+    return picture.frame_file(rd, name) if rd is not None else None
+
+
+def save(settings: Settings, run_id: str, target: str, fields: dict, from_version: Optional[str], *,
+         image: Any = None) -> dict:
     """Write the edited fields without publishing. A failed package stays failed until it is published again.
+
+    `image` changes the blog post's picture in the same write (`picture.apply`); None leaves it as it is. It is
+    looked at last, under the lock: whatever refuses the save, neither the picture nor the package has changed.
 
     `from_version` is the `version` of the package the form was loaded from. The form sends every field, so a save
     from an older package would put its stale fields back: it is refused with 409 and nothing is written."""
@@ -283,7 +315,13 @@ def save(settings: Settings, run_id: str, target: str, fields: dict, from_versio
         if pkg["status"] == "published":
             raise _already_published(pkg)
         _same_version(pkg, from_version)
-        return versioned(package.write(rd, {**pkg, "fields": {**pkg["fields"], **fields}}))
+        edited = {**pkg, "fields": {**pkg["fields"], **fields}}
+        if image is not None:
+            try:
+                edited["assets"] = picture.apply(rd, target, pkg.get("assets", []), image)
+            except picture.PictureError as exc:
+                raise PublishError(400, {"detail": str(exc)}) from exc
+        return versioned(package.write(rd, edited))
     finally:
         package.release_lock(rd, target)
 

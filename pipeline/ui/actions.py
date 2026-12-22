@@ -16,7 +16,7 @@ from urllib.parse import quote
 
 from pipeline import hitl, runtime
 from pipeline.publish import package
-from pipeline.ui import launcher, preview, publish, runs
+from pipeline.ui import launcher, picture, preview, publish, runs
 from pipeline.ui.settings import Settings
 
 STOP_GRACE_S = 5.0
@@ -82,7 +82,10 @@ def _restart_blocker(rd: Path, rec: dict) -> Optional[str]:
 
 
 def _publish_blocker(rd: Path) -> Optional[str]:
-    """A publisher is writing this run's package: a retry's node would race it. A dead one reads failed here."""
+    """A publisher is writing this run's package, or the console its frames: a retry's node would race either.
+    A dead publisher reads failed here."""
+    if picture.extracting(rd):
+        return "the candidate frames are being extracted: wait for it to finish"
     for target in package.NODE_DIRS:
         pkg = publish.reconcile(rd, target)
         if pkg and pkg["status"] in publish.BUSY:
