@@ -1,0 +1,3 @@
+#!/bin/sh
+# Stand-in for the compose health check `curl -fsS <url>`.
+exec wget -q -O - "$2"
