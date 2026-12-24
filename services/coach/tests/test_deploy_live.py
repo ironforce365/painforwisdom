@@ -1,7 +1,9 @@
 """deploy-live.sh and coach-compose.sh with docker, curl, systemctl, ip and sleep stubbed.
 
-The docker stub keeps a registry, the host's images, the volumes and what runs in one JSON
-file, so a test asserts on the outcome (what runs, `current`, folders) and on the logged calls.
+The docker stub keeps a registry, the host's images, the volumes, what runs and the ports it
+publishes in one JSON file, so a test asserts on the outcome (what runs, `current`, folders) and
+on the logged calls. The ss stub lists those ports and the `listeners` a test adds. With
+`real_docker` set, `docker compose config` is the real one, which only parses files.
 """
 from __future__ import annotations
 
@@ -94,6 +96,16 @@ if args[0] == "cp":
 if args[0] == "rm":
     s["containers"].remove(args[1].removeprefix("cid-"))
     end(0)
+if args[:2] == ["ps", "--quiet"]:
+    port = args[-1].removeprefix("publish=").removesuffix("/tcp")
+    end(0, "\n".join(n for n, c in s["published"].items() if port in [p for _, p in c["ports"]]))
+if args[0] == "inspect":
+    end(0, json.dumps([{
+        "Name": "/" + name,
+        "Config": {"Labels": {"com.docker.compose." + k: v for k, v in s["published"][name]["labels"].items()}},
+        "NetworkSettings": {"Ports": {"9999/tcp": None, "8800/tcp": [
+            {"HostIp": ip, "HostPort": port} for ip, port in s["published"][name]["ports"]]}},
+    } for name in args[1:]]))
 if args[0] == "compose":
     env_files = [Path(args[i + 1]) for i, a in enumerate(args) if a == "--env-file"]
     release = Path(args[args.index("-f") + 1])
@@ -102,6 +114,8 @@ if args[0] == "compose":
         env.update(l.split("=", 1) for l in path.read_text().splitlines() if "=" in l)
     env.update({k: os.environ[k] for k in ("COACH_IMAGE", "COACH_MEM0_IMAGE") if k in os.environ})
     rest = args[args.index("-f") + 2:]
+    if rest[0] == "--profile":
+        rest = rest[2:]
     services = ["mem0-postgres", "mem0-api", "coach-agent", "telegram-bot", "monitor"]
     if rest[0] == "config" and s.get("real_docker"):
         os.execv(s["real_docker"], ["docker", *args])
@@ -111,11 +125,19 @@ if args[0] == "compose":
         if "json" in rest:  # shell before env file, empty means the default
             value = lambda key, default="": os.environ.get(key, env.get(key)) or default
             bind = lambda key, target: {"type": "bind", "source": value(key), "target": target}
-            port = {"target": 8800, "published": value("COACH_AGENT_PORT", "8800")}
+            port = {"target": 8800, "published": value("COACH_AGENT_PORT", "8800"), "protocol": "tcp"}
+            ports = [port | {"host_ip": ip} for ip in ("127.0.0.1", value("COACH_AGENT_BRIDGE_IP", "172.17.0.1"))]
+            if "--project-directory" in args:  # check_env_file.py; plain lines read the same
+                names = [k.removeprefix("SET_") for k in json.loads(release.read_text())
+                         ["services"]["env-check"]["environment"] if k.startswith("SET_")]
+                end(0, json.dumps({"services": {"env-check": {"environment": {
+                    k: v for n in names for k, v in ((f"SET_{n}", "1" * (n in env)), (f"GOT_{n}", env.get(n, "")))}}}}))
             end(0, json.dumps({"secret": "hunter2", "services": {
-                "coach-agent": {"ports": [] if s.get("no_ports") else [port, port], "volumes": [
+                "coach-agent": {"ports": [] if s.get("no_ports") else ports, "volumes": [
                     bind("VAULT_HOST_PATH", "/vault"), bind("COACH_CORPUS_HOST_PATH", "/corpus"),
                     {"type": "volume", "source": "coach_data", "target": "/data"}]},
+                "monitor": {"ports": [{"target": 8810, "published": value("COACH_MONITOR_PORT", "8810"),
+                                       "protocol": "tcp", "host_ip": "127.0.0.1"}]},
                 "telegram-bot": {"volumes": [bind("COACH_ACCESS_HOST_PATH", "/app/access.json")]}}}))
         source = env.get("COACH_ACCESS_HOST_PATH", "/state/access.json")
         if "--no-path-resolution" not in rest:
@@ -129,6 +151,8 @@ if args[0] == "compose":
             end(1, err="port is already allocated")
         if version not in s["stale"]:
             s["running"] = version
+            port = os.environ.get("COACH_AGENT_PORT", env.get("COACH_AGENT_PORT")) or "8800"
+            s["published"]["agent-1"] = agent(args[args.index("-p") + 1], port)
         end(0)
     if rest[0] == "ps":
         dead = s["dead"].get(s["running"], {})
@@ -136,6 +160,14 @@ if args[0] == "compose":
     if rest[0] == "logs":
         end(0, "agent log line")
 end(99, err=f"docker stub: unexpected {args}")
+'''
+
+SS = r'''
+import json, os, sys
+s = json.load(open(os.environ["STUB_STATE"]))
+if s.get("ss_fails"): sys.exit(1)
+for a in s["listeners"] + [":".join(p) for c in s["published"].values() for p in c["ports"]]:
+    print(f"LISTEN 0      4096   {a:>30}      0.0.0.0:*")
 '''
 
 CURL = """#!/bin/sh
@@ -152,6 +184,12 @@ def write_health(state_path: Path, state: dict) -> None:
         answer.unlink(missing_ok=True)
     else:
         answer.write_text(json.dumps({"status": "ok"} | ({"version": running} if running != "old" else {})))
+
+
+def agent(project: str, port: str, ips: tuple = ("127.0.0.1", "172.17.0.1"), **labels: str) -> dict:
+    """A container of the docker stub that publishes `port`: the coach agent unless told otherwise."""
+    return {"labels": {"project": project, "service": "coach-agent", "oneoff": "False", **labels},
+            "ports": [[ip, port] for ip in ips]}
 
 
 def digest(name: str, version: str, salt: str = "") -> str:
@@ -185,14 +223,16 @@ class Host:
         self.bin = tmp / "bin"
         self.bin.mkdir()
         self._stub("docker", f"#!{sys.executable} -S\n{DOCKER}".replace(
-            "def end(", inspect.getsource(write_health) + "\ndef end(", 1))
+            "def end(", inspect.getsource(write_health) + inspect.getsource(agent) + "\ndef end(", 1))
+        self._stub("ss", f"#!{sys.executable} -S\n{SS}")
         self._stub("curl", CURL)
         self._stub("systemctl", '#!/bin/sh\necho "systemctl $*" >> "$STUB_LOG"\n')
         self._stub("git", '#!/bin/sh\necho "git $*" >> "$STUB_LOG"\nexit 1\n')
         self._stub("sleep", '#!/bin/sh\necho "sleep $*" >> "$STUB_LOG"\n')
         self._stub("ip", '#!/bin/sh\necho "3: docker0    inet ${STUB_IP:-172.17.0.1}/16 scope global docker0"\n')
 
-        self.set(registry={}, volumes=VOLUMES, running="old", ups=[], up_fails=[], unhealthy=[],
+        self.set(registry={}, volumes=VOLUMES, running="old", ups=[], listeners=[],
+                 published={"agent-1": agent("coach", "8800")}, up_fails=[], unhealthy=[],
                  stale=[], dead={}, containers=[],
                  images=[{"repo": r, "tag": "latest", "digest": digest(r, ""), "id": digest(r, "id"),
                           "version": "old"} for r in OLD_SCHEME])
@@ -439,7 +479,7 @@ def test_init_allows_missing_volumes(host: Host) -> None:
 @pytest.mark.parametrize("env_text, env, message", [
     (None, {}, "missing env file"),
     ("X=1\n", {}, "COACH_API_TOKEN is not set"),
-    ("COACH_API_TOKEN=t\n", {"STUB_IP": "10.0.0.1"}, "COACH_AGENT_BRIDGE_IP=172.17.0.1 is not assigned"),
+    ("COACH_API_TOKEN=t\n", {"STUB_IP": "10.0.0.1"}, "not assigned to any local interface"),
     ("COACH_API_TOKEN=t\nCOACH_ACCESS_HOST_PATH=./access.json\n", {}, "is a relative path"),
     ("COACH_API_TOKEN=t\nCOACH_ACCESS_HOST_PATH=../../access.json\n", {}, "is a relative path"),
 ])
@@ -470,8 +510,8 @@ def test_bind_mount_target_must_exist_and_be_the_right_kind(
         target.write_text("") if kind == "directory" else target.mkdir()
     r = host.deploy("v1.2.3", *init)
     _refused_before_up(host, r, "v1.2.2")
-    assert f"{key} is '{target}', which is not an existing {kind}" in r.stderr
-    assert "hunter2" not in r.stdout + r.stderr
+    assert f"{key} does not name an existing {kind}" in r.stderr
+    assert "hunter2" not in r.stdout + r.stderr and str(target) not in r.stdout + r.stderr
     assert host.folders == {"v1.2.2"} and host.history == ["v1.2.2"]
     assert target.exists() is (wrong == "wrong kind")
 
@@ -933,12 +973,161 @@ def test_real_compose_config_gives_the_paths_that_are_checked(host: Host) -> Non
     host.write_env(VAULT_HOST_PATH=f"'{host.tmp}/no vault #1'")
     r = host.deploy("v1.2.3")
     _refused_before_up(host, r, None)
-    assert f"VAULT_HOST_PATH is '{host.tmp}/no vault #1', which is not an existing directory" in r.stderr
+    assert "VAULT_HOST_PATH does not name an existing directory" in r.stderr and "no vault" not in r.stderr
     host.write_env(COACH_ACCESS_HOST_PATH="~/access.json")
     r = host.deploy("v1.2.3")
     _refused_before_up(host, r, None)
-    assert f"COACH_ACCESS_HOST_PATH is '{host.env['HOME']}/access.json'" in r.stderr
+    assert "COACH_ACCESS_HOST_PATH does not name an existing regular file" in r.stderr
+    (home := Path(host.env["HOME"])).mkdir()
+    (home / "access.json").write_text("{}")
+    assert host.deploy("v1.2.3").returncode == 0  # so `~` was the home
+    host.clear()
     host.write_env()
     r = host.deploy("v1.2.3", COACH_CORPUS_HOST_PATH="/nowhere/corpus")
+    assert r.returncode != 0 and host.state["ups"] == []
+    assert "COACH_CORPUS_HOST_PATH does not name an existing directory" in r.stderr
+    assert "nowhere" not in r.stderr
+
+
+# ---- the env file as systemd reads it ------------------------------------------------
+
+@pytest.mark.parametrize("line, name", [
+    ("COACH_ACCESS_HOST_PATH={path} # MARKER", "COACH_ACCESS_HOST_PATH"),
+    ("COACH_ACCESS_HOST_PATH=$HOME/MARKER.json", "COACH_ACCESS_HOST_PATH"),
+    ("COACH_AGENT_PORT=9000 # MARKER", "COACH_AGENT_PORT"),
+    ("export COACH_AGENT_PORT=9000", "COACH_AGENT_PORT"),
+    ("COACH_AGENT_PORT: 9000", "COACH_AGENT_PORT"),
+    ("COACH_AGENT_BRIDGE_IP: 172.17.0.1", "COACH_AGENT_BRIDGE_IP"),
+])
+@pytest.mark.parametrize("in_shell", [False, True])
+def test_a_line_the_watchdog_would_read_differently_is_refused(
+        host: Host, line: str, name: str, in_shell: bool) -> None:
+    host.set(real_docker=_real_compose())
+    host.ship("1.2.2")
+    host.clear()
+    host.publish("1.2.3")
+    host.write_env(line.format(path=host.paths["COACH_ACCESS_HOST_PATH"]))
+    good = {"COACH_AGENT_PORT": "8800", "COACH_AGENT_BRIDGE_IP": "172.17.0.1",
+            "COACH_ACCESS_HOST_PATH": str(host.paths["COACH_ACCESS_HOST_PATH"])}
+    r = host.deploy("v1.2.3", **({name: good[name]} if in_shell else {}))
+    _refused_before_up(host, r, "v1.2.2")
+    assert f"line 5 of {host.env_file}" in r.stderr and f"for {name}." in r.stderr
+    assert "Accepted: NAME=value" in r.stderr
+    assert "MARKER" not in r.stdout + r.stderr and "9000" not in r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("line", [
+    'OPENAI_API_KEY="MARKER',                       # compose cannot parse the file
+    "MARKER is not an assignment",
+    "COACH_AGENT_PORT=MARKER",                      # both read it; compose refuses the port
+    "COACH_MONITOR_PORT=MARKER",
+    "COACH_AGENT_BRIDGE_IP=MARKER",
+    "VAULT_HOST_PATH=/MARKER",
+    "VAULT_HOST_PATH=./MARKER",
+    "VAULT_HOST_PATH=/a:/MARKER:/c:/d",
+    "VAULT_HOST_PATH=MARKER",                       # a named volume
+])
+def test_no_refusal_shows_a_value_of_the_env_file(host: Host, line: str) -> None:
+    host.set(real_docker=_real_compose())
+    host.publish("1.2.3")
+    host.write_env(line)
+    r = host.deploy("v1.2.3")
     _refused_before_up(host, r, None)
-    assert "COACH_CORPUS_HOST_PATH is '/nowhere/corpus'" in r.stderr
+    assert "FAIL: " in r.stderr
+    assert "MARKER" not in r.stdout + r.stderr and "fake-test-token" not in r.stdout + r.stderr
+
+
+# ---- the agent port is in use --------------------------------------------------------
+
+HEALTH_SETTINGS = [{}, {"COACH_HEALTH_URL": "http://127.0.0.1:7/health"}]
+
+
+@pytest.mark.parametrize("env", HEALTH_SETTINGS)
+@pytest.mark.parametrize("real", [False, True])
+@pytest.mark.parametrize("lines", [
+    ["COACH_AGENT_PORT=8810"], ["COACH_AGENT_PORT=9901", "COACH_MONITOR_PORT=9901"],
+    ["COACH_AGENT_PORT=9901", "COACH_MONITOR_PORT=9900-9902"]])
+def test_the_port_of_another_service_is_refused(host: Host, lines: list[str], real: bool, env: dict) -> None:
+    if real:
+        host.set(real_docker=_real_compose())
+    host.ship("1.2.2")
+    host.clear()
+    host.publish("1.2.3")
+    host.write_env(*lines)
+    r = host.deploy("v1.2.3", **env)
+    _refused_before_up(host, r, "v1.2.2")
+    assert "COACH_AGENT_PORT is also the port of the service monitor" in r.stderr
+
+
+@pytest.mark.parametrize("env", HEALTH_SETTINGS)
+@pytest.mark.parametrize("address, conflict", [
+    ("127.0.0.1", True), ("172.17.0.1", True), ("0.0.0.0", True), ("*", True), ("[::]", True),
+    ("0.0.0.0%docker0", True), ("[::ffff:127.0.0.1]", True),
+    ("192.0.2.7", False), ("127.0.0.2", False), ("[::1]", False), ("[fe80::1]%eth0", False),
+])
+def test_a_port_with_a_foreign_listener_is_refused(host: Host, address: str, conflict: bool, env: dict) -> None:
+    host.ship("1.2.2")
+    host.clear()
+    host.publish("1.2.3")
+    host.write_env("COACH_AGENT_PORT=9901")
+    host.set(listeners=[f"{address}:9901", "0.0.0.0:99010", "127.0.0.1:19901"])
+    r = host.deploy("v1.2.3", **env)
+    if conflict:
+        _refused_before_up(host, r, "v1.2.2")
+        assert "already listens on the port in COACH_AGENT_PORT" in r.stderr.replace("\n     ", "")
+        assert "9901" not in r.stdout + r.stderr
+    else:
+        assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_a_foreign_listener_on_the_bridge_address_of_the_env_file_is_refused(host: Host) -> None:
+    host.publish("1.2.3")
+    host.write_env("COACH_AGENT_BRIDGE_IP=172.18.0.1", "COACH_AGENT_PORT=9901")
+    host.set(listeners=["172.18.0.1:9901"])
+    _refused_before_up(host, host.deploy("v1.2.3", STUB_IP="172.18.0.1"), None)
+    host.set(listeners=["172.17.0.1:9901"])
+    assert host.deploy("v1.2.3", STUB_IP="172.18.0.1").returncode == 0
+
+
+@pytest.mark.parametrize("ips", [("127.0.0.1", "172.17.0.1"), ("127.0.0.1",), ("0.0.0.0", "::")])
+def test_the_port_the_current_agent_holds_is_accepted(host: Host, ips: tuple) -> None:
+    host.write_env("COACH_AGENT_PORT=9901")
+    host.set(published={"agent-1": agent("coach", "9901", ips)})
+    host.ship("1.2.3")
+
+
+@pytest.mark.parametrize("labels", [{"service": "monitor"}, {"project": "other"}, {"oneoff": "True"}])
+def test_a_port_published_by_another_container_is_refused(host: Host, labels: dict) -> None:
+    stray = {"project": "coach", "port": "9901"} | labels
+    host.publish("1.2.3")
+    host.write_env("COACH_AGENT_PORT=9901")
+    host.set(published={"agent-1": agent("coach", "8800"), "stray-1": agent(**stray)})
+    r = host.deploy("v1.2.3")
+    _refused_before_up(host, r, None)
+    assert "already published by the container stray-1" in r.stderr
+    host.set(published={"stray-1": agent(**stray, ips=("192.0.2.7",))})
+    assert host.deploy("v1.2.3").returncode == 0
+
+
+def test_the_agent_does_not_excuse_a_listener_on_an_address_it_does_not_hold(host: Host) -> None:
+    host.publish("1.2.3")
+    host.set(published={"agent-1": agent("coach", "8800", ("127.0.0.1",))}, listeners=["172.17.0.1:8800"])
+    _refused_before_up(host, host.deploy("v1.2.3"), None)
+
+
+@pytest.mark.parametrize("env", HEALTH_SETTINGS)
+@pytest.mark.parametrize("how", ["missing", "fails"])
+def test_the_port_check_fails_closed_without_ss(host: Host, how: str, env: dict) -> None:
+    host.publish("1.2.3")
+    if how == "fails":
+        host.set(ss_fails=True)
+    else:  # every other tool of the host, so that its own ss cannot be found
+        (host.bin / "ss").unlink()
+        for folder in filter(os.path.isdir, os.environ["PATH"].split(os.pathsep)):
+            for tool in os.listdir(folder):
+                if tool != "ss" and not os.path.lexists(host.bin / tool):
+                    (host.bin / tool).symlink_to(Path(folder) / tool)
+        env = {**env, "PATH": str(host.bin)}
+    r = host.deploy("v1.2.3", **env)
+    _refused_before_up(host, r, None)
+    assert "cannot check that the port of coach-agent is free" in r.stderr

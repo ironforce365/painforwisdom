@@ -5,6 +5,7 @@ Temporary release folders; docker, systemctl and sleep are stubs that log their 
 from __future__ import annotations
 
 import fcntl
+import json
 import os
 import shutil
 import subprocess
@@ -13,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from scripts import check_env_file
 from watchdog import runner
 from watchdog.logic import Action, WatchdogState
 
@@ -267,6 +269,38 @@ def test_the_agent_is_probed_on_the_port_of_the_env_file(env, want):
         [sys.executable, "-c", "from watchdog import runner; print(runner.AGENT_DEEP_URL)"],
         env=base | {"PYTHONPATH": str(COACH)} | env, capture_output=True, text=True, check=True).stdout
     assert out.strip() == want
+
+
+@pytest.mark.parametrize("line, port", [
+    ("", "8800"), ("COACH_AGENT_PORT=", "8800"), ("COACH_AGENT_PORT=9901", "9901"), ("COACH_AGENT_PORT='9901'", "9901"),
+    ("export COACH_AGENT_PORT=9901", None), ("COACH_AGENT_PORT: 9901", None), ("COACH_AGENT_PORT=9901 # moved", None),
+])
+def test_one_env_file_gives_the_probe_and_every_heal_the_deployed_port(tmp_path, line, port):
+    """The unit's environment is what systemd reads from the file, not what a test sets."""
+    if not shutil.which("docker") or subprocess.run(["docker", "compose", "version"], capture_output=True).returncode:
+        pytest.skip("docker compose is not installed")
+    env_file = tmp_path / "coach.env"
+    env_file.write_text(f"VAULT_HOST_PATH=/v\nCOACH_CORPUS_HOST_PATH=/c\nCOACH_ACCESS_HOST_PATH=/a\n{line}\n")
+    release = _make_release(tmp_path / "releases", "v0.0.1")
+    accepted = subprocess.run([sys.executable, "-I", str(COACH / "scripts/check_env_file.py"), str(env_file)],
+                              capture_output=True).returncode == 0
+    assert accepted is (port is not None)
+
+    host = {k: v for k, v in os.environ.items() if not k.startswith(("COACH_", "COMPOSE_"))}
+    host |= {"COACH_ENV_FILE": str(env_file), "COACH_RELEASES_DIR": str(tmp_path / "releases")}
+    unit = host | check_env_file.systemd_reads(env_file.read_bytes())
+
+    def compose_port(env: dict[str, str]) -> set[str]:
+        r = subprocess.run(["bash", str(COACH / "scripts/coach-compose.sh"), "--release", str(release),
+                            "config", "--format", "json"], env=env, capture_output=True, text=True)
+        return {p["published"] for p in json.loads(r.stdout)["services"]["coach-agent"]["ports"]} if r.stdout else set()
+
+    deployed = compose_port(host)
+    probe = subprocess.run([sys.executable, "-c", "from watchdog import runner; print(runner.AGENT_DEEP_URL)"],
+                           env=unit | {"PYTHONPATH": str(COACH)}, capture_output=True, text=True, check=True).stdout.strip()
+    same = deployed == compose_port(unit) and probe == f"http://localhost:{''.join(deployed)}/health/deep"
+    assert same is accepted  # the refused lines do break it
+    assert not accepted or deployed == {port}
 
 
 # --- the unit and its installer -----------------------------------------------
