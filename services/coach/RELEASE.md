@@ -183,8 +183,8 @@ services/coach/scripts/deploy-live.sh --rollback
 ```
 
 It deploys the newest version in `history` that is not `current` and not marked `abandoned`, through
-the same steps, and prints which one first. It needs no network while the images of that version are on the host. Then check
-`/health` as after a ship.
+the same steps, and prints which one first. It needs no network while the images of that version are
+on the host. Then check `/health` as after a ship.
 
 - Run twice, it returns to where it started. To go further back, name the version:
   `deploy-live.sh vX.Y.Z`. One that is no longer on the host is pulled again.
