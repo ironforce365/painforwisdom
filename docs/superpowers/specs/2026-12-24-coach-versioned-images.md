@@ -140,6 +140,13 @@ Goal: `services/coach/scripts/deploy-live.sh` runs a published version without g
 
 **Tests.** `tests/test_console_service.py` (repo root) tests both deploy scripts through one `Tree` fixture. Move the coach deploy's tests to `services/coach/tests/test_deploy_live.py`, rewritten with stubbed `docker`, `curl` and `systemctl`; keep every pipeline deploy test and its active-run coverage, moving a case to the pipeline script where only the coach script covered it.
 
+Cases the failure path must have, each checking the exit code, `current`, and which folders remain:
+
+- A new version fails its health check: the release `current` names runs again; only the new folder is gone.
+- A redeploy of the version `current` names fails: `current` still resolves, its compose file and `images.env` are there, nothing else is started, and `--rollback` then works.
+- `--rollback` fails: the release `current` names runs again, and the rollback target keeps its folder.
+- The first deploy fails with no `current`: non-zero exit, and the message names the way back in `RELEASE.md`.
+
 ## 6. Watchdog follows the release
 
 Goal: the host watchdog heals the version that was deployed, whatever the live checkout holds.
