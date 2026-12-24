@@ -91,6 +91,17 @@ def test_a_cap_stop_after_a_crash_exits_zero(world):
     assert "overloaded" in world.messages[-1] and "Cost cap reached" in world.messages[-1]
 
 
+def test_the_pre_summary_of_a_very_long_source_is_outside_the_cap(world, monkeypatch, capsys):
+    # On purpose: subscription billed. The call_llm calls after it are capped as usual.
+    pre_summaries = []
+    monkeypatch.setattr(poc_brief_v2, "_claude_p_focal", lambda *a: pre_summaries.append(a) or "digest")
+    world.sources["https://example.com/0"] = "x" * (poc_brief_v2.LOCAL_SUMMARY_THRESHOLD_CHARS + 1)
+    assert world.run(DAY1, "--max-cost-usd", "0.01", "--skip-themes", "theme-b,theme-c") == 0
+    assert len(pre_summaries) == 3  # two chunks and the merge
+    assert world.llm_calls == []
+    assert "spent 0.0000 USD, refused call: source summary" in capsys.readouterr().out
+
+
 def test_what_a_completed_call_counts():
     tokens = {"input_tokens": 10_000, "output_tokens": 1_000, "cache_read_tokens": 2_000, "cache_creation_tokens": 1_000}
     assert cost_cap.call_cost_usd({"cost_usd": 0.4, **tokens}, MODEL, 9.0) == 0.4

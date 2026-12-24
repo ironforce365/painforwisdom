@@ -16,7 +16,7 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
   (typical 0.42 to 0.60 USD for three sources), never measured. When the cap is hit the journal must
   show `Cost cap reached: cap ..., spent ..., refused call: ...` or `next brief not started`, and exit 0.
   Check: `journalctl --user -u painforwisdom-daily-brief.service --since -4d | grep -E 'Cost cap|Done'`
-  (the `Done` line has the spend of every run).
+  (the `Done` line has the spend of every run, without the `claude -p` pre-summaries of very long sources).
 - **Augment-research timer is enabled.** The installer never enables timers (kn-48b287e3);
   `OPERATIONS.md` §8 describes a daily 06:00 schedule. The daily-brief timer is enabled
   (`docs/investigations/2026-12-24-daily-brief-failing.md`).

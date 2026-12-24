@@ -1,8 +1,12 @@
 """Per-run cost cap of the daily brief (`--max-cost-usd`).
 
-`poc_brief_v2` sends every paid LLM call through `paid_call`. Inside `capped(guard)` a call whose
+`poc_brief_v2` sends each of its `call_llm` calls through `paid_call`. Inside `capped(guard)` a call whose
 worst case would pass the cap is refused before it is made. Without a guard nothing is limited, so
 the script's own `main()` runs as before.
+
+Not covered, on purpose: the `claude -p` pre-summary of a source over 500,000 characters (up to 5
+chunks and a merge). It is subscription billed, so it is neither checked nor added to the spend, and
+it runs before the first check of that source.
 """
 from __future__ import annotations
 
@@ -30,9 +34,9 @@ def worst_case_usd(model: str, system_prompt: str, user_message: str, max_tokens
 
 
 def call_cost_usd(result: Dict[str, Any], model: str, worst: float) -> float:
-    """What a completed call counts against the cap. This function is the whole counting rule.
+    """What a completed call counts against the cap. This function is the whole counting rule for call_llm.
 
-    call_llm reports 0.0 both when the price is unknown and for every subscription-billed call. Both
+    call_llm reports 0.0 both when the price is unknown and for each of its subscription-billed calls. Both
     count at API-equivalent prices, as in the console; without usable tokens, the worst case.
     """
     reported = result.get("cost_usd") or 0.0

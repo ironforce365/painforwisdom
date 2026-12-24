@@ -273,7 +273,8 @@ def main(argv: list[str] | None = None, today: date | None = None) -> int:
         "--max-cost-usd",
         type=float,
         default=1.0,
-        help="Cap per run: a paid call that could pass it is refused and the run stops (default $1.00).",
+        help="Cap per run: a paid call that could pass it is refused and the run stops (default $1.00). "
+             "The claude -p pre-summary of a very long source is not counted.",
     )
     parser.add_argument(
         "--count",
