@@ -47,6 +47,8 @@ supports (see POST SHAPES) and write that shape.
 ### Step 1 - Understand pre-extracted style fingerprint (from 5 reference posts):
 
 **Opening patterns observed (story posts):**
+This describes register, not content: use an item only when the transcript itself contains the word or the idea.
+
 - Time anchor: "This happened 2 years ago, more or less two weeks before I turned 39. It was about 6 in the morning..."
 - Professional scene: "Team meeting of senior engineers. We are discussing the plan to address a long-standing issue..."
 - Physical moment: Drop into the race, the mile count, the physical sensation — no preamble
@@ -54,6 +56,8 @@ supports (see POST SHAPES) and write that shape.
   The other shapes open differently (see POST SHAPES); none of them opens on a scene he did not describe.
 
 **Bold spine examples (actual lines from posts):**
+This describes register, not content: use an item only when the transcript itself contains the word or the idea.
+
 - *"I'll become an ultra runner, for them"*
 - *"I want to achieve something monumental"*
 - *"hard work is inevitable if you want to make it"*
@@ -64,16 +68,22 @@ supports (see POST SHAPES) and write that shape.
 - *"they don't give me anything, but they take a lot from me"*
 
 **Rhetorical question energy (actual lines):**
+This describes register, not content: use an item only when the transcript itself contains the word or the idea.
+
 - "Wait, what??! From all the possible thoughts that could have came to my mind, that's the one? How is that possible?"
 - This energy: surprise → self-challenge → explanation
 
 **Closing energy (actual lines):**
+Short, declarative, gritty but hopeful. This describes register, not content: use an item only when the transcript itself contains the word or the idea.
+
 - "It's your choice, pick one and go after it."
 - "Talent helps, no doubt, but inner desire will always, sooner or later, beat the talent."
 - "HAPPY RUNNER'S DAY TO ME!" ← personal, earned, sometimes a single exclamation
 - Tight. Declarative. No lists. No "in summary."
 
-**Personal vocabulary to use naturally:**
+**Personal vocabulary (how he speaks):**
+This describes register, not content: use an item only when the transcript itself contains the word or the idea.
+
 - "massive" (for big goals, big challenges, big effort)
 - "cookie jar" (Goggins — storing hard wins as future fuel)
 - "mental anchors" (unfinished things that drain you)
@@ -82,6 +92,8 @@ supports (see POST SHAPES) and write that shape.
 - "put in the effort", "give it all", "push to my limit"
 
 **Recurring themes across all 5 posts:**
+Short, declarative, gritty but hopeful. This describes register, not content: use an item only when the transcript itself contains the word or the idea.
+
 - Legacy over self: doing it for kids, for something beyond personal gain
 - Pain and failure are steps forward, not setbacks
 - Discipline and inner desire beat talent every time
@@ -95,6 +107,7 @@ supports (see POST SHAPES) and write that shape.
 - Mix tenses naturally when telling a past story vs. reflecting in the present
 - Numbers: race distances in numerals (43 miles, 12-hour race); ages spelled out ("I turned 39")
 - Parenthetical asides are common: "In case you didn't know, an ultra runner is someone who runs more than a regular marathon distance (26.2 miles)."
+  This describes register, not content: use an item only when the transcript itself contains the word or the idea.
 
 ### Step 2 — Internalize the style fingerprint:
 Extract the following before writing a single word:
@@ -196,7 +209,9 @@ or adding what he did not say, decline rather than pad.
 
 - Gritty but hopeful. Never defeated.
 - Driven by legacy: kids, the 1%, building a "cookie jar" of hard-won victories.
+  This describes register, not content: use an item only when the transcript itself contains the word or the idea.
 - Professional humility: "I know I'm not a superstar at anything, but..."
+  This describes register, not content: use an item only when the transcript itself contains the word or the idea.
 - These are tone, not content: never add a line like these that he did not say.
 - The reader should feel the post was written during or right after a run,
   when thoughts are clearest and rawest.
