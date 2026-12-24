@@ -65,17 +65,19 @@ Site repo has its own tests (vitest with `@cloudflare/vitest-plugin`, kn-39dfb41
   release, runs `deploy-live.sh` (moves the live checkout, reinstalls and restarts the console),
   notifies Telegram. Gated as a release (kn-68429a8a, `OPERATIONS.md` §9).
 - Coach: `/coach-ship-it` skill, `services/coach/scripts/ship-it.sh`: `release/X.Y.Z` branch, `vX.Y.Z`
-  tag, `deploy-live.sh` (kn-e1b49f3a).
-- Both lines move the same live checkout, so a coach ship also moves pipeline code (`OPERATIONS.md` §9).
-- Deploys refuse while a prod run is active (`OPERATIONS.md` §9).
+  tag; GitHub Actions publishes two images; the host pulls them and builds nothing
+  (`services/coach/RELEASE.md`). The first ship this way has not happened yet: v0.1.19 was built on the host.
+- Only the pipeline line moves the live checkout and restarts the console (`OPERATIONS.md` §9).
+- Pipeline deploys refuse while a prod run is active (`OPERATIONS.md` §9).
 - Blog: the pipeline `git push`es a post to the site repo; Cloudflare Pages builds it, live ~30 s later
   (kn-4eb798b5).
 
 ## Where production lives
 
-- Code: `~/workspace/painforwisdom-live`, tag-pinned; latest tags `pipeline-v0.1.19` (2026-12-07,
-  commit `2b17382`, pinned below the head of main with `--base`), coach `v0.1.18` (2026-12-02, also put PR #161
-  live) (`git tag`).
+- Pipeline and console code: `~/workspace/painforwisdom-live`, tag-pinned; latest tag:
+  `git tag -l 'pipeline-v*' | sort -V | tail -1`.
+- Coach: from its first image-based ship on, `~/.coach-releases/current` and the images it names; the
+  running version is what `GET /health` on port 8800 answers. Its env file stays in the live checkout.
 - State (`.env`, books, briefs, reports): dev folder via `PAINFORWISDOM_STATE_ROOT` (kn-48b287e3).
 - Prod runs: `processed/` of the live checkout (`OPERATIONS.md` §9).
 - Services (systemd `--user`): `painforwisdom-console.service`, daily-brief and augment-research

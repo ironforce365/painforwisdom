@@ -164,6 +164,24 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
 
 ## Coach
 
+- **Coach ships as versioned images (decisions 2026-12-24): needs a coach ship, the first one by "First ship"
+  in `services/coach/RELEASE.md`.** The deploy was rehearsed in CI with small stand-in images, a local registry
+  and a stub `systemctl`; the real images were built and checked on GitHub's runner but never published.
+  Check at the first real ships:
+  - Publishing: the `coach-images.yml` run of the tag publishes both images and writes both digests to its
+    summary. Open risks: the registry's limit of 10 minutes per upload, for a layer of 7.57 GB unpacked, and what the
+    registry answers for a package that does not exist yet. `publish-images.sh` takes only "not found" as "not
+    published"; any other answer stops it, and the script then needs a fix and a new version.
+  - Package visibility: whether the two new packages start public. If not, the first pull fails and the owner
+    makes them public ("First ship" step 6).
+  - First pull: its time and size. Measured on the runner: 4.23 GB (coach) and 104 MB (mem0) compressed,
+    13.1 GB and 465 MB on disk. Compare `df -h` before and after.
+  - Layer reuse: a second ship with an unchanged `requirements.txt` downloads only small layers. A new upstream
+    `python:3.11-slim` breaks this once.
+  - A real rollback: after the second ship, `deploy-live.sh --rollback` works without a download, `/health`
+    answers the older version, and users' memories are intact.
+  - Watchdog path: `painforwisdom-coach-watchdog.service` is active under the real systemd, runs from
+    `~/.coach-releases/current`, and runs the new release's code after the next ship.
 - **Coach agent loop trim (task t-95738b2e, decisions 2026-12-09): needs a coach ship, then a look at
   production.** Tested only with a stand-in agent CLI and fake retrieval. Check after the ship:
   - `agent_roundtrips=<n>` on `perf step=agent_stream` and `step=agent_total` lines: its spread (mostly
