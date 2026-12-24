@@ -193,4 +193,4 @@ uvloop==0.24.0 ; python_full_version < '3.12' and platform_machine == 'x86_64' a
 watchfiles==1.3.0 ; python_full_version < '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux'
 websockets==17.4 ; python_full_version < '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux'
 wrapt==2.5.2 ; python_full_version < '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux'
-yarl==1.25.1 ; python_full_version < '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux'
+yarl==1.25.0 ; python_full_version < '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux'
