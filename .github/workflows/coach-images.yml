@@ -1,0 +1,165 @@
+name: Coach images
+
+# Builds, checks and publishes the coach and mem0 images: a push of tag vX.Y.Z builds each one
+# once and publishes it; a pull request that touches what they are made of builds and checks only.
+# ship-it.sh waits for this workflow by its file name. Design:
+# docs/superpowers/specs/2026-12-24-coach-versioned-images.md, section 4.
+
+on:
+  push:
+    # The whole tag must match, so pipeline-v* does not.
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+  pull_request:
+    paths:
+      - services/coach/Dockerfile
+      - services/coach/mem0-server/Dockerfile
+      - services/coach/requirements.txt
+      - services/coach/mem0-server/requirements.txt
+      - services/coach/.dockerignore
+      - .github/workflows/coach-images.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: coach-images-${{ github.ref }}
+  # A publish is never cut off half way.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  COACH_IMAGE_REPO: ghcr.io/ironforce365/painforwisdom-coach
+  # One plain manifest per image, so the pushed digest is the image's own.
+  BUILDX_NO_DEFAULT_ATTESTATIONS: "1"
+
+defaults:
+  run:
+    shell: bash  # with pipefail
+
+jobs:
+  check:
+    name: build and check (no publish)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      # The steps with an & are the ones the publish job repeats.
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Version of this build
+        # Not the Dockerfile's default 0.0.0, so a lost build argument shows.
+        run: |
+          echo "VERSION=0.0.$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
+          echo "REVISION=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+
+      - &free-disk
+        name: Free disk space
+        # GitHub promises 14 GB; the coach image alone is about 13 GB.
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+            /usr/share/swift /opt/hostedtoolcache/CodeQL
+          df -h /
+          docker version --format 'docker {{.Server.Version}}'
+          docker info --format 'image store: {{.Driver}} {{.DriverStatus}}'
+
+      - &build
+        name: Build both images
+        # The default builder writes straight into Docker's image store: no second copy to load.
+        # The tag `cache` holds the last published image; without it everything is built.
+        run: |
+          build() {  # <repo> <context>
+            docker build --progress plain \
+              --cache-from "type=registry,ref=$1:cache" --cache-to type=inline \
+              --build-arg "COACH_VERSION=$VERSION" --build-arg "COACH_REVISION=$REVISION" \
+              --tag "$1:v$VERSION" "$2"
+          }
+          build "$COACH_IMAGE_REPO" services/coach
+          df -h /
+          build "$COACH_IMAGE_REPO-mem0" services/coach/mem0-server
+          df -h /
+          docker image ls
+          docker history --format '{{.Size}}\t{{.CreatedBy}}' "$COACH_IMAGE_REPO:v$VERSION"
+
+      - &check-both
+        name: Check versions, labels and contents
+        run: |
+          label() { docker image inspect --format "{{index .Config.Labels \"org.opencontainers.image.$2\"}}" "$1"; }
+          # name==version, one spelling per name. Left out: comments, markers, extras, setuptools
+          # (pip freeze omits it) and the project itself (frozen as an editable install).
+          pins() {
+            sed -E 's/[[:space:]]*;.*//; s/\[[^]]*\]//' | grep -vE '^(#|$|-e )' \
+              | awk -F== '{ n = tolower($1); gsub(/[-_.]+/, "-", n); if (n != "setuptools") print n "==" $2 }' | sort
+          }
+          check() {  # <image> <requirements.txt>
+            echo "==> $1"
+            test "$(label "$1" version)" = "$VERSION"
+            test "$(label "$1" revision)" = "$REVISION"
+            test "$(label "$1" source)" = "https://github.com/ironforce365/painforwisdom"
+            docker run --rm --network none "$1" pip freeze > "$RUNNER_TEMP/freeze.txt"
+            pins < "$2" > "$RUNNER_TEMP/want.txt"
+            pins < "$RUNNER_TEMP/freeze.txt" > "$RUNNER_TEMP/have.txt"
+            test -s "$RUNNER_TEMP/want.txt"
+            diff "$RUNNER_TEMP/want.txt" "$RUNNER_TEMP/have.txt"
+            echo "labels right, $(wc -l < "$RUNNER_TEMP/have.txt") packages as locked"
+            env_files="$(docker run --rm --network none "$1" find /app -name '.env*' ! -name .env.template)"
+            test -z "$env_files" || { echo "::error::env file in $1: $env_files"; exit 1; }
+          }
+          coach="$COACH_IMAGE_REPO:v$VERSION"
+          mem0="$COACH_IMAGE_REPO-mem0:v$VERSION"
+          check "$coach" services/coach/requirements.txt
+          check "$mem0" services/coach/mem0-server/requirements.txt
+          # The deploy copies these out of the image.
+          docker run --rm --network none "$coach" sh -ec '
+            test -f /app/docker-compose.yml
+            for d in scripts watchdog systemd; do test -n "$(ls -A "/app/$d")"; done'
+          docker run --rm --network none "$mem0" python -c 'import mem0; print("import mem0:", mem0.__version__)'
+
+      - &check-health
+        name: The agent answers its version
+        run: |
+          docker run -d --name coach-check --network none \
+            -e COACH_API_ALLOW_OPEN=1 -e OPENAI_API_KEY=dummy -e CLAUDE_CODE_OAUTH_TOKEN=dummy \
+            -e MEM0_API_URL=http://127.0.0.1:9 \
+            "$COACH_IMAGE_REPO:v$VERSION" uvicorn agent.service:app --host 127.0.0.1 --port 8800
+          for _ in $(seq 60); do
+            body="$(docker exec coach-check curl -fsS -m 5 http://127.0.0.1:8800/health 2>/dev/null)" && break
+            sleep 2
+          done
+          echo "/health: ${body:-no answer}"
+          if ! jq -e --arg v "$VERSION" '. == {status: "ok", version: $v}' <<<"${body:-null}"; then
+            docker logs --tail 60 coach-check
+            exit 1
+          fi
+          docker rm -f coach-check
+          df -h /
+
+  publish:
+    name: build, check and publish
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 80  # ship-it.sh waits 90
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # the release branches, for publish-images.sh
+          persist-credentials: false
+      - name: Version of this build
+        run: |
+          echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+          echo "REVISION=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+      - name: Log in to the registry
+        env:
+          TOKEN: ${{ github.token }}
+        run: docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<<"$TOKEN"
+      - name: Refuse a tag that may not be published
+        run: services/coach/scripts/publish-images.sh --check "$GITHUB_REF_NAME"
+      - *free-disk
+      - *build
+      - *check-both
+      - *check-health
+      - name: Publish
+        run: services/coach/scripts/publish-images.sh "$GITHUB_REF_NAME"
