@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
 # Install (or update) the coach watchdog as a systemd --user service.
 #
-# The unit runs watchdog/runner.py from the LIVE checkout (painforwisdom-live),
-# so a `git pull`/deploy there updates the watchdog on its next restart. This
-# script copies the unit file, reloads systemd, and (re)starts the service.
+# Run from the release folder: by deploy-live.sh after a healthy deploy, or by hand
+# as ~/.coach-releases/current/scripts/install-watchdog.sh. The unit runs
+# current/watchdog/runner.py. The restart is what moves the watchdog to the new
+# release: a running process keeps the old release's code.
+#
+# Env: COACH_RELEASES_DIR (default ~/.coach-releases), COACH_ENV_FILE (default
+# .env.coach in the live checkout). The unit itself names the default paths.
 set -euo pipefail
 
 UNIT_NAME="painforwisdom-coach-watchdog.service"
@@ -11,14 +15,20 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 UNIT_SRC="$SCRIPT_DIR/../systemd/$UNIT_NAME"
 UNIT_DIR="$HOME/.config/systemd/user"
 
-LIVE_DIR="${COACH_LIVE_DIR:-$HOME/workspace/painforwisdom-live}"
-if [[ ! -f "$LIVE_DIR/services/coach/watchdog/runner.py" ]]; then
-    echo "ERROR: $LIVE_DIR/services/coach/watchdog/runner.py not found." >&2
-    echo "Deploy a coach tag containing the watchdog to the live dir first." >&2
+RUNNER="${COACH_RELEASES_DIR:-$HOME/.coach-releases}/current/watchdog/runner.py"
+ENV_FILE="${COACH_ENV_FILE:-${COACH_LIVE_DIR:-$HOME/workspace/painforwisdom-live}/services/coach/.env.coach}"
+
+# Everything is checked before anything is installed.
+if [[ ! -f "$RUNNER" ]]; then
+    echo "ERROR: $RUNNER not found. Deploy a coach release first." >&2
     exit 1
 fi
-if [[ ! -f "$LIVE_DIR/services/coach/.env.coach" ]]; then
-    echo "ERROR: $LIVE_DIR/services/coach/.env.coach not found (unit EnvironmentFile)." >&2
+if [[ ! -f "$ENV_FILE" ]]; then
+    echo "ERROR: $ENV_FILE not found (Telegram token for the watchdog's alerts)." >&2
+    exit 1
+fi
+if [[ ! -f "$UNIT_SRC" ]]; then
+    echo "ERROR: $UNIT_SRC not found. Run this script from a release folder." >&2
     exit 1
 fi
 
@@ -28,6 +38,8 @@ systemctl --user daemon-reload
 systemctl --user enable "$UNIT_NAME"
 systemctl --user restart "$UNIT_NAME"
 sleep 2
-systemctl --user status "$UNIT_NAME" --no-pager | head -8
-echo
-echo "Watchdog installed. Logs: journalctl --user -u $UNIT_NAME -f"
+if ! systemctl --user is-active --quiet "$UNIT_NAME"; then
+    echo "ERROR: $UNIT_NAME is not running. See: journalctl --user -u $UNIT_NAME" >&2
+    exit 1
+fi
+echo "Watchdog installed and running. Logs: journalctl --user -u $UNIT_NAME -f"
