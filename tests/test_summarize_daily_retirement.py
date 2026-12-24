@@ -7,6 +7,7 @@ import re
 import sys
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -270,6 +271,50 @@ def test_pdf_parse_error_is_a_failed_source(monkeypatch, tmp_path):
     row = {"page_id": "p", "source_url": "https://example.com/a.pdf"}
     _, skipped = brief_writer.cluster_to_v2_dict(Cluster("t", "a", "v", [row]))
     assert skipped[0]["error"] == "PdfReadError: EOF marker not found"
+
+
+@pytest.mark.parametrize("pages", [[], ["", None, ""], ["\n"] * 300, ["page 1"]])
+def test_a_scanned_pdf_falls_back_to_the_source_url_and_is_counted_without_one(
+        world, monkeypatch, tmp_path, capsys, pages):
+    scanned = "https://example.com/scanned.pdf"
+    client = httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(200, content=b"%PDF")))
+    monkeypatch.setattr(fetcher, "PdfReader", lambda _: SimpleNamespace(
+        pages=[SimpleNamespace(extract_text=lambda text=text: text) for text in pages]))
+    monkeypatch.setattr(fetcher, "CACHE_DIR", tmp_path / "fetch-cache")
+    monkeypatch.setattr(brief_writer, "fetch_url",
+                        lambda url: fetcher.fetch(url, client=client) if url == scanned else world._fetch(url))
+    world.add("fallback", GOOD, alt=scanned)
+    world.add("scan-only", scanned)
+    for day in (DAY1, DAY2, DAY3):
+        world.pages["fallback"]["Status"] = "To Read/Listen"
+        assert world.run(day) == 0
+        assert world.pages["fallback"]["Status"] == "Summarized"
+    assert "FetchError: pypdf thin-extract: " in capsys.readouterr().out
+    assert world.pages["scan-only"]["Status"] == "To Read/Listen"
+    assert world.pages["scan-only"]["Reachable"] == "no"
+    assert not list((tmp_path / "fetch-cache").iterdir())
+
+
+def test_blank_local_text_fails_and_short_text_is_kept(monkeypatch, tmp_path):
+    monkeypatch.setattr(fetcher, "CACHE_DIR", tmp_path / "cache")
+    (tmp_path / "blank.txt").write_text(" \n\f\n")
+    (tmp_path / "short.txt").write_text("a short poem")
+    with pytest.raises(FetchError, match="no text"):
+        fetcher.fetch(str(tmp_path / "blank.txt"))
+    assert fetcher.fetch(str(tmp_path / "short.txt")) == "a short poem"
+
+
+def test_blank_cache_entries_of_older_runs_are_fetched_again(monkeypatch, tmp_path):
+    monkeypatch.setattr(fetcher, "CACHE_DIR", tmp_path / "cache")
+    monkeypatch.setattr(brief_writer, "CACHE_DIR", tmp_path / "cache")
+    (tmp_path / "cache").mkdir()
+    source = tmp_path / "source.txt"
+    source.write_text("real text")
+    slug = brief_writer._slug_for_source(str(source))
+    for blank in (tmp_path / "cache" / f"{slug}.txt", fetcher._cache_path(str(source))):
+        blank.write_text("\n\n\n")
+    brief_writer._ensure_source_cached(str(source))
+    assert (tmp_path / "cache" / f"{slug}.txt").read_text() == "real text"
 
 
 # Import names whose pip name differs by more than case; every other import is its own pip name.

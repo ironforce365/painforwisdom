@@ -46,7 +46,8 @@ def _ensure_source_cached(url: str) -> str:
         # cache, but this short-circuit bypassed it entirely. Sniff the head
         # and fall through to a clean re-fetch when the cache is binary.
         head = cache_file.read_bytes()[:_BINARY_SNIFF_LEN]
-        if not _looks_binary(head):
+        # Blank text, from before a scanned PDF counted as a failed fetch, is dropped too.
+        if not _looks_binary(head) and cache_file.read_text(errors="replace").strip():
             return slug
         cache_file.unlink()
     text = fetch_url(url)

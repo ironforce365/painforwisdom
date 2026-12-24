@@ -31,6 +31,7 @@ from pipeline.runtime import PROJECT_ROOT, STATE_ROOT
 _PDFTOTEXT = shutil.which("pdftotext")
 _EBOOK_CONVERT = shutil.which("ebook-convert")
 _EXTRACT_TIMEOUT_S = 600
+_MIN_EXTRACT_CHARS = 200
 
 try:
     import trafilatura
@@ -99,6 +100,14 @@ def _looks_binary(head: bytes) -> bool:
     return _MOBI_MAGIC in head[:_BINARY_SNIFF_LEN]
 
 
+def _require_text(text: str, extractor: str) -> str:
+    """Refuse an extract with next to no text, e.g. a scanned PDF, whose pages yield only line breaks."""
+    chars = len(text.strip())
+    if chars < _MIN_EXTRACT_CHARS:
+        raise FetchError(f"{extractor} thin-extract: {chars} chars")
+    return text
+
+
 def _extract_pdf(path: Path) -> str:
     if _PDFTOTEXT is None:
         raise FetchError("binary pdftotext is not installed (apt package poppler-utils)")
@@ -110,10 +119,7 @@ def _extract_pdf(path: Path) -> str:
     )
     if proc.returncode != 0:
         raise FetchError(f"pdftotext failed (rc={proc.returncode}): {proc.stderr[:200]}")
-    out = proc.stdout or ""
-    if len(out) < 200:
-        raise FetchError(f"pdftotext thin-extract: {len(out)} chars")
-    return out
+    return _require_text(proc.stdout or "", "pdftotext")
 
 
 def _extract_with_ebook_convert(path: Path) -> str:
@@ -135,9 +141,7 @@ def _extract_with_ebook_convert(path: Path) -> str:
         text = tmp_path.read_text(errors="replace")
     finally:
         tmp_path.unlink(missing_ok=True)
-    if len(text) < 200:
-        raise FetchError(f"ebook-convert thin-extract: {len(text)} chars")
-    return text
+    return _require_text(text, "ebook-convert")
 
 
 # Back-compat alias for callers that imported the old name.
@@ -210,7 +214,7 @@ def _fetch_pdf(url: str, client: httpx.Client) -> str:
     import io
 
     reader = PdfReader(io.BytesIO(resp.content))
-    return "\n".join((page.extract_text() or "") for page in reader.pages)
+    return _require_text("\n".join((page.extract_text() or "") for page in reader.pages), "pypdf")
 
 
 def _fetch_html(url: str, client: httpx.Client) -> str:
@@ -219,10 +223,7 @@ def _fetch_html(url: str, client: httpx.Client) -> str:
     resp = client.get(url, follow_redirects=True, timeout=FETCH_TIMEOUT)
     if resp.status_code != 200:
         raise FetchError(f"html http-status {resp.status_code}")
-    extracted = trafilatura.extract(resp.text) or ""
-    if len(extracted) < 200:
-        raise FetchError(f"thin-extract: {len(extracted)} chars")
-    return extracted
+    return _require_text(trafilatura.extract(resp.text) or "", "html")
 
 
 def fetcher_for(url: str) -> str:
@@ -264,10 +265,10 @@ def fetch(url: str, *, client: Optional[httpx.Client] = None, use_cache: bool = 
         # contain raw PDF/EPUB/MOBI bytes. Detect by magic and invalidate so we
         # re-fetch through the new text-extraction path.
         head = cached.read_bytes()[:_BINARY_SNIFF_LEN]
-        if _looks_binary(head):
-            cached.unlink()
-        else:
-            return cached.read_text()
+        text = "" if _looks_binary(head) else cached.read_text()
+        if text.strip():
+            return text
+        cached.unlink()  # binary, or the blank text of a scanned PDF
 
     own_client = client is None
     if own_client:
@@ -289,6 +290,7 @@ def fetch(url: str, *, client: Optional[httpx.Client] = None, use_cache: bool = 
         if own_client and client is not None:
             client.close()
 
-    if text:
-        cached.write_text(text)
+    if not text.strip():  # a local text file or a transcript: short is fine, blank is not
+        raise FetchError("the source has no text")
+    cached.write_text(text)
     return text
