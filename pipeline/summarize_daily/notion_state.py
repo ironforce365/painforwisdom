@@ -3,6 +3,8 @@
 Sets Status='Summarized' and writes the cluster-dir relative path into
 `Summary Doc`. Tries to be safe across partial failures — each row gets its
 own try/except; failures are returned for caller logging.
+
+`mark_unreachable` takes a row that cannot be fetched off the queue.
 """
 from __future__ import annotations
 
@@ -41,3 +43,15 @@ def mark_summarized(
         except Exception as exc:  # noqa: BLE001
             errors.append({"page_id": r.get("page_id", ""), "error": str(exc)[:300]})
     return ok, errors
+
+
+def mark_unreachable(page_id: str, reason: str) -> None:
+    """Reachable=no plus the reason. Status stays, so the row remains visible. Raises when Notion refuses."""
+    get_client().pages.update(
+        page_id=page_id,
+        properties={
+            "Reachable": {"select": {"name": "no"}},
+            "Reachability Reason": {"rich_text": [{"text": {"content": reason[:1900]}}]},
+        },
+    )
+    time.sleep(NOTION_PACING_S)

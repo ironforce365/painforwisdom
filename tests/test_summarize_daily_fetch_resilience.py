@@ -2,9 +2,9 @@
 
 Pins the behavior introduced after the 2026-05-13 silent-failure incident:
 
-1. `config/fetch_denylist.txt` is honored — rows whose effective URL is on
-   the list are dropped during `fetch_pending_rows` (never reach a cluster).
-2. `brief_writer.cluster_to_v2_dict` catches per-row `FetchError`, returns
+1. `config/fetch_denylist.txt` is honored — listed URLs are never tried, and rows
+   with no other source are dropped during `fetch_pending_rows`.
+2. `brief_writer.cluster_to_v2_dict` catches any per-source fetch error, returns
    `(dict, skipped)`, and continues with the survivors. A single 403 must
    not abort the run.
 3. `brief_writer.write_brief` aborts loudly with `FetchError` when *every*
@@ -88,6 +88,17 @@ class FetchPendingRowsTests(unittest.TestCase):
 
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["page_id"], "p2")
+
+    def test_denylisted_alternative_leaves_the_source_url(self):
+        row = {**_row("https://good.example/x"), "alt_source_url": "https://bad.example/x"}
+        with TemporaryDirectory() as td:
+            denylist = Path(td) / "deny.txt"
+            denylist.write_text("https://bad.example/x\n")
+            with patch.object(clusterer, "query_research_tasks", return_value=iter([{}])), \
+                    patch.object(clusterer, "_row_dict", return_value=row), \
+                    patch.object(fetcher, "DENYLIST_FILE", denylist):
+                self.assertEqual(clusterer.fetch_pending_rows(), [row])
+                self.assertEqual(clusterer.source_urls(row), ["https://good.example/x"])
 
 
 class ClusterToV2Tests(unittest.TestCase):
@@ -177,23 +188,23 @@ class EnsureSourceCachedBinaryHealTests(unittest.TestCase):
         self.addCleanup(p.stop)
 
     def test_clean_cache_is_served_without_refetch(self):
-        row = _row("https://example.com/a")
-        slug = brief_writer._slug_for_source(row)
+        url = "https://example.com/a"
+        slug = brief_writer._slug_for_source(url)
         (self.cache / f"{slug}.txt").write_text("clean research text " * 50)
         with patch.object(brief_writer, "fetch_url") as mock_fetch:
-            got = brief_writer._ensure_source_cached(row)
+            got = brief_writer._ensure_source_cached(url)
         self.assertEqual(got, slug)
         mock_fetch.assert_not_called()
 
     def test_binary_cache_is_dropped_and_refetched(self):
-        row = _row("https://example.com/book.mobi")
-        slug = brief_writer._slug_for_source(row)
+        url = "https://example.com/book.mobi"
+        slug = brief_writer._slug_for_source(url)
         # Simulate a stale cache written before the binary-extraction fix:
         # a MOBI header round-tripped through errors="replace".
         corrupt = "Some Book Title" + "\x00" * 20 + "BOOKMOBI" + "�" * 4000
         (self.cache / f"{slug}.txt").write_text(corrupt)
         with patch.object(brief_writer, "fetch_url", return_value="EXTRACTED clean text") as mock_fetch:
-            got = brief_writer._ensure_source_cached(row)
+            got = brief_writer._ensure_source_cached(url)
         self.assertEqual(got, slug)
         mock_fetch.assert_called_once()
         self.assertEqual((self.cache / f"{slug}.txt").read_text(), "EXTRACTED clean text")
