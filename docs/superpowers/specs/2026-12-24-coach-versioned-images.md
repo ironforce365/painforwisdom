@@ -20,7 +20,7 @@ Decisions. Each one goes into `docs/os/decisions.md` with its why.
 | D4 | The lock is refreshed to exactly what the v0.1.19 image contains before the image installs from it. | `uv.lock` is far behind production (`torch` 2.10.0 against 2.16.0, `mcp` 1.27.1 against 2.4.0). Installing from it as it is would silently downgrade production. |
 | D5 | CUDA torch stays. | The owner declined CPU-only torch on 2026-06-16 (kn-080d54ce). Cost: a 13.1 GB image. |
 | D6 | Three versions are kept on the host: the running one and the two before it. The registry keeps all. | A rollback needs no download. Worst case about 40 GB if no layer is shared. |
-| D7 | On a failed health check the deploy puts the previous release back by itself, then exits non-zero. | `current` still names the previous release, so the watchdog would pull single services back to it anyway and leave a mix. |
+| D7 | On a failed health check the deploy puts the release `current` names back by itself, then exits non-zero. A failed redeploy of `current` itself has nothing to put back: it is left in place. | `current` still names the previous release, so the watchdog would pull single services back to it anyway and leave a mix. |
 | D8 | The coach stays in this repository. | Moving it was ruled out of this order. The two lines no longer share anything that needs a split. |
 
 What stays shared after this feature, and why:
@@ -123,7 +123,12 @@ Goal: `services/coach/scripts/deploy-live.sh` runs a published version without g
 6. `up -d --no-build`.
 7. Wait for `/health` as today (45 tries, 2 s apart) and require `version` to equal `X.Y.Z`: the old container also answers `ok`. Then, after 10 s, every service `up` started must be in state `running`: a dead bot or mem0 is a failed deploy too.
 8. On success: move `current` with one atomic rename, append to `history`, install the watchdog with `current/scripts/install-watchdog.sh` unless `COACH_SKIP_WATCHDOG=1`, then clean up. A watchdog install failure is loud and non-zero, and does not undo the deploy.
-9. On failure: print the last log lines of `coach-agent`; if `current` exists, `up -d --no-build` that release and wait for its health; exit non-zero either way, saying what runs now. Remove the failed version's folder; its images go at the next clean-up. With no `current`, say so and point at the first-ship section of `RELEASE.md`.
+9. On failure: print the last log lines of `coach-agent`, then exit non-zero in every case, saying what runs now. `current` and `history` do not change. What is put back:
+   - `current` is another version: `up -d --no-build` that release and wait for its health.
+   - `current` is the version being deployed (a redeploy): there is nothing to put back. Leave it, and print the `--rollback` command.
+   - No `current`: say so and point at the way back in the first-ship section of `RELEASE.md`.
+
+   Remove the failed version's folder only if this run created it, and never the folder `current` points to. A folder that was there before the run belongs to a kept version: it is `current` or a rollback target, and without it the watchdog and `coach-compose.sh` have no compose file. Images are left for the next clean-up.
 
 `--rollback` deploys the newest version in `history` that is not `current`, through the same steps, and prints which one first. It works offline when the images are on the host. Run twice, it returns to where it started; to go further back, name the tag.
 
@@ -170,21 +175,21 @@ It keeps cutting `release/X.Y.Z`, committing the version bump there, tagging and
 
 Goal: prove the real deploy script against a real Docker daemon, volumes included, without going near production.
 
-`services/coach/scripts/rehearse-deploy.sh`, run by a CI job (`coach deploy rehearsal`) in `.github/workflows/ci.yml` on GitHub's runner. It uses a local registry container (`registry:2` on a loopback port), the project name `coach-rehearsal-<random>`, a temporary `COACH_RELEASES_DIR`, a generated env file with dummy values, free ports through `COACH_AGENT_PORT`, `COACH_MONITOR_PORT` and `COACH_HEALTH_URL`, `COACH_IMAGE_REPO` pointing at the local registry, and `COACH_SKIP_WATCHDOG=1` except in step 9.
+`services/coach/scripts/rehearse-deploy.sh`, run by a CI job (`coach deploy rehearsal`) in `.github/workflows/ci.yml` on GitHub's runner. It uses a local registry container (`registry:2` on a loopback port), the project name `coach-rehearsal-<random>`, a temporary `COACH_RELEASES_DIR`, a generated env file with dummy values, free ports through `COACH_AGENT_PORT`, `COACH_MONITOR_PORT` and `COACH_HEALTH_URL`, `COACH_IMAGE_REPO` pointing at the local registry, a stub `systemctl` first on `PATH` that logs its calls, and a temporary `HOME`, so the watchdog unit is installed into a scratch folder and nothing on the machine is touched. `COACH_SKIP_WATCHDOG=1` except in steps 2 and 3.
 
 The images are small stand-ins, not the 13 GB one: a coach image that serves `/health` with its version and carries the repo's real `docker-compose.yml`, `scripts/`, `watchdog/` and `systemd/` under `/app`; a mem0 image that serves `/health`. Postgres is the real `pgvector/pgvector:pg16`. The compose file starts services with commands like `uvicorn agent.service:app` and `python -m telegram_bot.bot`; the stand-in answers them with stub modules, so the compose file is not altered. The real images are checked by the publish workflow.
 
 Scenario, one run, each step asserted:
 
-1. **Old scheme**: start the project from a fixture copy of the v0.1.19 compose file, built from the stand-ins, and write a marker into each of the four volumes, as a row in Postgres for its volume.
-2. **First deploy** of `v0.0.1` over it. Markers intact, `/health` answers `0.0.1`, no volume created or replaced (compare names and creation times).
-3. **Back to the old scheme**, without a build: `docker compose -p <project> --env-file <env file> -f <saved v0.1.19 compose file> up -d --no-build`. The first-ship section of `RELEASE.md` will quote this command. Then `v0.0.1` again.
+1. **Old scheme**: start the project from a fixture copy of the v0.1.19 compose file, built from the stand-ins, and write a marker into each of the four volumes, as a row in Postgres for its volume. Put a copy of the v0.1.19 watchdog unit in the scratch unit folder, and save it and the compose file as the first ship does.
+2. **First deploy** of `v0.0.1` over it. Markers intact, `/health` answers `0.0.1`, no volume created or replaced (compare names and creation times). The new watchdog unit has replaced the old one, and was enabled and restarted.
+3. **Back to the old scheme** with the whole way back of the first ship, in this order: stop the watchdog; `docker compose -p <project> --env-file <env file> -f <saved v0.1.19 compose file> up -d --no-build`; remove the `current` symlink; copy the saved unit back; `systemctl --user daemon-reload`; start the watchdog. Keep the sequence in one function of the script, which `RELEASE.md` will quote. Assert the order from the `systemctl` log and that the stop came before the compose call; the containers run the old scheme's images; the installed unit is byte for byte the saved one; one cycle of the new `watchdog/runner.py` finds no `current` and recreates nothing. Then deploy `v0.0.1` again.
 4. `v0.0.2`, then `--rollback` with the registry stopped: `0.0.1` answers, markers intact.
 5. A version that is not in the registry is refused, and the running containers' ids do not change.
 6. A version whose `/health` never answers: non-zero exit, the previous version runs again.
 7. With enough versions deployed, exactly three remain, and the old scheme's images are still there.
 8. While a deploy holds the lock, one watchdog cycle does nothing. Without the lock, `_compose_cmd` pointed at the rehearsal project recreates the agent on the deployed digest.
-9. One deploy without `COACH_SKIP_WATCHDOG`, with a stub `systemctl` on `PATH` and a temporary `HOME`: the unit from the release folder is installed, enabled and restarted.
+9. A failed redeploy of the running version: replace the health answer of the version `current` names (for example a stand-in that reads a flag file), deploy that version again, expect a non-zero exit, and check that `current` still resolves to a folder with its compose file and `images.env`, and that `--rollback` then works.
 
 Safety: refuse to run if the project name is `coach` or does not start with `coach-rehearsal-`; every docker command names the project or a rehearsal image; the exit trap removes only this project's containers and volumes, this registry container and these images. Never `docker system prune` or any unfiltered prune. Never read the real `.env.coach`.
 
@@ -207,8 +212,8 @@ Goal: someone who has read only the docs can ship, roll back and do the first sh
 
 **First ship**, written out in `RELEASE.md` and in the final pull request, which must say "needs a coach ship". Owner steps are marked.
 
-1. **No pipeline ship at or above this merge before the first coach ship has succeeded.** The installed watchdog still reads the live checkout's compose file; a pipeline ship would put the new file there, and every heal would fail for lack of `COACH_IMAGE`. If a pipeline ship is urgent, pin it below the merge with `--base`.
-2. Save the way back: `git show v0.1.19:services/coach/docker-compose.yml > ~/coach-v0.1.19-compose.yml`. Do not prune images: `coach-coach-agent`, `coach-telegram-bot`, `coach-monitor` and `coach-mem0-api` are the v0.1.19 build.
+1. **No pipeline ship at or above this merge before the first coach ship has succeeded.** The installed watchdog still reads the live checkout's compose file; a pipeline ship would put the new file there, and every heal would fail for lack of `COACH_IMAGE`. If a pipeline ship is urgent, pin it below the merge with `--base`. After the first coach ship such a pipeline ship is safe, but it closes the way back below, because the old watchdog runs its code and compose file from the live checkout. Do it only once the new release has proved itself.
+2. Save the way back, both files: `git show v0.1.19:services/coach/docker-compose.yml > ~/coach-v0.1.19-compose.yml` and `cp ~/.config/systemd/user/painforwisdom-coach-watchdog.service ~/coach-v0.1.19-watchdog.service`. The deploy replaces the installed unit, so it cannot be saved later. Do not prune images: `coach-coach-agent`, `coach-telegram-bot`, `coach-monitor` and `coach-mem0-api` are the v0.1.19 build.
 3. Owner: in the organisation's package settings, allow public container packages.
 4. Stop the old watchdog, which does not know the deploy lock: `systemctl --user stop painforwisdom-coach-watchdog.service`.
 5. Run the ship. The new version is published; the deploy pulls it.
@@ -216,7 +221,16 @@ Goal: someone who has read only the docs can ship, roll back and do the first sh
 7. Check: `/health` answers the version; `docker compose ls` still shows one project `coach`; the four volumes have their old creation dates; a Telegram message gets a reply; the watchdog is active and runs from `~/.coach-releases/current`.
 8. Owner: if the host's crontab has coach lines, replace them with those in `crontab.example`.
 
-Way back from the first ship, no build needed: `docker compose -p coach --env-file <live>/services/coach/.env.coach -f ~/coach-v0.1.19-compose.yml up -d --no-build`, then start the old watchdog again. These are the commands the rehearsal runs in its step 3.
+Way back from the first ship, no build needed. The order matters: a running new watchdog would recreate containers on the new release's digests.
+
+1. `systemctl --user stop painforwisdom-coach-watchdog.service`
+2. `docker compose -p coach --env-file <live>/services/coach/.env.coach -f ~/coach-v0.1.19-compose.yml up -d --no-build`
+3. `rm -f ~/.coach-releases/current` (the symlink only). Otherwise the next failed deploy would put the abandoned release back.
+4. `cp ~/coach-v0.1.19-watchdog.service ~/.config/systemd/user/painforwisdom-coach-watchdog.service`
+5. `systemctl --user daemon-reload`
+6. `systemctl --user start painforwisdom-coach-watchdog.service`
+
+It is the same when the first deploy failed before the new unit was installed. It works only while the live checkout is below this feature's merge (step 1 of the first ship). The next attempt starts again from step 2. The rehearsal runs this sequence in its step 3.
 
 No billing step is needed while the packages are public. The owner's standing steps are the package visibility above and nothing else: there is no credential on the host.
 
