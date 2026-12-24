@@ -184,7 +184,26 @@ jobs:
           cache-dependency-path: services/coach/requirements.txt
       - uses: ./.github/actions/setup-ffmpeg
         timeout-minutes: 2
-      # CPU torch: the CUDA wheels are ~5GB and tests never touch a GPU.
-      - run: pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.txt
+      # Both requirements files are generated. The unit test sees direct dependencies only; this
+      # step catches a changed transitive pin. One group runs it: the result is the same in all four.
+      # Upgrade the coach: `uv lock --upgrade-package <name>`, then the export below.
+      # Upgrade mem0: the compile below plus `--upgrade-package <name>`. It has no uv.lock: uv starts
+      # from the committed pins, so a newer release upstream does not turn this red, and neither
+      # does a hand-edited pin that still fits requirements.in.
+      # Regenerate with the uv version pinned here.
+      - name: Lock and requirements files agree
+        if: matrix.group == 'rest'
+        run: |
+          pip install uv==0.11.6
+          uv lock --check
+          uv export --frozen --no-hashes --extra test --no-emit-project --no-annotate -o requirements.txt > /dev/null
+          (cd mem0-server && uv pip compile --python-version 3.12 --python-platform linux --no-annotate requirements.in -o requirements.txt > /dev/null)
+          git diff --exit-code -- requirements.txt mem0-server/requirements.txt
+      # The versions the image installs, with CPU torch: the CUDA wheels are ~5GB and tests never
+      # touch a GPU. torch==X accepts X+cpu; only the CUDA build needs the packages left out.
+      - run: |
+          grep -vE '^(nvidia-|cuda-|triton)' requirements.txt > "$RUNNER_TEMP/requirements-cpu.txt"
+          pip install --no-deps --extra-index-url https://download.pytorch.org/whl/cpu -r "$RUNNER_TEMP/requirements-cpu.txt"
+          pip check
       - run: pip install -e . --no-deps
       - run: python -m pytest ${{ matrix.args }} -q -rs
