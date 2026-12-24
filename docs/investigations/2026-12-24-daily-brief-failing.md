@@ -14,8 +14,10 @@ Theme names are private, so the two failing source groups are called "cluster A"
 
 - **Cause of the current failures (12-16 to 12-24): confirmed, except for one detail.** The queue holds one
   pending research row, in cluster A. Its only source cannot be fetched, so the run writes 0 briefs and exits 1.
-  Nothing takes the row out of the queue, so every retry and every day picks it again. The detail that is
-  UNKNOWN is why the fetch fails: the code throws the real error away.
+  Nothing takes the row out of the queue automatically, so every retry and every day picks it again. The detail
+  that is UNKNOWN is why the fetch fails: the code throws the real error away.
+- **Immediate remedy, already built:** add the row's exact source URL to `config/fetch_denylist.txt` and ship it.
+  The row is then skipped and the daily failure stops. The job's own Telegram message carries the URL. See §6.
 - **Cause of 12-10 to 12-14: confirmed, and different.** The LLM account was rate limited on the two other
   clusters, while cluster A failed as above.
 - **Last brief produced: 2026-12-22 06:01. Last brief published to NotebookLM: 2026-07-14.** All 21 briefs
@@ -24,7 +26,7 @@ Theme names are private, so the two failing source groups are called "cluster A"
   sent" is not supported. Whether they arrived is UNKNOWN: the send step reports success even when Telegram
   refuses the message. The independent check, the freshness watchdog, has been commented out of the crontab
   since 2026-08-15. The units have no `OnFailure=`.
-- **Recommended:** (1) make an unfetchable row leave the queue and make the real errors visible;
+- **Recommended next:** (1) make the real errors visible and unfetchable rows leave the queue without a manual ban;
   (2) turn the watchdog back on, after making it check produced and published briefs. See §6.
 
 ## 1. The error
@@ -51,7 +53,10 @@ After the third attempt systemd stops with "Start request repeated too quickly" 
 
 **The underlying fetch error is not recorded anywhere** (CODE). `write_brief` receives the error of each source
 in `skipped`, but raises a generic `FetchError` without it (`pipeline/summarize_daily/brief_writer.py:112-117`).
-The Telegram message then carries the fixed text `all-rows-failed` (`pipeline/summarize_daily/__main__.py:86-95`).
+The Telegram message then carries the fixed text `all-rows-failed` as the error
+(`pipeline/summarize_daily/__main__.py:86-95`). It does name the source: theme, title, a link to the source URL
+when the row has one, and the hint to ban the URL in `config/fetch_denylist.txt` (`__main__.py:489-518`). The
+journal has only the theme, not the title or URL.
 
 ## 2. History, 2026-12-01 to 2026-12-24
 
@@ -90,8 +95,9 @@ Totals: 7 days succeeded, 1 failed then succeeded, 16 failed every attempt, 0 di
 
 **Last produced:** 2026-12-22. The newest brief files are dated 06:00-06:01 that day, and the last row of
 `reports/daily-summarizer-runs.jsonl` is 2026-12-22T06:02:03 (OBSERVED).
-**Last published:** 2026-07-14T06:11:11, the last row with `published: true`. The 49 rows after it are all
-unpublished (OBSERVED).
+**Last published:** 2026-07-14T06:11:11, the last run-log row with a non-empty `notebooklm_url`. In the 49
+rows after it that field is empty (OBSERVED). The log has no separate "published" field: `notebooklm_url` stays
+empty when publishing fails (CODE: `__main__.py:125,147,196-210`).
 
 This also answers two open entries in `docs/os/not-verified.md:8-13`: production has produced briefs since
 PR #136, and the daily-brief timer is enabled and active.
@@ -114,7 +120,8 @@ PR #136, and the daily-brief timer is enabled and active.
 has listed both since 9d83d81 (2026-11-06), but `shipit.sh` and `deploy-live.sh` contain no `pip install`.
 Without them, every web PDF and every YouTube source fails (CODE: `fetcher.py:186-205`). The other candidates
 are a missing local file, a non-200 page, or a page with under 200 characters of text. Deciding needs the
-row's source URL in production Notion, which was outside this task's limits.
+row's source URL. It is in production Notion, which was outside this task's limits, and in the job's "ABORTED"
+messages in the daily-summary Telegram chat, if they were delivered. This task did not read that chat.
 
 ### 12-10 to 12-14: CONFIRMED
 
@@ -173,7 +180,7 @@ answers `{"ok":false}` printed a warning and exited 0. Nothing was sent.
 
 | Monitoring today | State | Why it did not help |
 |---|---|---|
-| Telegram message from the job, per aborted brief | Active. 29 sends logged from 12-16 to 12-24, all `rc=0` (OBSERVED) | `rc=0` does not prove delivery: `telegram_io.sh:66-68` only warns on a refusal, and `pipeline/telegram.py` captures that warning without logging it. If delivered, the message says only `all-rows-failed`. Delivery and reading are UNKNOWN. |
+| Telegram message from the job, per aborted brief | Active. 29 sends logged from 12-16 to 12-24, all `rc=0` (OBSERVED) | `rc=0` does not prove delivery: `telegram_io.sh:66-68` only warns on a refusal, and `pipeline/telegram.py` captures that warning without logging it. If delivered, the message names the theme, title and source URL and says how to ban the URL, but gives the reason only as `all-rows-failed`. It does not say how many days have passed without a brief. Delivery and reading are UNKNOWN. |
 | Telegram run verdict ("0/3 produced", days without a brief) | Active, last recorded 12-14 (OBSERVED: `reports/daily-brief-alert-state.json`) | It is sent only `if crashes:` (`__main__.py:294`), and a fetch abort is not counted as a crash. None since 12-16. |
 | Freshness watchdog, `pipeline/scripts/check_daily_brief_freshness.sh`, cron 09:00 and 21:00 | **Disabled.** Its crontab line is commented out, with a note dated 2026-08-15 to re-enable it with the brief. Last log entry 2026-08-15 21:00, an alert (OBSERVED) | The timer came back (enable symlink dated 2026-11-02) but the watchdog did not. |
 | systemd `OnFailure=` | Empty on service and timer (OBSERVED) | Nothing reacts to the failed state. |
@@ -187,7 +194,8 @@ would have fired during 12-16 to 12-21 and on 12-23 and 12-24. It never looks at
 **Proposal: one alert, from the existing watchdog.**
 
 - **Signal:** age of the newest row in `reports/daily-summarizer-runs.jsonl` (written only when a brief is
-  produced), and separately the age of the newest row with `published: true`.
+  produced), and separately the age of the newest row whose `notebooklm_url` is not empty
+  (that is the only publish marker in the log).
 - **Threshold:** 25 hours for either, checked at 09:00 and 21:00 as before. A failed 06:00 run then alerts at
   09:00 the same day, when the last brief is about 27 hours old. Keep the 12-hour dedupe.
 - **Channel:** the existing daily-summary Telegram chat, through `telegram_io.sh`, which must exit non-zero when
@@ -195,11 +203,28 @@ would have fired during 12-16 to 12-21 and on 12-23 and 12-24. It never looks at
 
 A day with an empty queue also produces no brief, so the message should give the number of pending rows.
 
-## 6. Recommended follow-up orders (not implemented)
+## 6. Recommended fix (not implemented)
 
-**Order 1: Daily brief: retire unfetchable rows and show the real errors**
-Put each source's fetch error in the log and the Telegram message, and take a row out of the pending queue after
-a permanent fetch failure. Log `nlm` stdout on failure, install the two missing packages in the production env,
+**Immediate remedy, with what exists today.** `config/fetch_denylist.txt` holds URLs the picker must skip.
+`fetch_pending_rows` drops any row whose URL matches a line exactly (CODE: `clusterer.py:66`; documented in
+`OPERATIONS.md:247`). With cluster A's URL listed, its row is no longer picked. If the queue is then empty, the
+run prints "Research queue empty" and exits 0 (CODE: `__main__.py:244-246`), so the daily failure stops.
+
+- Take the URL from the latest "ABORTED" message in the daily-summary chat, or from the row in Notion. If the row
+  has an alternative URL, that is the one to list. The message links the right one.
+- Production reads the file from the live checkout (CODE: `fetcher.py:51`), which is pinned to a release tag. The
+  entry therefore takes effect only after a merge and a pipeline ship. "No restart needed" in `OPERATIONS.md` is
+  true, but an edit in the dev folder alone does nothing.
+- The repo is public, so the URL becomes public too.
+- If the URL is a PDF or a YouTube link, installing the two missing packages (§3) may make it work. Try that
+  before banning a usable source.
+- This only stops the failure. An empty queue still means no brief, and publishing stays broken.
+
+The two follow-up orders:
+
+**Order 1: Daily brief: show the real errors and retire unfetchable rows automatically**
+Put each source's fetch error in the log and the Telegram message, and after repeated permanent failures take the
+row out of the queue without the manual denylist entry and ship. Log `nlm` stdout on failure, install the two missing packages in the production env,
 and make shipping keep that env in step with `pipeline/requirements.txt`.
 
 **Order 2: Daily brief: working watchdog on produced and published briefs**
@@ -208,7 +233,8 @@ re-enable the cron line. Do this after the publish failure is understood, or it 
 
 ## What could not be checked
 
-- The source URL and type of the cluster A row, and so its exact fetch error.
+- The source URL and type of the cluster A row, and so its exact fetch error. The URL can be found in production
+  Notion or, if delivered, in the job's messages in the daily-summary Telegram chat. Neither was read.
 - Whether any Telegram message arrived or was read.
 - Why `nlm` fails, and the state of the NotebookLM login.
 - Two of my shell commands were refused by an automated check. For the first, the lead allowed plain reads of
