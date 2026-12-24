@@ -32,3 +32,12 @@ COPY . /app
 # above, so --no-deps keeps this layer small.
 RUN pip install -e . --no-deps
 ENV PYTHONPATH=/app
+
+# Version of the release, given by .github/workflows/coach-images.yml. Last on purpose: an
+# argument above the dependency layer would rebuild it, and every host download it, per release.
+ARG COACH_VERSION=0.0.0
+ARG COACH_REVISION
+ENV COACH_VERSION="${COACH_VERSION}"
+LABEL org.opencontainers.image.version="${COACH_VERSION}" \
+      org.opencontainers.image.revision="${COACH_REVISION}" \
+      org.opencontainers.image.source="https://github.com/ironforce365/painforwisdom"

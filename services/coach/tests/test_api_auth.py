@@ -74,9 +74,13 @@ def test_api_docs_need_the_token(secured, path):
     assert secured.get(path).status_code == 401
 
 
-def test_health_is_open(secured):
+@pytest.mark.parametrize("built, answered", [("1.2.3", "1.2.3"), (None, "dev")])
+def test_health_is_open_and_answers_the_version(secured, monkeypatch, built, answered):
+    monkeypatch.delenv("COACH_VERSION", raising=False)
+    if built:
+        monkeypatch.setenv("COACH_VERSION", built)
     r = secured.get("/health")
-    assert r.status_code == 200 and r.json() == {"status": "ok"}
+    assert r.status_code == 200 and r.json() == {"status": "ok", "version": answered}
 
 
 def test_deep_health_is_open(secured, monkeypatch):
