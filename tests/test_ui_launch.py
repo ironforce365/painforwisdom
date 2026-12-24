@@ -257,6 +257,31 @@ def test_fake_runner_fail_in_process(tmp_path):
     assert run["nodes"]["summarizer"]["state"] == "pending"
 
 
+def test_fake_runner_overlaps_parallel_siblings(tmp_path, monkeypatch):
+    """Writer and research both start before either ends. Each waits for the other inside its step, so no step length
+    decides it: extract_image imports OpenCV meanwhile, which can hold the interpreter longer than a short step."""
+    both_working = threading.Barrier(2)
+    work = fake_runner.FakeRun._work
+
+    def meet(run, node):
+        if node in {"writer", "research"}:
+            try:
+                both_working.wait(timeout=30)
+            except threading.BrokenBarrierError:  # its text is empty, which the runner reads as no error
+                raise RuntimeError(f"{node} ran without its sibling") from None
+        work(run, node)
+
+    monkeypatch.setattr(fake_runner.FakeRun, "_work", meet)
+    inp = tmp_path / "t.txt"
+    inp.write_text("hi")
+    rc = fake_runner.main(["--run-id", "o1", "--processed-root", str(tmp_path / "p"), "--input", str(inp), "--step-ms", "5"])
+    rd = tmp_path / "p" / "o1" / "langgraph"
+    assert rc == 0, (rd / "run.json").read_text()
+    idx = {(e["node"], e["event"]): i for i, e in enumerate(_events(rd))}
+    assert max(idx[("writer", "start")], idx[("research", "start")]) < min(idx[("writer", "end")],
+                                                                           idx[("research", "end")])
+
+
 def test_fake_runner_spawned_to_completion(processed):
     """One real spawn through the HTTP API (fake runner), polled until done."""
     client = _client(processed, runner="fake")
@@ -289,11 +314,6 @@ def test_fake_runner_spawned_to_completion(processed):
     for e in ends:
         for path in e["outputs"].values():
             assert Path(path).is_file() and Path(path).parent.parent == rd
-    # Parallel siblings overlap: writer and research both start before either ends.
-    ev = _events(rd)
-    idx = {(e["node"], e["event"]): i for i, e in enumerate(ev)}
-    assert max(idx[("writer", "start")], idx[("research", "start")]) < min(idx[("writer", "end")],
-                                                                           idx[("research", "end")])
     kinds = {a["kind"] for a in client.get(f"/api/runs/{rid}/artifacts").json()["artifacts"]}
     assert kinds >= {"markdown", "csv", "json", "text", "image"}
     # The run is finished, so the next launch is not blocked.

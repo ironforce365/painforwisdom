@@ -2,7 +2,8 @@
 
 Parallel branch from ``extract``. Writes the JPEG into the run directory at
 ``langgraph/wordpress-draft/featured.jpg`` so the WordPress draft node can
-pick it up without re-deriving the path.
+pick it up without re-deriving the path. The uncropped candidate frames stay
+next to it in ``frames/`` for the console's picture editor.
 
 Skip rules:
   - ``validator_verdict == "FAIL"`` (defensive; validator runs later but
@@ -21,7 +22,7 @@ from pathlib import Path
 from typing import Any, Dict
 
 from pipeline.contracts import assert_inputs
-from pipeline.image_extractor import ImageExtractionError, pick_and_resize_best
+from pipeline.image_extractor import FRAMES_DIR, ImageExtractionError, pick_and_resize_best
 from pipeline.runtime import append_metric, run_telemetry_path
 from pipeline.state import State
 
@@ -102,6 +103,8 @@ def node_extract_image(state: State) -> Dict[str, Any]:
         duration_s=round(duration, 2),
         score=round(score, 2),
         candidates=len(candidates),
+        face_found=any(c.face for c in candidates),
+        frames_bytes=sum(f.stat().st_size for f in (out_dir / FRAMES_DIR).iterdir()),
         path=str(result_path),
     )
     print(f"[extract-image] done {duration:.1f}s score={score:.1f} path={result_path}")

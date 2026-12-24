@@ -134,6 +134,18 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
   `tests/test_post_guard.py`. A structural no-post signal from the writer is a separate follow-up, not built.
 - **The ship's Telegram notify from a worktree.** Known to fail for lack of `.env` (kn-6d80c7ef); no
   later ship records it working.
+- **Post picture: face-aware crop, stored frames and editor (decisions 2026-12-21 and 2026-12-22, PRs #252-#255).**
+  Not shipped yet; needs a pipeline ship. Tested on synthetic clips, one frontal NASA portrait and the fake
+  runner, never on real run footage. Check on real prod runs after the ship:
+  - Automatic picture on a portrait and on a landscape video: the `extract-image` row in `runs.jsonl` has
+    `face_found: true` and `featured.jpg` shows the face. How often Haar finds a face that is small, turned or
+    partly covered in real footage is unknown; a miss gives the old centre crop.
+  - Disk use of `wordpress-draft/frames/`: `frames_bytes` in the same row. Expected 2 to 6 MB; over 8 MB is
+    possible, because the bound is not on bytes.
+  - Run time: `duration_s` in the same row. The 17 prod rows before the ship: 7.3 to 13.6 s, median 8.5 s.
+  - An edit saved and published lands on the site as `public/images/<slug>.jpg`, and the live post shows it.
+  - An old run extracts its frames again when the editor is opened: `frames.json` has `"source": "reextracted"`
+    and `featured.jpg` is unchanged. The run of "uncommon-among-uncommon" is a good case: its video still exists.
 
 ## Blog
 

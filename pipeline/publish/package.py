@@ -62,9 +62,14 @@ def replay_mode(existing: Optional[dict], configured: str) -> str:
 
 
 def kept_on_replay(existing: Optional[dict], fresh: dict) -> dict:
-    """What a node writes when it replays: the user's edits, the mode and the outcome survive; the rest is rebuilt."""
+    """What a node writes when it replays: the user's edits, the mode and the outcome survive; the rest is rebuilt.
+    So does a picture the user edited (an asset with an `edit`), while its file exists."""
     if existing is None:
         return fresh
+    edited = [a for a in existing.get("assets", [])
+              if a.get("role") == "featured_image" and "edit" in a and Path(a["path"]).is_file()]
+    if edited:
+        fresh = {**fresh, "assets": edited + [a for a in fresh["assets"] if a["role"] != "featured_image"]}
     return {**fresh, "fields": {**fresh["fields"], **existing["fields"]}, "mode": existing["mode"],
             "status": existing["status"], "error": existing["error"]}
 
