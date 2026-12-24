@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
-# ship-it.sh — cut a coach release from ALREADY-merged main and deploy it to the live
-# docker stack. Ports Jarvis OS scripts/shipit.sh (agentic_os); see RELEASE.md.
+# ship-it.sh — cut a coach release from ALREADY-merged main, wait until its images are
+# published, then deploy them to the live docker stack. Ports Jarvis OS scripts/shipit.sh
+# (agentic_os); see RELEASE.md.
 #
-#   1. Clean tree; the shipped commit is on origin/main (HEAD itself without --base).
+#   1. gh is installed and logged in; clean tree; the shipped commit is on origin/main
+#      (HEAD itself without --base).
 #      Version = next after the latest vX.Y.Z tag — main's pyproject is never bumped.
 #   2. Cut release/X.Y.Z from that commit.
 #   3. Bump services/coach/pyproject.toml + commit + annotated tag vX.Y.Z ON the release
 #      branch, in a throwaway worktree so the shared checkout never moves.
 #   4. Push branch + tag to origin, then publish a GitHub release whose notes list what
 #      main gained since the previous tag (best-effort).
-#   5. deploy-live.sh vX.Y.Z: LIVE_DIR fetches the tag from origin, docker compose
-#      build + up -d, waits for /health.
-#   6. Notify Telegram (best-effort).
+#   5. Wait for the coach-images.yml run the tag push started: GitHub Actions builds and
+#      publishes the images, nothing is built here. Failed or timed out: no deploy.
+#   6. deploy-live.sh vX.Y.Z: pulls the published images, starts them, checks health.
+#   7. Notify Telegram (best-effort).
 #
 # Usage:
 #   ship-it.sh                  # patch bump from the latest v* tag
@@ -20,10 +23,13 @@
 #   ship-it.sh --base <sha>     # ship THAT origin/main commit (full 40-char sha), not HEAD
 #   ship-it.sh --dry-run [...]  # print what would happen, change nothing
 #
-# Env overrides (tests):
-#   COACH_SHIPIT_DEPLOY_OVERRIDE  <scriptdir>/deploy-live.sh
-#   COACH_SHIPIT_NOTIFY_OVERRIDE  <scriptdir>/notify_telegram.sh
-#   COACH_SHIPIT_LOCK_PATH        /tmp/coach-ship-it.lock
+# Env overrides (whole seconds for the _S ones):
+#   COACH_SHIPIT_PUBLISH_TIMEOUT_S     5400  limit for the publish run to complete
+#   COACH_SHIPIT_RUN_APPEAR_TIMEOUT_S  300   limit for the publish run to appear
+#   COACH_SHIPIT_POLL_INTERVAL_S       15    pause between two polls
+#   COACH_SHIPIT_DEPLOY_OVERRIDE       <scriptdir>/deploy-live.sh
+#   COACH_SHIPIT_NOTIFY_OVERRIDE       <scriptdir>/notify_telegram.sh
+#   COACH_SHIPIT_LOCK_PATH             /tmp/coach-release.lock
 set -euo pipefail
 
 DRY_RUN=0
@@ -52,8 +58,17 @@ REPO="$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel)"
 cd "$REPO"
 DEPLOY_SCRIPT="${COACH_SHIPIT_DEPLOY_OVERRIDE:-$SCRIPT_DIR/deploy-live.sh}"
 TELEGRAM_SCRIPT="${COACH_SHIPIT_NOTIFY_OVERRIDE:-$SCRIPT_DIR/notify_telegram.sh}"
-LOCK_PATH="${COACH_SHIPIT_LOCK_PATH:-/tmp/coach-ship-it.lock}"
+# Not the pipeline's lock: waiting for a build must not block a pipeline ship.
+LOCK_PATH="${COACH_SHIPIT_LOCK_PATH:-/tmp/coach-release.lock}"
 PYPROJECT="services/coach/pyproject.toml"
+PUBLISH_WORKFLOW="coach-images.yml"
+PUBLISH_TIMEOUT_S="${COACH_SHIPIT_PUBLISH_TIMEOUT_S:-5400}"
+RUN_APPEAR_TIMEOUT_S="${COACH_SHIPIT_RUN_APPEAR_TIMEOUT_S:-300}"
+POLL_INTERVAL_S="${COACH_SHIPIT_POLL_INTERVAL_S:-15}"
+# A limit that is not a number would never be reached, after the tag is already pushed.
+for n in "$PUBLISH_TIMEOUT_S" "$RUN_APPEAR_TIMEOUT_S" "$POLL_INTERVAL_S"; do
+  [[ "$n" =~ ^[0-9]+$ ]] || die "COACH_SHIPIT_*_S settings take whole seconds, not '$n'"
+done
 
 notify() { if [ "$DRY_RUN" = 1 ]; then printf '  [dry-run] notify: %s\n' "$1"; else
            [ -x "$TELEGRAM_SCRIPT" ] && "$TELEGRAM_SCRIPT" "$1" || true; fi; }
@@ -63,8 +78,20 @@ exec 9>"$LOCK_PATH"
 flock -n 9 || die "another ship-it holds $LOCK_PATH"
 
 # --- 1. preconditions -----------------------------------------------------------
+# Without gh the publish run cannot be followed, so refuse before anything is cut.
+GH_PROBLEM=""
+if ! command -v gh >/dev/null 2>&1; then
+  GH_PROBLEM="gh is not installed"
+elif ! timeout 60 gh auth status --active --hostname github.com >/dev/null 2>&1; then
+  GH_PROBLEM="gh is not logged in to github.com, or cannot reach it (gh auth status, gh auth login)"
+fi
+if [ -n "$GH_PROBLEM" ]; then
+  [ "$DRY_RUN" = 1 ] || die "$GH_PROBLEM — it is needed to wait for the published images"
+  say "WARNING: $GH_PROBLEM — a real ship would stop here"
+fi
+
 # Files Jarvis/Serena rewrite in managed checkouts: not authored edits, never a release
-# input (release is cut from a sha and deployed from origin), so they do not block.
+# input (release is cut from a sha and deployed from published images), so they do not block.
 OS_MANAGED_PATHS=(OPERATION.md ASSUMPTIONS.md .claude/settings.json .serena/project.yml)
 BLOCKING=()
 while IFS= read -r p; do
@@ -105,7 +132,7 @@ bump() {  # bump <X.Y.Z> <major|minor|patch>
   esac
 }
 PREV="$(latest_tagged)"
-[ -n "$PREV" ] || PREV="$(sed -n 's/^version = "\(.*\)"/\1/p' "$PYPROJECT" | head -n1)"
+[ -n "$PREV" ] || PREV="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' "$PYPROJECT" | head -n1)"
 case "$BUMP_OR_VERSION" in
   "")                VERSION="$(bump "$PREV" patch)" ;;
   major|minor|patch) VERSION="$(bump "$PREV" "$BUMP_OR_VERSION")" ;;
@@ -139,7 +166,8 @@ run "git -C '$WT' tag -a '$TAG' -m 'Coach $TAG'"
 run "git worktree remove --force '$WT'"
 
 # --- 4. push, then publish the GitHub release ------------------------------------
-# Before deploying: LIVE_DIR fetches from origin, so an unpushed ref cannot ship.
+# The tag push starts the workflow that builds and publishes the images. The branch goes
+# first: the workflow refuses a tag whose commit is on no origin/release/* branch.
 run "git push -q origin 'refs/heads/$REL_BRANCH:refs/heads/$REL_BRANCH'"
 run "git push -q origin 'refs/tags/$TAG'"
 
@@ -151,29 +179,87 @@ release_notes() {
   printf "## What's changed\n\n"
   git log --first-parent --format='- %s (%h)' "$range"
 }
-if ! command -v gh >/dev/null 2>&1; then
-  say "gh not found — $TAG gets no release page; later: gh release create $TAG --generate-notes"
+NOTES_FILE="$(mktemp)"
+release_notes > "$NOTES_FILE"
+sed 's/^/    /' "$NOTES_FILE"
+if [ "$DRY_RUN" = 1 ]; then
+  printf "  [dry-run] gh release create '%s' --title 'Coach %s' --notes-file <notes> --verify-tag\n" "$TAG" "$TAG"
+elif timeout 60 gh release create "$TAG" --title "Coach $TAG" --notes-file "$NOTES_FILE" --verify-tag; then
+  say "release page published for $TAG"
 else
-  NOTES_FILE="$(mktemp)"
-  release_notes > "$NOTES_FILE"
-  sed 's/^/    /' "$NOTES_FILE"
-  if [ "$DRY_RUN" = 1 ]; then
-    printf "  [dry-run] gh release create '%s' --title 'Coach %s' --notes-file <notes> --verify-tag\n" "$TAG" "$TAG"
-  elif timeout 60 gh release create "$TAG" --title "Coach $TAG" --notes-file "$NOTES_FILE" --verify-tag; then
-    say "release published for $TAG"
+  say "gh release create failed (non-fatal); later: gh release create $TAG --generate-notes"
+fi
+rm -f "$NOTES_FILE"
+
+# --- 5. wait for the published images --------------------------------------------
+RUN_ID=""
+RUN_URL=""
+publish_failed() {  # publish_failed <why>: report, skip the deploy, exit non-zero
+  local steps
+  if [ -n "$RUN_ID" ]; then
+    steps="run:  ${RUN_URL:-gh run view $RUN_ID}
+     if it failed:            gh run rerun $RUN_ID
+     once it has succeeded:   services/coach/scripts/deploy-live.sh $TAG"
   else
-    say "gh release create failed (non-fatal); later: gh release create $TAG --generate-notes"
+    steps="look for the run:        gh run list --workflow $PUBLISH_WORKFLOW
+     once it has succeeded:   services/coach/scripts/deploy-live.sh $TAG"
   fi
-  rm -f "$NOTES_FILE"
+  notify "<b>ship-it $TAG FAILED</b>: $1. Not deployed, production has not changed. ${RUN_URL:+$RUN_URL }Once the images are published run deploy-live.sh $TAG, never ship-it."
+  die "$1 — not deployed, production has not changed
+     $steps
+     never rerun ship-it for $TAG: the tag is already on origin"
+}
+
+wait_for_images() {
+  local commit began view status conclusion url shown=""
+  # The tag is annotated: without ^{commit} this is the tag object, which no run matches.
+  commit="$(git rev-parse "refs/tags/$TAG^{commit}")"
+  say "waiting for $PUBLISH_WORKFLOW to publish the images of $TAG (commit ${commit:0:9})"
+  say "  if this is interrupted: once that run has succeeded, services/coach/scripts/deploy-live.sh $TAG"
+
+  # A gh call that fails here is one missed poll, not a failed publish: the limit decides.
+  began=$SECONDS
+  while :; do
+    RUN_ID="$(timeout 60 gh run list --workflow "$PUBLISH_WORKFLOW" --commit "$commit" --event push \
+                --json databaseId,status,conclusion --jq '.[0].databaseId // empty')" || RUN_ID=""
+    [ -z "$RUN_ID" ] || break
+    [ $((SECONDS - began)) -lt "$RUN_APPEAR_TIMEOUT_S" ] \
+      || publish_failed "no $PUBLISH_WORKFLOW run appeared for $TAG within ${RUN_APPEAR_TIMEOUT_S}s"
+    sleep "$POLL_INTERVAL_S"
+  done
+
+  began=$SECONDS
+  while :; do
+    if view="$(timeout 60 gh run view "$RUN_ID" --json status,conclusion,url \
+                 --jq '"\(.status) \(.url) \(.conclusion // "")"')"; then
+      read -r status url conclusion <<<"$view"
+      RUN_URL="$url"
+      [ "$status" = "$shown" ] || say "  $status  $RUN_URL"
+      shown="$status"
+      if [ "$status" = completed ]; then
+        [ "$conclusion" = success ] || publish_failed "publishing the images of $TAG ended in '$conclusion'"
+        say "images of $TAG published"
+        return 0
+      fi
+    fi
+    [ $((SECONDS - began)) -lt "$PUBLISH_TIMEOUT_S" ] \
+      || publish_failed "the images of $TAG were not published within ${PUBLISH_TIMEOUT_S}s"
+    sleep "$POLL_INTERVAL_S"
+  done
+}
+if [ "$DRY_RUN" = 1 ]; then
+  printf '  [dry-run] wait for the %s run of %s (limit %ss)\n' "$PUBLISH_WORKFLOW" "$TAG" "$PUBLISH_TIMEOUT_S"
+else
+  wait_for_images
 fi
 
-# --- 5. deploy (fetch from origin, build, restart, health) ----------------------
+# --- 6. deploy (pull the published images, start, health) -----------------------
 say "deploying $TAG via $DEPLOY_SCRIPT"
 if ! run "'$DEPLOY_SCRIPT' '$TAG'"; then
-  notify "<b>ship-it $TAG FAILED</b>%0Adeploy-live.sh exited non-zero. Tag is on origin; rerun deploy-live.sh $TAG, never ship-it."
-  die "deploy-live.sh failed — rerun '$DEPLOY_SCRIPT $TAG' (the tag is already on origin)"
+  notify "<b>ship-it $TAG FAILED</b>%0Adeploy-live.sh exited non-zero. Tag and images are published; rerun deploy-live.sh $TAG, never ship-it."
+  die "deploy-live.sh failed — rerun '$DEPLOY_SCRIPT $TAG' (tag and images are already published)"
 fi
 
-# --- 6. notify ------------------------------------------------------------------
+# --- 7. notify ------------------------------------------------------------------
 notify "<b>ship-it $TAG COMPLETE</b>%0ADeployed from $REL_BRANCH (base ${SHIP_SHA:0:9})%0ATime: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 say "shipped $TAG"
