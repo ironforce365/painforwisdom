@@ -88,8 +88,9 @@ Or the `/coach-ship-it` skill. The script:
    `COACH_NOTIFY_DRY_RUN=1` it prints the message instead).
 
 Dirty `OPERATION.md`, `ASSUMPTIONS.md`, `.claude/settings.json` and `.serena/project.yml` do not
-block a ship; any other tracked change does. A `--base` commit from before `coach-images.yml` existed
-starts no publish run, so do not ship one.
+block a ship; any other tracked change does. A commit without `.github/workflows/coach-images.yml` (a
+`--base` from before it existed) would start no publish run: the script refuses it, `--dry-run` included,
+before it creates a branch or tag. Pass a later commit of `origin/main`.
 
 **Once the tag is pushed, never run `ship-it.sh` again for that version and never delete the tag.**
 If the ship stopped after that, wait for the publish run, then `deploy-live.sh vX.Y.Z`.

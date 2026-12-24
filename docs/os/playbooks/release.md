@@ -10,7 +10,7 @@ jarvis_match: [ship, shipit, ship-it, cut a release, new release, deploy, redepl
 
 - Pipeline: `pipeline/scripts/shipit.sh [patch|minor|major|X.Y.Z] [--base <40-char sha>]` (`OPERATIONS.md` §9).
 - Coach (`services/coach/RELEASE.md`, or the `/coach-ship-it` skill). GitHub Actions publishes the images; the host pulls them and builds nothing.
-  - Ship: `services/coach/scripts/ship-it.sh [patch|minor|major|X.Y.Z] [--base <40-char sha>]`
+  - Ship: `services/coach/scripts/ship-it.sh [patch|minor|major|X.Y.Z] [--base <40-char sha>]`. It refuses a commit without `.github/workflows/coach-images.yml`: pass a later one.
   - Deploy a published version: `services/coach/scripts/deploy-live.sh vX.Y.Z`
   - Go back to the version before: `services/coach/scripts/deploy-live.sh --rollback`
   - No `~/.coach-releases/current` on the host yet: it is the first image-based ship. Follow "First ship" in `RELEASE.md`; it has a strict order and owner steps.
