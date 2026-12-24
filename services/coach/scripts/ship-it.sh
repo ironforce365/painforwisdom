@@ -4,7 +4,7 @@
 # (agentic_os); see RELEASE.md.
 #
 #   1. gh is installed and logged in; clean tree; the shipped commit is on origin/main
-#      (HEAD itself without --base).
+#      (HEAD itself without --base) and contains the publish workflow of step 5.
 #      Version = next after the latest vX.Y.Z tag — main's pyproject is never bumped.
 #   2. Cut release/X.Y.Z from that commit.
 #   3. Bump services/coach/pyproject.toml + commit + annotated tag vX.Y.Z ON the release
@@ -119,6 +119,11 @@ elif [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]; then
   die "HEAD is not origin/main — land the code on main via a merged PR and pull first
      (local $(git rev-parse --short HEAD) vs origin/main $(git rev-parse --short origin/main))"
 fi
+SHIP_SHA="$(git rev-parse "${BASE_SHA:-HEAD}")"
+# GitHub reads the workflow from the tagged commit: without it no run starts, and the
+# version number is spent.
+git cat-file -e "$SHIP_SHA:.github/workflows/$PUBLISH_WORKFLOW" 2>/dev/null \
+  || die "commit $SHIP_SHA has no .github/workflows/$PUBLISH_WORKFLOW, so its tag would publish no images — pass a later commit of origin/main with --base"
 
 latest_tagged() {  # highest X.Y.Z among vX.Y.Z tags, empty if none
   git tag -l 'v*' | sed -E 's/^v//' | { grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V | tail -1
@@ -146,7 +151,6 @@ git rev-parse -q --verify "refs/tags/$TAG" >/dev/null && die "tag $TAG already e
 git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1 && die "tag $TAG already exists on origin"
 git rev-parse -q --verify "refs/heads/$REL_BRANCH" >/dev/null && die "branch $REL_BRANCH already exists"
 
-SHIP_SHA="$(git rev-parse "${BASE_SHA:-HEAD}")"
 say "Releasing coach $VERSION  (previous: v$PREV, base: ${SHIP_SHA:0:9})"
 say "  branch: $REL_BRANCH   tag: $TAG"
 
