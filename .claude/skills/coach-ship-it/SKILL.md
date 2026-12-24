@@ -53,8 +53,8 @@ covers it.
 Once the tag is pushed, never run `ship-it.sh` again for that version and never delete the tag or the
 branch.
 
-- **Refused before pushing** (dirty tree, HEAD not origin/main, `gh` missing or logged out, tag/branch
-  exists, lock held): relay the message; nothing was published.
+- **Refused before pushing** (dirty tree, HEAD not origin/main, commit without `coach-images.yml`, `gh`
+  missing or logged out, tag/branch exists, lock held): relay the message; nothing was published.
 - **Publish failed or timed out:** nothing was deployed, production has not changed. Read the run the
   script printed. If it failed, `gh run rerun <id>`; if it still runs, wait. Once it has succeeded,
   `deploy-live.sh <tag>`. If the tagged code is the cause, fix it on main and ship a new version.
