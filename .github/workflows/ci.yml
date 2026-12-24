@@ -207,3 +207,18 @@ jobs:
           pip check
       - run: pip install -e . --no-deps
       - run: python -m pytest ${{ matrix.args }} -q -rs
+
+  # The real deploy script, compose file, watchdog and Postgres on a throwaway stack with
+  # small stand-in images. Contract: section 8 of the coach-versioned-images spec.
+  coach-deploy-rehearsal:
+    name: coach deploy rehearsal
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Docker on this runner
+        run: |
+          docker version --format 'server {{.Server.Version}}'
+          docker info --format 'storage {{.Driver}} {{.DriverStatus}}'
+          docker compose version
+      - run: bash services/coach/scripts/rehearse-deploy.sh
