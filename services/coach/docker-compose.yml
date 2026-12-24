@@ -144,7 +144,8 @@ services:
     # A 127.0.0.1-only publish would refuse those containers (verified
     # 2026-12-01 with throwaway containers on docker 29.3). Override the bridge
     # address with COACH_AGENT_BRIDGE_IP if docker0 is not 172.17.0.1 here, and the
-    # host port with COACH_AGENT_PORT (throwaway stacks beside production).
+    # host port with COACH_AGENT_PORT. In production set it in the env file only: the
+    # deploy's health check follows this file, the watchdog reads the env file.
     ports:
       - "127.0.0.1:${COACH_AGENT_PORT:-8800}:8800"
       - "${COACH_AGENT_BRIDGE_IP:-172.17.0.1}:${COACH_AGENT_PORT:-8800}:8800"

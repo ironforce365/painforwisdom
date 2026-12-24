@@ -41,7 +41,10 @@ script, from the running release.
     version's coach image, and `images.env`, the digests of its two images. The coach is started,
     healed and rolled back by these digests, not by the tag.
   - `current`: symlink to the running version. It moves only after a healthy deploy.
-  - `history`: one tag per line, added after each successful deploy or rollback.
+  - `history`: one tag per line, added after each successful deploy or rollback. The
+    [way back](#way-back-from-the-first-ship) turns every line into `vX.Y.Z abandoned`. The newest
+    line of a version counts: a marked version is no rollback target and is not one of the three kept,
+    until it is deployed successfully again.
   - `deploy.lock`: held during a deploy, and by the watchdog during each of its cycles.
 - **Three versions are kept** on the host: the running one and the two before it. A deploy removes
   older release folders and their images. The registry keeps every version.
@@ -55,7 +58,7 @@ What the host reads, and from where:
 | Images | GitHub's container registry, at the first deploy of a version |
 | Compose file, scripts, watchdog, unit | the release folder |
 | Secrets and settings | `~/workspace/painforwisdom-live/services/coach/.env.coach` (`COACH_ENV_FILE`). Gitignored, and the only file a deploy reads in the live checkout. |
-| Vault, corpus, allowlist | bind mounts at `VAULT_HOST_PATH`, `COACH_CORPUS_HOST_PATH` and `COACH_ACCESS_HOST_PATH`, set in the env file as absolute paths |
+| Vault, corpus, allowlist | bind mounts at `VAULT_HOST_PATH`, `COACH_CORPUS_HOST_PATH` and `COACH_ACCESS_HOST_PATH`, set in the env file as absolute paths. The vault and the corpus must be existing directories, the allowlist an existing file. |
 | Vault index, state, user memories, Whisper cache | docker volumes `coach_coach_data`, `coach_coach_state`, `coach_mem0_pg_data`, `coach_whisper_cache` |
 
 A deploy or a rollback never removes a volume or a bind mount, and does not undo what is written in
@@ -139,7 +142,8 @@ services/coach/scripts/deploy-live.sh vX.Y.Z
 2. Pulls both images by tag and checks their version labels. If the version is still on the host it
    uses that and needs no network.
 3. Copies the release files out of the coach image into the release folder.
-4. Checks the env file, the API token, the bridge address, the bind mount paths and the four volumes.
+4. Checks the env file, the API token, the bridge address, the bind mounts (absolute paths, and the
+   vault, corpus and allowlist exist), the agent port and the four volumes.
 5. Starts the release and waits until `/health` answers this version. 10 s later every service must
    be running.
 6. Moves `current`, adds to `history`, installs the watchdog and removes old versions.
@@ -147,7 +151,9 @@ services/coach/scripts/deploy-live.sh vX.Y.Z
 | The deploy says | What runs now | Do |
 |---|---|---|
 | `cannot pull ...` | what ran before | Check that the publish run succeeded and that both packages are public, then deploy again. |
-| Any other `FAIL` before `start vX.Y.Z` (env file, token, bridge address, relative `*_HOST_PATH`, missing volumes, a tag that gives another digest) | what ran before | Fix what it names and deploy again. |
+| Any other `FAIL` before `start vX.Y.Z` (env file, token, bridge address, missing volumes, a tag that gives another digest) | what ran before | Fix what it names and deploy again. |
+| `a *_HOST_PATH in ... is a relative path` or `<NAME>_HOST_PATH is '...', which is not an existing directory` (or `regular file`) | what ran before | Correct that path in the env file, or restore what is missing there, and deploy again. Docker would have mounted an empty directory: an empty vault or allowlist. `--init` does not allow it either. |
+| `cannot tell the one host port of coach-agent` | what ran before | Set `COACH_AGENT_PORT` to one port number, or remove it, and deploy again. |
 | `vX.Y.Z was not deployed. vA.B.C runs again.` | the previous version | Read the `coach-agent` log lines it printed. Ship a fix. |
 | `... did not come back healthy. THE COACH MAY BE DOWN.` | possibly nothing | `coach-compose.sh ps` and `logs`, then deploy a version that worked. |
 | `vX.Y.Z is the current release and it does not run correctly` | the broken version | `deploy-live.sh --rollback` |
@@ -161,6 +167,13 @@ Settings other than the defaults are for tests and throwaway stacks. The install
 names the default release folder and env file, so do not change `COACH_RELEASES_DIR` or
 `COACH_ENV_FILE` in production.
 
+One setting may change in production: `COACH_AGENT_PORT`, the agent's port on the host (default 8800,
+which the commands in this file use). Set it in the env file, as a plain `COACH_AGENT_PORT=9000` line
+with no comment after it, and deploy. Compose, the deploy's health check and the watchdog all take it
+from there; other callers of the agent, such as the follow-along connector, must be changed by hand. A
+value exported only in the shell is for throwaway stacks: it wins over the env file for the deploy, but
+the systemd watchdog never sees it and would restart a healthy agent.
+
 ## Roll back
 
 ```bash
@@ -169,14 +182,15 @@ services/coach/scripts/deploy-live.sh --rollback
 ~/.coach-releases/current/scripts/deploy-live.sh --rollback
 ```
 
-It deploys the newest version in `history` that is not `current`, through the same steps, and prints
-which one first. It needs no network while the images of that version are on the host. Then check
+It deploys the newest version in `history` that is not `current` and not marked `abandoned`, through
+the same steps, and prints which one first. It needs no network while the images of that version are on the host. Then check
 `/health` as after a ship.
 
 - Run twice, it returns to where it started. To go further back, name the version:
   `deploy-live.sh vX.Y.Z`. One that is no longer on the host is pulled again.
-- It refuses when there is no `current` or no other version in `history`. So after the first ship and
-  before the second, the only way back is the [one below](#way-back-from-the-first-ship).
+- It refuses, and changes nothing, when there is no `current` or no other version in `history` that is
+  not marked `abandoned`. So after the first ship and before the second, the only way back is the
+  [one below](#way-back-from-the-first-ship). The same holds for the first ship after that way back.
 - Versions up to v0.1.19 have no published images; `deploy-live.sh` cannot deploy them.
 
 ## First ship
@@ -265,19 +279,24 @@ release's digests.
 ```bash
 systemctl --user stop painforwisdom-coach-watchdog.service
 docker compose -p coach --env-file ~/workspace/painforwisdom-live/services/coach/.env.coach -f ~/coach-v0.1.19-compose.yml up -d --no-build
+[ ! -f ~/.coach-releases/history ] || sed -i -E 's/^v[0-9.]+$/& abandoned/' ~/.coach-releases/history
 rm -f ~/.coach-releases/current
 cp ~/coach-v0.1.19-watchdog.service ~/.config/systemd/user/painforwisdom-coach-watchdog.service
 systemctl --user daemon-reload
 systemctl --user start painforwisdom-coach-watchdog.service
 ```
 
+- `sed` marks every version in `history` as abandoned, because the way back leaves all image-based
+  releases. Without the mark, `--rollback` after the next ship would start the abandoned release. A
+  second run changes nothing, and there is no `history` yet if the first deploy failed.
 - `rm` removes the symlink only. If it stayed, the next failed deploy would put the abandoned release
   back.
 - v0.1.19 answers `/health` with `{"status":"ok"}` and no version.
 - It is the same when the first deploy failed before the new watchdog was installed.
 - It works only while the live checkout is below this feature's merge (step 1).
 - The next attempt starts again from step 2. If its version is already published, step 5 is
-  `deploy-live.sh vX.Y.Z` instead of the ship.
+  `deploy-live.sh vX.Y.Z` instead of the ship. Once that deploy succeeds, the version is a normal one
+  again: its new line in `history` has no mark.
 
 The CI job `coach deploy rehearsal` runs this sequence on a throwaway stack: the function `way_back`
 in `services/coach/scripts/rehearse-deploy.sh`. Change both together.

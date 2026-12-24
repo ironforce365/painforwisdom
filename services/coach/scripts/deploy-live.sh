@@ -13,20 +13,28 @@
 #      else `docker pull` by tag. A tag that now gives another digest is refused.
 #   3. Both version labels must match the tag.
 #   4. Build the release folder under a temporary name and rename it.
-#   5. Preflight: env file, API token, bridge address, bind mounts, the four volumes.
-#      --init allows missing volumes (new installation only).
+#   5. Preflight: env file, API token, bridge address, bind mounts (absolute, and the
+#      vault, corpus and allowlist exist), agent port, the four volumes. --init allows
+#      missing volumes (new installation only), nothing else.
 #   6. up -d --no-build; /health must answer this version; 10 s later every service must
 #      be running.
 #   7. Move `current`, append to `history`, install the watchdog, clean up.
 #   On failure after step 6 began, the release `current` names is started again. Every
 #   failure exits non-zero and leaves `current` and `history` as they were.
 #
-# --rollback deploys the newest version in `history` that is not `current`, through the
-# same steps. No network when its images are still here (three versions are kept).
+# --rollback deploys the newest version in `history` that is neither `current` nor marked
+# abandoned, through the same steps. No network when its images are still here (three
+# versions are kept).
+#
+# `history` has one line per successful deploy: "vX.Y.Z". The way back from the first ship
+# (RELEASE.md) turns it into "vX.Y.Z abandoned". The newest line of a version decides.
 #
 # Settings: COACH_RELEASES_DIR, COACH_ENV_FILE, COACH_COMPOSE_PROJECT, COACH_IMAGE_REPO,
-# COACH_HEALTH_URL, COACH_AGENT_PORT, COACH_MONITOR_PORT (both read by the compose file),
-# COACH_SKIP_WATCHDOG=1, COACH_DEPLOY_LOCK_TIMEOUT_S.
+# COACH_HEALTH_URL, COACH_SKIP_WATCHDOG=1, COACH_DEPLOY_LOCK_TIMEOUT_S.
+# COACH_AGENT_PORT and COACH_MONITOR_PORT are read by the compose file, from the shell, else
+# the env file, else the default; the health check uses the agent port compose resolves.
+# Production sets them in the env file: the systemd watchdog never sees a value exported
+# only in the shell, and would restart a healthy agent. A shell value is for throwaway stacks.
 #
 # Durable state is never touched: docker volumes, the vault bind, and the allowlist at
 # COACH_ACCESS_HOST_PATH. Images of the old scheme (coach-coach-agent, ...) are never removed.
@@ -42,7 +50,7 @@ RELEASES_DIR="${COACH_RELEASES_DIR:-$HOME/.coach-releases}"
 ENV_FILE="${COACH_ENV_FILE:-${COACH_LIVE_DIR:-$HOME/workspace/painforwisdom-live}/services/coach/.env.coach}"
 PROJECT="${COACH_COMPOSE_PROJECT:-coach}"
 IMAGE_REPO="${COACH_IMAGE_REPO:-ghcr.io/ironforce365/painforwisdom-coach}"
-HEALTH_URL="${COACH_HEALTH_URL:-http://127.0.0.1:${COACH_AGENT_PORT:-8800}/health}"
+HEALTH_URL="${COACH_HEALTH_URL:-}"  # when empty, set by check_resolved
 LOCK_TIMEOUT_S="${COACH_DEPLOY_LOCK_TIMEOUT_S:-600}"
 
 TAG=""        # version being deployed
@@ -79,10 +87,11 @@ read_current() {
   fi
 }
 
-# Versions of `history`, newest first, each once.
+# Versions of `history`, newest first, each once. Only the newest line of a version counts,
+# and only a bare tag is eligible: "vX.Y.Z abandoned" hides the older lines too.
 versions_newest_first() {
   [ -f "$RELEASES_DIR/history" ] || return 0
-  tac "$RELEASES_DIR/history" | awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/ && !seen[$0]++'
+  tac "$RELEASES_DIR/history" | awk '$1 ~ /^v[0-9]+\.[0-9]+\.[0-9]+$/ && !seen[$1]++ && $0 == $1'
 }
 
 rollback_target() {  # <version to skip>
@@ -160,6 +169,47 @@ prepare_release() {
   CREATED=1
 }
 
+# Reads `compose config --format json`; prints the published agent port and the host paths
+# of the vault, the corpus and the allowlist, one per line. A line is empty when the config
+# does not give exactly one value.
+RESOLVED_PY='
+import json, sys
+services = json.load(sys.stdin)["services"]
+def only(values):
+    values = set(values)
+    print(values.pop() if len(values) == 1 else "")
+only(str(p.get("published", "")) for p in services["coach-agent"].get("ports") or []
+     if p.get("target") == 8800)
+for service, target in (("coach-agent", "/vault"), ("coach-agent", "/corpus"),
+                        ("telegram-bot", "/app/access.json")):
+    only(v["source"] for v in services[service].get("volumes") or []
+         if v.get("type") == "bind" and v.get("target") == target)
+'
+
+check_host_path() {  # <variable> <-d|-f> <kind> <path compose will mount>
+  [ -n "$4" ] || die "cannot tell which host path $1 gives; write it in $ENV_FILE as one absolute path"
+  [ "$2" "$4" ] || die "$1 is '$4', which is not an existing $3. Docker would create an empty directory there or mount the wrong thing. Correct it in $ENV_FILE (a value exported in the shell wins over the file)."
+}
+
+# What compose will really use, so quotes, `~` and shell precedence need no second parser.
+# Sets HEALTH_URL. The config holds secrets: it only goes through the pipe.
+check_resolved() {
+  local out resolved port
+  out="$(compose "$FOLDER" config --format json | python3 -I -c "$RESOLVED_PY")" \
+    || die "cannot read the ports and bind mounts of the release with $ENV_FILE"
+  mapfile -t resolved <<<"$out"
+  check_host_path VAULT_HOST_PATH -d directory "${resolved[1]:-}"
+  check_host_path COACH_CORPUS_HOST_PATH -d directory "${resolved[2]:-}"
+  check_host_path COACH_ACCESS_HOST_PATH -f "regular file" "${resolved[3]:-}"
+
+  [ -z "$HEALTH_URL" ] || return 0
+  port="${resolved[0]:-}"
+  # A range or 0 leaves the choice to docker: neither this check nor the watchdog could know it.
+  [[ "$port" =~ ^[1-9][0-9]*$ ]] \
+    || die "cannot tell the one host port of coach-agent; set COACH_AGENT_PORT to a single port number in $ENV_FILE"
+  HEALTH_URL="http://127.0.0.1:$port/health"
+}
+
 preflight() {  # <1 to allow missing volumes>
   local key volume rendered missing=""
   [ -f "$ENV_FILE" ] || die "missing env file $ENV_FILE"
@@ -175,6 +225,7 @@ preflight() {  # <1 to allow missing volumes>
   if grep -qE "^ *source: ['\"]?\." <<<"$rendered"; then
     die "a *_HOST_PATH in $ENV_FILE is a relative path; write it as an absolute path"
   fi
+  check_resolved
 
   for key in coach_data coach_state mem0_pg_data whisper_cache; do
     volume="${PROJECT}_$key"
@@ -230,7 +281,7 @@ put_back() {
     if [ -n "$target" ]; then
       echo "      To go back to $target: $SCRIPT_DIR/deploy-live.sh --rollback" >&2
     else
-      echo "      There is no earlier release in $RELEASES_DIR/history; see services/coach/RELEASE.md." >&2
+      echo "      There is no earlier release to go back to in $RELEASES_DIR/history; see services/coach/RELEASE.md." >&2
     fi
   else
     echo "==> $TAG failed; starting $CURRENT again" >&2
@@ -308,7 +359,7 @@ main() {
     [ -n "$TAG" ] || usage
     [[ "$TAG" =~ $TAG_RE ]] || die "bad tag '$TAG' (want vX.Y.Z)"
   fi
-  for arg in docker curl flock; do
+  for arg in docker curl flock python3; do
     command -v "$arg" >/dev/null 2>&1 || die "'$arg' not found"
   done
 
@@ -327,7 +378,7 @@ main() {
   if [ "$rollback" = 1 ]; then
     [ -n "$CURRENT" ] || die "no current release to roll back from; name the version to deploy"
     TAG="$(rollback_target "$CURRENT")"
-    [ -n "$TAG" ] || die "no version other than $CURRENT in $RELEASES_DIR/history"
+    [ -n "$TAG" ] || die "no version other than $CURRENT in $RELEASES_DIR/history that is not marked abandoned; nothing was changed"
     echo "==> roll back from $CURRENT to $TAG"
   fi
   FOLDER="$RELEASES_DIR/$TAG"

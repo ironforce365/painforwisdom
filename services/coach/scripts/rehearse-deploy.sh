@@ -8,6 +8,8 @@
 # line per step; the first failed check ends the run. After every deploy, good or bad, the
 # marker in each of the four volumes and the volumes' creation times must be unchanged.
 #
+# The agent port is only in the env file, as in production: the deploy has to find it there.
+#
 # Kept away from production:
 #   - The project is coach-rehearsal-<random>. COACH_COMPOSE_PROJECT may name another, but
 #     one without that prefix, or one that already exists, is refused.
@@ -86,9 +88,9 @@ export COACH_COMPOSE_PROJECT="$PROJECT"
 export COACH_RELEASES_DIR="$HOME/.coach-releases"
 export COACH_ENV_FILE="$LIVE/.env.coach"
 export COACH_IMAGE_REPO="127.0.0.1:$REGISTRY_PORT/$PROJECT"
-export COACH_AGENT_PORT COACH_MONITOR_PORT
-export COACH_HEALTH_URL="http://127.0.0.1:$COACH_AGENT_PORT/health"
-export COACH_SKIP_WATCHDOG=1  # emptied for the deploys of steps 2 and 3
+export COACH_MONITOR_PORT
+AGENT_HEALTH_URL="http://127.0.0.1:$COACH_AGENT_PORT/health"  # not exported: for the checks here
+export COACH_SKIP_WATCHDOG=1  # emptied by first_deploy
 # For watchdog cycles. Nothing listens on port 1, so a cycle that probes sees a dead agent.
 export COACH_BOT_CONTAINER="$PROJECT-telegram-bot-1"
 export COACH_AGENT_DEEP_URL="http://127.0.0.1:1/health/deep"
@@ -183,7 +185,7 @@ image_of() { docker inspect --format '{{.Config.Image}}' "$PROJECT-$1-1"; }
 check_health() {  # <body>: a container started just now gets 15 s
   local body="" i
   for i in $(seq 1 15); do
-    ! body="$(curl -fsS -m 5 "$COACH_HEALTH_URL" 2>/dev/null)" || break
+    ! body="$(curl -fsS -m 5 "$AGENT_HEALTH_URL" 2>/dev/null)" || break
     [ "$i" = 15 ] || sleep 1
   done
   [ "$body" = "$1" ] || fail "/health answers '$body', wanted '$1'"
@@ -229,7 +231,7 @@ run_deploy() {  # <ok|fails> <script> <arguments>
   check_data "deploy-live.sh $* (exit $rc)"
 }
 deploy() { run_deploy "$1" "$COACH_DIR/scripts/deploy-live.sh" "$2"; }
-rollback() { run_deploy ok "$COACH_RELEASES_DIR/current/scripts/deploy-live.sh" --rollback; }
+rollback() { run_deploy "$1" "$COACH_RELEASES_DIR/current/scripts/deploy-live.sh" --rollback; }  # <ok|fails>
 output_has() { grep -qF -- "$1" "$OUT" || fail "the output does not say '$1'"; }
 
 watchdog() {  # <release folder> <python statement>: with that release's real runner
@@ -258,6 +260,7 @@ calls_count() { wc -l < "$REHEARSAL_CALLS"; }
 way_back() {
   systemctl --user stop "$UNIT"
   docker compose -p "$PROJECT" --env-file "$COACH_ENV_FILE" -f "$HOME/coach-v0.1.19-compose.yml" up -d --no-build
+  [ ! -f "$HOME/.coach-releases/history" ] || sed -i -E 's/^v[0-9.]+$/& abandoned/' "$HOME/.coach-releases/history"
   rm -f "$HOME/.coach-releases/current"
   cp "$HOME/coach-v0.1.19-watchdog.service" "$HOME/.config/systemd/user/$UNIT"
   systemctl --user daemon-reload
@@ -299,16 +302,17 @@ CLAUDE_CODE_OAUTH_TOKEN=dummy
 TELEGRAM_COACH_BOT_TOKEN=dummy
 TELEGRAM_COACH_ALERT_CHAT_ID=dummy
 COACH_API_TOKEN=dummy
+COACH_AGENT_PORT=$COACH_AGENT_PORT
 VAULT_HOST_PATH=$WORK/vault
 COACH_CORPUS_HOST_PATH=$WORK/corpus
 COACH_ACCESS_HOST_PATH=$WORK/access.json
 ENV
 
-say "project $PROJECT: local registry, stand-in images v0.0.1 to v0.0.5"
+say "project $PROJECT: local registry, stand-in images v0.0.1 to v0.0.6"
 docker run -d --name "$REGISTRY" -p "127.0.0.1:$REGISTRY_PORT:5000" registry:2 >/dev/null
 wait_registry
 image_context "$WORK/image" "$COACH_DIR/docker-compose.yml"
-for n in 1 2 3 4 5; do
+for n in 1 2 3 4 5 6; do
   publish_one "$COACH_IMAGE_REPO" "0.0.$n" "$WORK/image"
   publish_one "$COACH_IMAGE_REPO-mem0" "0.0.$n" "$WORK/image/mem0-server"
 done
@@ -346,11 +350,11 @@ OLD_IMAGES="$(old_images)"
 check_runs_old_scheme
 pass
 
-first_deploy() {  # v0.0.1 over the old scheme, with the watchdog
+first_deploy() {  # <vX.Y.Z>: over the old scheme, with the watchdog
   local before
   before="$(calls_count)"
-  COACH_SKIP_WATCHDOG='' deploy ok v0.0.1
-  check_runs v0.0.1
+  COACH_SKIP_WATCHDOG='' deploy ok "$1"
+  check_runs "$1"
   cmp "$COACH_DIR/systemd/$UNIT" "$UNITS/$UNIT" || fail "the new unit is not installed"
   [ "$(calls_after "$before" | grep '^systemctl')" = "$(printf 'systemctl --user %s\n' \
       daemon-reload "enable $UNIT" "restart $UNIT" "is-active --quiet $UNIT")" ] \
@@ -358,10 +362,10 @@ first_deploy() {  # v0.0.1 over the old scheme, with the watchdog
 }
 
 step "2/9 first deploy over the old scheme: data intact, new watchdog unit enabled and restarted"
-first_deploy
+first_deploy v0.0.1
 pass
 
-step "3/9 way back to the old scheme in order, the watchdog then recreates nothing, v0.0.1 again"
+step "3/9 way back to the old scheme in order, the watchdog then recreates nothing, --rollback never goes to the abandoned v0.0.1"
 before="$(calls_count)"
 way_back
 want="systemctl --user stop $UNIT
@@ -370,6 +374,7 @@ systemctl --user daemon-reload
 systemctl --user start $UNIT"
 [ "$(calls_after "$before")" = "$want" ] || fail "wrong order:"$'\n'"$(calls_after "$before")"
 [ ! -L "$COACH_RELEASES_DIR/current" ] || fail "current is still there"
+[ "$(cat "$COACH_RELEASES_DIR/history")" = "v0.0.1 abandoned" ] || fail "v0.0.1 is not marked abandoned"
 cmp "$FIXTURES/v0.1.19/$UNIT" "$UNITS/$UNIT" || fail "the installed unit is not the saved one"
 check_runs_old_scheme
 check_data "the way back"
@@ -377,7 +382,19 @@ before="$(containers)"
 watchdog "$COACH_RELEASES_DIR/v0.0.1" "$TWO_CYCLES"
 output_has "no usable coach release"
 [ "$(containers)" = "$before" ] || fail "the watchdog changed the containers"
-first_deploy
+first_deploy v0.0.6
+[ ! -e "$COACH_RELEASES_DIR/v0.0.1" ] || fail "the abandoned version still counts among the kept ones"
+before="$(containers)"
+history="$(cat "$COACH_RELEASES_DIR/history")"
+[ "$history" = $'v0.0.1 abandoned\nv0.0.6' ] || fail "unexpected history:"$'\n'"$history"
+rollback fails
+output_has "no version other than v0.0.6"
+[ "$(containers)" = "$before" ] || fail "the refused rollback changed the containers"
+[ "$(cat "$COACH_RELEASES_DIR/history")" = "$history" ] || fail "the refused rollback changed history"
+check_runs v0.0.6
+# The same version again clears the mark: step 4 rolls back to it.
+deploy ok v0.0.1
+check_runs v0.0.1
 pass
 
 step "4/9 v0.0.2, then --rollback to v0.0.1 with the registry stopped"
@@ -385,7 +402,7 @@ deploy ok v0.0.2
 check_runs v0.0.2
 docker stop "$REGISTRY" >/dev/null
 ! registry_answers || fail "the registry still answers"
-rollback
+rollback ok
 check_runs v0.0.1
 docker start "$REGISTRY" >/dev/null
 wait_registry
@@ -464,6 +481,6 @@ output_has "deploy-live.sh --rollback"
 for name in docker-compose.yml images.env; do
   [ -f "$COACH_RELEASES_DIR/current/$name" ] || fail "current has no $name"
 done
-rollback
+rollback ok
 check_runs v0.0.4
 pass

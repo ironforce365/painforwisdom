@@ -13,8 +13,9 @@ the deploy lock, so a deploy and a heal never overlap; while a deploy holds it t
 whole cycle is skipped. Without a usable `current` it alerts once and does nothing.
 
 Every cycle (COACH_WATCHDOG_INTERVAL_S, default 60s):
-  1. GET agent /health/deep on localhost:8800 — carries api_dns + mem0 checks run
-     from INSIDE the container, where the outage lived.
+  1. GET agent /health/deep on localhost, port COACH_AGENT_PORT (default 8800) —
+     carries api_dns + mem0 checks run from INSIDE the container, where the outage
+     lived.
   2. Check the telegram-bot container is running AND has produced log output
      recently — the bot polls Telegram every ~10s, so a quiet log means a hung
      process or the post-host-crash docker log black hole.
@@ -49,7 +50,12 @@ from watchdog.logic import Action, Probe, WatchdogState, decide  # noqa: E402
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("coach.watchdog")
 
-AGENT_DEEP_URL = os.environ.get("COACH_AGENT_DEEP_URL", "http://localhost:8800/health/deep")
+# The port docker-compose.yml publishes; empty counts as unset there too. The unit loads it
+# from the env file.
+AGENT_DEEP_URL = (
+    os.environ.get("COACH_AGENT_DEEP_URL")
+    or f"http://localhost:{os.environ.get('COACH_AGENT_PORT') or '8800'}/health/deep"
+)
 BOT_CONTAINER = os.environ.get("COACH_BOT_CONTAINER", "coach-telegram-bot-1")
 # The bot logs a getUpdates line every ~10s; 5 minutes of silence is unambiguous.
 BOT_LOG_STALE_S = int(os.environ.get("COACH_BOT_LOG_STALE_S", "300"))
