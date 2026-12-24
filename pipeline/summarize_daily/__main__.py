@@ -11,6 +11,16 @@
 and its own Telegram message. Themes already used in the run are skipped so
 each brief covers a different topic. Default 3 (≈3h of listening for Gonzalo's
 commute + run window).
+
+Rows whose sources cannot be fetched do not use up a brief; after failing on 3
+different days a row is retired (Reachable=no). --max-cost-usd stops the run
+before a paid call that could pass it. Rows whose brief did not fit under a
+whole cap wait until the cap is raised; other rows go first.
+
+Exit code 0 when the run did what it could, including zero briefs because no
+row could be fetched, and a stop at the cost cap: the unit restarts on failure,
+which would spend the cap again. Non-zero when the queue cannot be loaded, or
+when no brief was produced and at least one crashed.
 """
 from __future__ import annotations
 
@@ -38,12 +48,19 @@ from pipeline.summarize_daily.clusterer import (  # noqa: E402
     fetch_pending_rows,
     pick_cluster,
 )
-from pipeline.summarize_daily.fetcher import FetchError  # noqa: E402
-from pipeline.summarize_daily.notion_state import mark_summarized  # noqa: E402
+from pipeline.summarize_daily.cost_cap import CostCapReached, CostGuard, OverCapRows, capped  # noqa: E402
+from pipeline.summarize_daily.fetch_attempts import MAX_FAILED_DAYS, FetchAttempts  # noqa: E402
+from pipeline.summarize_daily.fetcher import FetchError, redact  # noqa: E402
+from pipeline.summarize_daily.notion_state import mark_summarized, mark_unreachable  # noqa: E402
 
 
 DAILY_LOG = STATE_ROOT / "reports" / "daily-summarizer-runs.jsonl"
 ALERT_STATE = STATE_ROOT / "reports" / "daily-brief-alert-state.json"
+FETCH_ATTEMPTS = STATE_ROOT / "reports" / "daily-brief-fetch-attempts.json"
+OVER_CAP = STATE_ROOT / "reports" / "daily-brief-over-cap.json"
+
+# What became of one cluster.
+PRODUCED, UNFETCHABLE, CRASHED, CAPPED = "produced", "unfetchable", "crashed", "capped"
 
 
 def _daily_chat_id() -> str | None:
@@ -64,35 +81,74 @@ def _print_dry_run(cluster: Cluster) -> None:
     print("No fetch, no LLM calls, no Notion writes performed.")
 
 
+def _retire(attempts: FetchAttempts, page_id: str, today: date) -> str:
+    """Take a row off the queue in Notion. Returns what to tell the owner."""
+    count = attempts.count(page_id)
+    reason = (
+        f"{today.isoformat()}: retired by the daily brief after {count} failed attempts on {count} days. "
+        f"Set Reachable to yes to requeue. Error: {attempts.error(page_id)}"
+    )
+    try:
+        mark_unreachable(page_id, reason)
+    except Exception as exc:  # noqa: BLE001 - the count stays, so the next run writes it again
+        print(f"!! Retirement of row {page_id} not written to Notion, next run retries: "
+              f"{type(exc).__name__}: {exc}", flush=True)
+        return f"attempt {count} of {MAX_FAILED_DAYS}; retirement not written to Notion, the next run retries"
+    attempts.clear(page_id)
+    print(f"Row {page_id} retired after {count} failed attempts: Reachable=no", flush=True)
+    return f"retired after {count} failed attempts (Reachable=no; set it to yes to requeue)"
+
+
+def _record_fetches(cluster: Cluster, skipped: list[dict], attempts: FetchAttempts, today: date) -> None:
+    """Count the failed rows, retire those at the limit, clear the rows that worked."""
+    failed = {s["page_id"] for s in skipped}
+    for r in cluster.rows:
+        if r.get("page_id", "") not in failed:
+            attempts.clear(r.get("page_id", ""))
+    for s in skipped:
+        count = attempts.record_failure(s["page_id"], s["error"])
+        s["note"] = f"attempt {count} of {MAX_FAILED_DAYS}"
+        print(f"!! Row {s['page_id']}: {s['note']}", flush=True)
+        if attempts.exhausted(s["page_id"]):
+            s["note"] = _retire(attempts, s["page_id"], today)
+
+
 def _run_one_brief(
     cluster: Cluster,
     *,
     mcp_publish: bool,
+    attempts: FetchAttempts,
+    guard: CostGuard,
+    today: date,
     index: int = 1,
     total: int = 1,
     crashes: list[str] | None = None,
-) -> tuple[int, set[str]]:
+) -> tuple[str, set[str]]:
     """Build + publish + notify for a single cluster.
 
-    Returns (exit_code, consumed_page_ids). consumed_page_ids covers all rows
+    Returns (outcome, consumed_page_ids). consumed_page_ids covers all rows
     the cluster touched (success + skipped), so the outer loop won't re-pick
-    them in subsequent iterations of the same run.
+    them in subsequent iterations of the same run. After a cap stop it holds
+    only the rows that were fetched, which are the ones that did not fit.
     """
-    consumed_page_ids = {r.get("page_id", "") for r in cluster.rows if r.get("page_id")}
+    consumed_page_ids = {r.get("page_id") for r in cluster.rows}
+    skipped: list[dict] = []
+
+    def on_fetched(failed: list[dict]) -> None:
+        skipped.extend(failed)
+        _record_fetches(cluster, skipped, attempts, today)
 
     print(f"\n=== Building brief {index}/{total}: {cluster.theme} / {cluster.sub_angle} ===")
     try:
-        cluster_dir, skipped = write_brief(cluster)
+        with capped(guard):
+            cluster_dir, _ = write_brief(cluster, on_fetched)
     except FetchError as exc:
         print(f"!! Brief aborted: {exc}")
-        _send_fetch_failure_telegram(
-            cluster,
-            skipped=[{"url": r.get("alt_source_url") or r.get("source_url", ""),
-                      "title": r.get("title", ""), "error": "all-rows-failed"}
-                     for r in cluster.rows],
-            aborted=True,
-        )
-        return 1, consumed_page_ids
+        _send_fetch_failure_telegram(cluster, skipped=skipped, aborted=True)
+        return UNFETCHABLE, consumed_page_ids
+    except CostCapReached:
+        print(f"!! Brief {index}/{total} stopped by the cost cap; its rows stay in the queue.")
+        return CAPPED, consumed_page_ids - {s["page_id"] for s in skipped}
     except Exception as exc:  # noqa: BLE001
         # Anything else from the LLM/synthesis stack (rate limits, long-context
         # gating, transient 5xx, etc.) used to crash the whole systemd unit and
@@ -102,20 +158,14 @@ def _run_one_brief(
         print(f"!! Brief {index}/{total} crashed: {type(exc).__name__}: {exc}")
         if crashes is not None:
             crashes.append(f"{type(exc).__name__}: {exc}")
-        return 1, consumed_page_ids
+        return CRASHED, consumed_page_ids
     print(f"Brief written: {cluster_dir}")
     if skipped:
         print(f"!! Skipped {len(skipped)} unreachable sources:")
         for s in skipped:
-            print(f"   - {s['title'][:60]}  {s['url']}  ({s['error']})")
-        surviving_urls = {
-            (r.get("alt_source_url") or r.get("source_url") or "")
-            for r in cluster.rows
-        } - {s["url"] for s in skipped}
-        cluster.rows = [
-            r for r in cluster.rows
-            if (r.get("alt_source_url") or r.get("source_url") or "") in surviving_urls
-        ]
+            print(f"   - {s['title'][:60]}  {redact(s['url'])}  ({s['error']})")
+        failed_ids = {s["page_id"] for s in skipped}
+        cluster.rows = [r for r in cluster.rows if r.get("page_id", "") not in failed_ids]
         if len(cluster.rows) < MIN_ROWS_PER_BRIEF:
             print(
                 f"!! Only {len(cluster.rows)} source(s) survived (< MIN={MIN_ROWS_PER_BRIEF}); "
@@ -208,10 +258,10 @@ def _run_one_brief(
         infographic_path=visuals.get("infographic", ""),
         cluster_dir=str(cluster_dir.relative_to(STATE_ROOT)),
     )
-    return 0, consumed_page_ids
+    return PRODUCED, consumed_page_ids
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, today: date | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     g = parser.add_mutually_exclusive_group(required=True)
     g.add_argument("--dry-run", action="store_true")
@@ -226,7 +276,8 @@ def main(argv: list[str] | None = None) -> int:
         "--max-cost-usd",
         type=float,
         default=1.0,
-        help="Halt if forecast exceeds this (default $1.00).",
+        help="Cap per run: a paid call that could pass it is refused and the run stops (default $1.00). "
+             "The claude -p pre-summary of a very long source is not counted.",
     )
     parser.add_argument(
         "--count",
@@ -235,12 +286,22 @@ def main(argv: list[str] | None = None) -> int:
         help="How many briefs to produce in this run (default 3, ≈3h of audio).",
     )
     args = parser.parse_args(argv)
+    today = today or date.today()
 
     skip_themes = {t.strip() for t in (args.skip_themes or "").split(",") if t.strip()}
 
     print("Loading pending rows from Notion...")
     rows = fetch_pending_rows()
     print(f"Pending reachable rows: {len(rows)}")
+    attempts = FetchAttempts(FETCH_ATTEMPTS, today)
+    over_cap = OverCapRows(OVER_CAP)
+    pending_ids = [r.get("page_id", "") for r in rows]
+    if args.apply:
+        attempts.keep_only(pending_ids)
+        over_cap.keep_only(pending_ids)
+    waiting = over_cap.waiting(pending_ids, args.max_cost_usd)
+    release = f"raise --max-cost-usd, or remove their entries from {OVER_CAP}"
+    print(f"Rows waiting for a higher cost cap: {len(waiting)}" + (f" ({release})" if waiting else ""), flush=True)
     if not rows:
         print("Research queue empty — no brief today.")
         return 0
@@ -248,7 +309,7 @@ def main(argv: list[str] | None = None) -> int:
     # --dry-run shows what the FIRST pick would be — no need to expand to N for
     # the cost forecast since each brief costs roughly the same.
     if args.dry_run:
-        cluster = pick_cluster(rows, skip_themes=skip_themes)
+        cluster = pick_cluster(rows, skip_themes=skip_themes, excluded_page_ids=waiting)
         if cluster is None:
             print("No eligible cluster after skip filter.")
             return 0
@@ -257,13 +318,21 @@ def main(argv: list[str] | None = None) -> int:
             print(f"\n(--count={args.count} would produce up to {args.count} briefs at ~$0.40 each.)")
         return 0
 
-    consumed: set[str] = set()
-    used_themes: set[str] = set(skip_themes)
-    produced = 0
-    final_rc = 0
-    crashes: list[str] = []
+    # Rows at the limit whose retirement never reached Notion: write it now, never fetch them again.
+    consumed: set[str] = {r["page_id"] for r in rows if attempts.exhausted(r.get("page_id", ""))}
+    for page_id in sorted(consumed):
+        _retire(attempts, page_id, today)
+    consumed |= waiting
 
-    for i in range(1, max(args.count, 1) + 1):
+    used_themes: set[str] = set(skip_themes)
+    guard = CostGuard(args.max_cost_usd)
+    produced = 0
+    produced_usd = 0.0
+    crashes: list[str] = []
+    did_not_fit: set[str] = set()
+
+    index = 1
+    while index <= max(args.count, 1):
         cluster = pick_cluster(
             rows,
             skip_themes=used_themes,
@@ -275,30 +344,56 @@ def main(argv: list[str] | None = None) -> int:
                 f"(target {args.count}). Stopping early."
             )
             break
-        print(f"\n--- Daily brief {i}/{args.count} ---")
-        rc, used_ids = _run_one_brief(
+        if produced and not guard.allows_another_brief(produced_usd / produced):
+            break
+        print(f"\n--- Daily brief {index}/{args.count} ---")
+        spent_before = guard.spent_usd
+        outcome, used_ids = _run_one_brief(
             cluster,
             mcp_publish=args.mcp_publish,
-            index=i,
+            attempts=attempts,
+            guard=guard,
+            today=today,
+            index=index,
             total=args.count,
             crashes=crashes,
         )
         consumed |= used_ids
-        used_themes.add(cluster.theme)
-        if rc != 0:
-            final_rc = rc
-        else:
+        if outcome == UNFETCHABLE:
+            continue  # nothing was built: the brief and its theme are still open
+        if outcome == PRODUCED:
             produced += 1
+            produced_usd += guard.spent_usd - spent_before
+        # Only a brief that had the whole cap to itself proves that it does not fit.
+        if outcome == CAPPED and spent_before == 0 and not guard.no_price:
+            did_not_fit = used_ids
+            over_cap.remember(did_not_fit, guard.cap_usd)
+        if guard.stop_reason:  # also set when only the vault entries were refused
+            break
+        used_themes.add(cluster.theme)
+        index += 1
 
-    print(f"\nDone — {produced}/{args.count} brief(s) produced this run.")
-    if crashes:
-        _send_run_verdict_telegram(produced, args.count, crashes)
-    # Partial success exits 0 so systemd `Restart=on-failure` does not replay
-    # already-published briefs. Only a zero-produced run signals the queue is
-    # genuinely stuck.
-    if produced > 0:
-        return 0
-    return final_rc or 1
+    print(f"\nDone — {produced}/{args.count} brief(s) produced this run, {guard.spent_usd:.4f} USD.")
+    problems = list(crashes)
+    if guard.stop_reason:
+        problems.append(guard.stop_reason)
+    if not produced:
+        note = ""
+        if did_not_fit:
+            note = (f"a single brief does not fit under the cap. Its {len(did_not_fit)} row(s) wait until the cap "
+                    f"is above {guard.cap_usd:.2f} USD; the other rows go first from the next run on.")
+        elif guard.stop_reason:
+            note = "the same rows will be picked again next run."
+        elif waiting and not crashes:
+            note = (f"no other row is left, and {len(waiting)} row(s) wait for a cost cap above "
+                    f"{guard.cap_usd:.2f} USD. No paid call was made for them.")
+        if note:
+            problems.append(f"No brief was produced: {note}")
+            print(f"!! {problems[-1]}", flush=True)
+    if problems:
+        _send_run_verdict_telegram(produced, args.count, problems, today=today)
+    # The exit code rule is in the module docstring.
+    return 1 if crashes and not produced and not guard.stop_reason else 0
 
 
 def _summary_50w(cluster_dir: Path, cluster: Cluster) -> str:
@@ -323,6 +418,18 @@ def _esc(text: str) -> str:
     content interpolated into the message — otherwise a theme name with `&`
     in it would 400 the sendMessage call."""
     return (text or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _skipped_lines(skipped: list[dict]) -> list[str]:
+    lines: list[str] = []
+    for s in skipped:
+        lines.append(f"• {_esc(s.get('title','')[:60])} — {_esc(s.get('error',''))}")
+        if s.get("note"):
+            lines.append(f"  {_esc(s['note'])}")
+        url = s.get("url", "")
+        if url:
+            lines.append(f'  <a href="{url}">source</a>')
+    return lines
 
 
 def _send_telegram(
@@ -394,11 +501,7 @@ def _send_telegram(
     if skipped:
         lines.append("")
         lines.append("Skipped sources:")
-        for s in skipped:
-            lines.append(f"• {_esc(s.get('title','')[:60])} — {_esc(s.get('error',''))}")
-            url = s.get("url", "")
-            if url:
-                lines.append(f'  <a href="{url}">source</a>')
+        lines.extend(_skipped_lines(skipped))
         lines.append("")
         lines.append("To ban permanently: add the URL to <code>config/fetch_denylist.txt</code>.")
     text = "\n".join(lines)
@@ -504,11 +607,7 @@ def _send_fetch_failure_telegram(
         f"Failed sources: {len(skipped)} / {len(cluster.rows)}",
         "",
     ]
-    for s in skipped:
-        lines.append(f"• {_esc(s.get('title','')[:60])} — {_esc(s.get('error',''))}")
-        url = s.get("url", "")
-        if url:
-            lines.append(f'  <a href="{url}">source</a>')
+    lines.extend(_skipped_lines(skipped))
     lines.append("")
     lines.append("Ban a URL: add it to <code>config/fetch_denylist.txt</code>.")
     try:
