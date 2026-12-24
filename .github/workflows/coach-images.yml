@@ -163,3 +163,39 @@ jobs:
       - *check-health
       - name: Publish
         run: services/coach/scripts/publish-images.sh "$GITHUB_REF_NAME"
+
+  temporary-registry-proof:
+    # Removed before review: runs publish-images.sh with the runner's real docker.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      COACH_IMAGE_REPO: localhost:5000/t/coach
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          docker version --format '{{.Server.Version}}'; docker info --format '{{.Driver}} {{.DriverStatus}}'
+          docker run -d --name reg -p 127.0.0.1:5000:5000 registry:2
+          S=$PWD/services/coach/scripts/publish-images.sh; CTX=$PWD/services/coach/mem0-server
+          git init -q -b main "$RUNNER_TEMP/r"; cd "$RUNNER_TEMP/r"
+          git config user.name t; git config user.email t@example.com
+          layers() { curl -fsS -H 'Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' "http://localhost:5000/v2/t/coach/manifests/$1" | jq -r '.layers[]|"\(.digest) \(.size)"'; }
+          release() {
+            git commit -q --allow-empty -m "$1"; git tag -a "v$1" -m x; git update-ref "refs/remotes/origin/release/$1" HEAD
+            for r in "$COACH_IMAGE_REPO" "$COACH_IMAGE_REPO-mem0"; do
+              docker build --progress plain --cache-from "type=registry,ref=$r:cache" --cache-to type=inline \
+                --build-arg "COACH_VERSION=$1" --build-arg "COACH_REVISION=$(git rev-parse HEAD)" --tag "$r:v$1" "$CTX"
+            done
+          }
+          release 0.0.1
+          "$S" --check v0.0.1; "$S" v0.0.1; echo "--- rerun"; "$S" v0.0.1
+          docker image ls
+          docker rmi $(docker images -q "$COACH_IMAGE_REPO*" | sort -u) -f; docker builder prune -af
+          docker images; docker buildx du
+          echo "=== second release, empty host"
+          release 0.0.2; "$S" v0.0.2
+          layers v0.0.1 | tee a; echo; layers v0.0.2 | tee b
+          diff a b && echo "ALL LAYERS REUSED"
+          echo "--- other revision"
+          git commit -q --allow-empty -m moved; git tag -f v0.0.2; git update-ref refs/remotes/origin/release/0.0.2 HEAD
+          if "$S" v0.0.2; then exit 1; else echo "refused as expected"; fi
+          cat "$GITHUB_STEP_SUMMARY"
