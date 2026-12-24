@@ -103,11 +103,15 @@ if args[0] == "compose":
     env.update({k: os.environ[k] for k in ("COACH_IMAGE", "COACH_MEM0_IMAGE") if k in os.environ})
     rest = args[args.index("-f") + 2:]
     services = ["mem0-postgres", "mem0-api", "coach-agent", "telegram-bot", "monitor"]
+    if rest[0] == "config" and s.get("real_docker"):
+        os.execv(s["real_docker"], ["docker", *args])
     if rest[0] == "config":
         if "--services" in rest:
             end(0, "\n".join(services))
         source = env.get("COACH_ACCESS_HOST_PATH", "/state/access.json")
-        end(0, f"        source: {source if source[0] == '/' else release.parent / source}\n  secret: hunter2")
+        if "--no-path-resolution" not in rest:
+            source = os.path.normpath(release.parent / source)
+        end(0, f"        source: {source}\n  secret: hunter2")
     if rest[0] == "up":
         s["ups"].append(env["COACH_IMAGE"])
         image = find(env["COACH_IMAGE"])
@@ -386,7 +390,7 @@ def test_init_allows_missing_volumes(host: Host) -> None:
     ("X=1\n", {}, "COACH_API_TOKEN is not set"),
     ("COACH_API_TOKEN=t\n", {"STUB_IP": "10.0.0.1"}, "COACH_AGENT_BRIDGE_IP=172.17.0.1 is not assigned"),
     ("COACH_API_TOKEN=t\nCOACH_ACCESS_HOST_PATH=./access.json\n", {}, "is a relative path"),
-    ("COACH_API_TOKEN=t\nCOACH_ACCESS_HOST_PATH=../access.json\n", {}, "is a relative path"),
+    ("COACH_API_TOKEN=t\nCOACH_ACCESS_HOST_PATH=../../access.json\n", {}, "is a relative path"),
 ])
 def test_failed_preflight_is_refused(host: Host, env_text: str | None, env: dict, message: str) -> None:
     host.ship("1.2.2")
@@ -636,10 +640,9 @@ def test_real_compose_reads_images_env_over_the_environment(tmp_path: Path) -> N
     release.mkdir()
     shutil.copy(COACH / "docker-compose.yml", release)
     (release / "images.env").write_text(f"COACH_IMAGE=r/c@{digest('c', '')}\nCOACH_MEM0_IMAGE=r/m@{digest('m', '')}\n")
-    (tmp_path / "env").write_text("COACH_IMAGE=env-file:1\nCOACH_ACCESS_HOST_PATH=./access.json\n")
+    (tmp_path / "env").write_text("COACH_IMAGE=env-file:1\n")
     env = _dummy_env(tmp_path) | {"COACH_IMAGE": "exported:1", "COACH_ENV_FILE": str(tmp_path / "env"),
                                   "COACH_AGENT_PORT": "9901"}
-    del env["COACH_ACCESS_HOST_PATH"]
     r = subprocess.run(["bash", str(COMPOSE_SH), "--release", str(release), "config"],
                        env=env, capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
@@ -647,5 +650,30 @@ def test_real_compose_reads_images_env_over_the_environment(tmp_path: Path) -> N
     assert config["name"] == "coach"
     assert config["services"]["coach-agent"]["image"] == f"r/c@{digest('c', '')}"
     assert {p["published"] for p in config["services"]["coach-agent"]["ports"]} == {"9901"}
-    # The exact text the deploy's relative-path check looks for.
-    assert f"source: {release}/access.json" in r.stdout
+
+
+HOST_PATHS = ("VAULT_HOST_PATH", "COACH_CORPUS_HOST_PATH", "COACH_ACCESS_HOST_PATH")
+
+
+@pytest.mark.parametrize("key, value", [
+    *((key, "../../obsidian-vault") for key in HOST_PATHS),
+    *(("VAULT_HOST_PATH", v) for v in (".", "./v", "../v", "../../../v", "'../../my vault #1'")),
+])
+def test_real_compose_config_exposes_a_relative_host_path(host: Host, key: str, value: str) -> None:
+    host.set(real_docker=_real_compose())
+    host.publish("1.2.3")
+    paths = {k: "/srv/my dir" for k in HOST_PATHS} | {key: value}
+    host.env_file.write_text("COACH_API_TOKEN=t\n" + "".join(f"{k}={v}\n" for k, v in paths.items()))
+    r = host.deploy("v1.2.3")
+    _refused_before_up(host, r, None)
+    assert "is a relative path" in r.stderr
+
+
+def test_real_compose_config_accepts_absolute_host_paths(host: Host) -> None:
+    host.set(real_docker=_real_compose())
+    host.publish("1.2.3")
+    host.env_file.write_text("COACH_API_TOKEN=t\nVAULT_HOST_PATH='/srv/my vault #1'\n"
+                             "COACH_CORPUS_HOST_PATH=/srv/.corpus\nCOACH_ACCESS_HOST_PATH=~/access.json\n")
+    r = host.deploy("v1.2.3")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert host.current == "v1.2.3"

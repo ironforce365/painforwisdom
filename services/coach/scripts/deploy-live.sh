@@ -168,9 +168,11 @@ preflight() {  # <1 to allow missing volumes>
 
   # A relative host path in the env file resolves from the release folder, where docker
   # would create an empty directory instead of mounting the vault or the real access.json.
-  # `rendered` holds secrets: never print it.
-  rendered="$(compose "$FOLDER" config)" || die "docker compose cannot read the release with $ENV_FILE"
-  if grep -qF "source: $RELEASES_DIR/" <<<"$rendered"; then
+  # Without path resolution compose prints the source as configured, and a relative one
+  # always starts with a dot. `rendered` holds secrets: never print it.
+  rendered="$(compose "$FOLDER" config --no-path-resolution)" \
+    || die "docker compose cannot read the release with $ENV_FILE"
+  if grep -qE "^ *source: ['\"]?\." <<<"$rendered"; then
     die "a *_HOST_PATH in $ENV_FILE is a relative path; write it as an absolute path"
   fi
 
