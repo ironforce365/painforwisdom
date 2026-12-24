@@ -35,10 +35,12 @@ class World:
         self.messages: list[str] = []
         self.notion_error: Exception | None = None
         reports = root / "reports"
+        self.over_cap_file = reports / "daily-brief-over-cap.json"
         self.attempts_file = reports / "daily-brief-fetch-attempts.json"
         for target, name, value in (
             (m, "STATE_ROOT", root), (m, "DAILY_LOG", reports / "runs.jsonl"),
             (m, "ALERT_STATE", reports / "alert.json"), (m, "FETCH_ATTEMPTS", self.attempts_file),
+            (m, "OVER_CAP", self.over_cap_file),
             (brief_writer, "STATE_ROOT", root), (brief_writer, "CACHE_DIR", root / "briefs" / ".cache"),
             (brief_writer, "fetch_url", self._fetch),
             (fetcher, "DENYLIST_FILE", root / "denylist.txt"),

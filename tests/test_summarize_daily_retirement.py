@@ -161,7 +161,7 @@ def test_a_corrupt_count_file_counts_from_zero(world, capsys, content):
     world.add("bad", BAD)
     assert world.run(DAY1) == 0
     out = capsys.readouterr().out
-    assert "Fetch attempts file unreadable" in out and "attempt 1 of 3" in out
+    assert "daily-brief-fetch-attempts.json unreadable" in out and "attempt 1 of 3" in out
 
 
 def test_an_unwritable_count_file_does_not_fail_the_run(tmp_path, capsys):

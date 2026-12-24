@@ -7,14 +7,19 @@ the script's own `main()` runs as before.
 Not covered, on purpose: the `claude -p` pre-summary of a source over 500,000 characters (up to 5
 chunks and a merge). It is subscription billed, so it is neither checked nor added to the spend, and
 it runs before the first check of that source.
+
+`OverCapRows` remembers the rows of a brief that did not fit under a whole cap, so that they do not
+use up the cap of every run.
 """
 from __future__ import annotations
 
 import contextvars
 from contextlib import contextmanager
-from typing import Any, Callable, Dict, Iterator, Optional
+from pathlib import Path
+from typing import Any, Callable, Dict, Iterable, Iterator, Optional, Set
 
 from pipeline import pricing
+from pipeline.summarize_daily import state_file
 
 
 # Under the usual 4 characters per token, so the estimate errs on the expensive side.
@@ -56,6 +61,7 @@ class CostGuard:
         self.cap_usd = cap_usd
         self.spent_usd = 0.0
         self.stop_reason = ""  # set once, when the cap refused a call or a brief
+        self.no_price = False  # the stop came from a missing price: no cap is high enough
 
     def _stop(self, refused: str) -> None:
         self.stop_reason = f"Cost cap reached: cap {self.cap_usd:.2f} USD, spent {self.spent_usd:.4f} USD, {refused}"
@@ -65,6 +71,7 @@ class CostGuard:
         model = kwargs["model"]
         worst = worst_case_usd(model, kwargs["system_prompt"], kwargs["user_message"], kwargs["max_tokens"])
         if worst is None or self.spent_usd + worst > self.cap_usd:
+            self.no_price = worst is None
             price = "no price in config/pricing.json" if worst is None else f"worst case {worst:.4f} USD"
             self._stop(f"refused call: {step} ({model}, {price})")
             raise CostCapReached(self.stop_reason)
@@ -95,3 +102,28 @@ def capped(guard: CostGuard) -> Iterator[None]:
 def paid_call(fn: Callable[..., Dict[str, Any]], step: str, **kwargs: Any) -> Dict[str, Any]:
     guard = _GUARD.get()
     return fn(**kwargs) if guard is None else guard.call(fn, step, **kwargs)
+
+
+class OverCapRows:
+    """Rows that wait for a higher cap. One JSON file: Notion page id -> the cap they did not fit under.
+
+    Removing a row's entry releases it too.
+    """
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
+        self._caps: Dict[str, float] = state_file.load(path, float)
+
+    def waiting(self, page_ids: Iterable[str], cap_usd: float) -> Set[str]:
+        return {p for p in page_ids if p in self._caps and cap_usd <= self._caps[p]}
+
+    def remember(self, page_ids: Iterable[str], cap_usd: float) -> None:
+        self._caps.update(dict.fromkeys(page_ids, cap_usd))
+        state_file.save(self._path, self._caps)
+
+    def keep_only(self, page_ids: Iterable[str]) -> None:
+        """Forget rows that left the queue."""
+        kept = {p: self._caps[p] for p in page_ids if p in self._caps}
+        if kept != self._caps:
+            self._caps = kept
+            state_file.save(self._path, kept)

@@ -17,6 +17,12 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
   show `Cost cap reached: cap ..., spent ..., refused call: ...` or `next brief not started`, and exit 0.
   Check: `journalctl --user -u painforwisdom-daily-brief.service --since -4d | grep -E 'Cost cap|Done'`
   (the `Done` line has the spend of every run, without the `claude -p` pre-summaries of very long sources).
+- **Rows too expensive for the cap wait, and the next run takes other rows (decisions 2026-12-24).**
+  Proven offline only. After a stop that says `a single brief does not fit under the cap`, the next run
+  must print `Rows waiting for a higher cost cap: N` with N above 0 and build another theme.
+  Check: `journalctl --user -u painforwisdom-daily-brief.service --since -4d | grep -E
+  'Rows waiting|does not fit|Building brief'` and `$STATE_ROOT/reports/daily-brief-over-cap.json`.
+  Release the rows by raising `--max-cost-usd` or removing their entries from that file.
 - **Augment-research timer is enabled.** The installer never enables timers (kn-48b287e3);
   `OPERATIONS.md` §8 describes a daily 06:00 schedule. The daily-brief timer is enabled
   (`docs/investigations/2026-12-24-daily-brief-failing.md`).

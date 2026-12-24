@@ -14,7 +14,8 @@ commute + run window).
 
 Rows whose sources cannot be fetched do not use up a brief; after failing on 3
 different days a row is retired (Reachable=no). --max-cost-usd stops the run
-before a paid call that could pass it.
+before a paid call that could pass it. Rows whose brief did not fit under a
+whole cap wait until the cap is raised; other rows go first.
 
 Exit code 0 when the run did what it could, including zero briefs because no
 row could be fetched, and a stop at the cost cap: the unit restarts on failure,
@@ -47,7 +48,7 @@ from pipeline.summarize_daily.clusterer import (  # noqa: E402
     fetch_pending_rows,
     pick_cluster,
 )
-from pipeline.summarize_daily.cost_cap import CostCapReached, CostGuard, capped  # noqa: E402
+from pipeline.summarize_daily.cost_cap import CostCapReached, CostGuard, OverCapRows, capped  # noqa: E402
 from pipeline.summarize_daily.fetch_attempts import MAX_FAILED_DAYS, FetchAttempts  # noqa: E402
 from pipeline.summarize_daily.fetcher import FetchError, redact  # noqa: E402
 from pipeline.summarize_daily.notion_state import mark_summarized, mark_unreachable  # noqa: E402
@@ -56,6 +57,7 @@ from pipeline.summarize_daily.notion_state import mark_summarized, mark_unreacha
 DAILY_LOG = STATE_ROOT / "reports" / "daily-summarizer-runs.jsonl"
 ALERT_STATE = STATE_ROOT / "reports" / "daily-brief-alert-state.json"
 FETCH_ATTEMPTS = STATE_ROOT / "reports" / "daily-brief-fetch-attempts.json"
+OVER_CAP = STATE_ROOT / "reports" / "daily-brief-over-cap.json"
 
 # What became of one cluster.
 PRODUCED, UNFETCHABLE, CRASHED, CAPPED = "produced", "unfetchable", "crashed", "capped"
@@ -126,7 +128,8 @@ def _run_one_brief(
 
     Returns (outcome, consumed_page_ids). consumed_page_ids covers all rows
     the cluster touched (success + skipped), so the outer loop won't re-pick
-    them in subsequent iterations of the same run.
+    them in subsequent iterations of the same run. After a cap stop it holds
+    only the rows that were fetched, which are the ones that did not fit.
     """
     consumed_page_ids = {r.get("page_id") for r in cluster.rows}
     skipped: list[dict] = []
@@ -145,7 +148,7 @@ def _run_one_brief(
         return UNFETCHABLE, consumed_page_ids
     except CostCapReached:
         print(f"!! Brief {index}/{total} stopped by the cost cap; its rows stay in the queue.")
-        return CAPPED, consumed_page_ids
+        return CAPPED, consumed_page_ids - {s["page_id"] for s in skipped}
     except Exception as exc:  # noqa: BLE001
         # Anything else from the LLM/synthesis stack (rate limits, long-context
         # gating, transient 5xx, etc.) used to crash the whole systemd unit and
@@ -291,8 +294,14 @@ def main(argv: list[str] | None = None, today: date | None = None) -> int:
     rows = fetch_pending_rows()
     print(f"Pending reachable rows: {len(rows)}")
     attempts = FetchAttempts(FETCH_ATTEMPTS, today)
+    over_cap = OverCapRows(OVER_CAP)
+    pending_ids = [r.get("page_id", "") for r in rows]
     if args.apply:
-        attempts.keep_only(r.get("page_id", "") for r in rows)
+        attempts.keep_only(pending_ids)
+        over_cap.keep_only(pending_ids)
+    waiting = over_cap.waiting(pending_ids, args.max_cost_usd)
+    release = f"raise --max-cost-usd, or remove their entries from {OVER_CAP}"
+    print(f"Rows waiting for a higher cost cap: {len(waiting)}" + (f" ({release})" if waiting else ""), flush=True)
     if not rows:
         print("Research queue empty — no brief today.")
         return 0
@@ -300,7 +309,7 @@ def main(argv: list[str] | None = None, today: date | None = None) -> int:
     # --dry-run shows what the FIRST pick would be — no need to expand to N for
     # the cost forecast since each brief costs roughly the same.
     if args.dry_run:
-        cluster = pick_cluster(rows, skip_themes=skip_themes)
+        cluster = pick_cluster(rows, skip_themes=skip_themes, excluded_page_ids=waiting)
         if cluster is None:
             print("No eligible cluster after skip filter.")
             return 0
@@ -313,12 +322,14 @@ def main(argv: list[str] | None = None, today: date | None = None) -> int:
     consumed: set[str] = {r["page_id"] for r in rows if attempts.exhausted(r.get("page_id", ""))}
     for page_id in sorted(consumed):
         _retire(attempts, page_id, today)
+    consumed |= waiting
 
     used_themes: set[str] = set(skip_themes)
     guard = CostGuard(args.max_cost_usd)
     produced = 0
     produced_usd = 0.0
     crashes: list[str] = []
+    did_not_fit: set[str] = set()
 
     index = 1
     while index <= max(args.count, 1):
@@ -353,6 +364,10 @@ def main(argv: list[str] | None = None, today: date | None = None) -> int:
         if outcome == PRODUCED:
             produced += 1
             produced_usd += guard.spent_usd - spent_before
+        # Only a brief that had the whole cap to itself proves that it does not fit.
+        if outcome == CAPPED and spent_before == 0 and not guard.no_price:
+            did_not_fit = used_ids
+            over_cap.remember(did_not_fit, guard.cap_usd)
         if guard.stop_reason:  # also set when only the vault entries were refused
             break
         used_themes.add(cluster.theme)
@@ -362,11 +377,19 @@ def main(argv: list[str] | None = None, today: date | None = None) -> int:
     problems = list(crashes)
     if guard.stop_reason:
         problems.append(guard.stop_reason)
-        if not produced:
-            no_fit = ("No brief was produced: a single brief does not fit under the cap. "
-                      "The same rows will be picked again next run.")
-            print(f"!! {no_fit}", flush=True)
-            problems.append(no_fit)
+    if not produced:
+        note = ""
+        if did_not_fit:
+            note = (f"a single brief does not fit under the cap. Its {len(did_not_fit)} row(s) wait until the cap "
+                    f"is above {guard.cap_usd:.2f} USD; the other rows go first from the next run on.")
+        elif guard.stop_reason:
+            note = "the same rows will be picked again next run."
+        elif waiting and not crashes:
+            note = (f"no other row is left, and {len(waiting)} row(s) wait for a cost cap above "
+                    f"{guard.cap_usd:.2f} USD. No paid call was made for them.")
+        if note:
+            problems.append(f"No brief was produced: {note}")
+            print(f"!! {problems[-1]}", flush=True)
     if problems:
         _send_run_verdict_telegram(produced, args.count, problems, today=today)
     # The exit code rule is in the module docstring.

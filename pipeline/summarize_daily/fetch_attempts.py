@@ -5,36 +5,26 @@ the unit's retries and a short outage cannot retire a row.
 """
 from __future__ import annotations
 
-import json
-import os
 from datetime import date
 from pathlib import Path
 from typing import Any, Dict, Iterable
+
+from pipeline.summarize_daily import state_file
 
 
 MAX_FAILED_DAYS = 3
 
 
-def _load(path: Path) -> Dict[str, Dict[str, Any]]:
-    try:
-        raw = json.loads(path.read_text())
-        return {
-            page_id: {"days": sorted({date.fromisoformat(d).isoformat() for d in entry["days"]}),
-                      "error": str(entry.get("error", ""))}
-            for page_id, entry in raw.items()
-        }
-    except FileNotFoundError:
-        return {}
-    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
-        print(f"!! Fetch attempts file unreadable, counting from zero: {type(exc).__name__}: {exc}", flush=True)
-        return {}
+def _parse(entry: Dict[str, Any]) -> Dict[str, Any]:
+    return {"days": sorted({date.fromisoformat(d).isoformat() for d in entry["days"]}),
+            "error": str(entry.get("error", ""))}
 
 
 class FetchAttempts:
     def __init__(self, path: Path, today: date) -> None:
         self._path = path
         self._today = today.isoformat()
-        self._rows = _load(path)
+        self._rows = state_file.load(path, _parse)
 
     def count(self, page_id: str) -> int:
         return len(self._rows.get(page_id, {}).get("days", []))
@@ -48,12 +38,12 @@ class FetchAttempts:
     def record_failure(self, page_id: str, error: str) -> int:
         days = sorted({*self._rows.get(page_id, {}).get("days", []), self._today})
         self._rows[page_id] = {"days": days, "error": error}
-        self._save()
+        state_file.save(self._path, self._rows)
         return len(days)
 
     def clear(self, page_id: str) -> None:
         if self._rows.pop(page_id, None) is not None:
-            self._save()
+            state_file.save(self._path, self._rows)
 
     def keep_only(self, page_ids: Iterable[str]) -> None:
         """Forget rows that left the queue: one that comes back starts with a fresh count, even if
@@ -62,13 +52,4 @@ class FetchAttempts:
         if gone:
             for page_id in gone:
                 del self._rows[page_id]
-            self._save()
-
-    def _save(self) -> None:
-        tmp = self._path.with_name(f"{self._path.name}.{os.getpid()}.tmp")
-        try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            tmp.write_text(json.dumps(self._rows, indent=1))
-            os.replace(tmp, self._path)
-        except OSError as exc:
-            print(f"!! Fetch attempts not saved: {type(exc).__name__}: {exc}", flush=True)
+            state_file.save(self._path, self._rows)
