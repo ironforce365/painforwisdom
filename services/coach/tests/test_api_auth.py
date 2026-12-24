@@ -74,9 +74,13 @@ def test_api_docs_need_the_token(secured, path):
     assert secured.get(path).status_code == 401
 
 
-def test_health_is_open(secured):
+@pytest.mark.parametrize("built, answered", [("1.2.3", "1.2.3"), (None, "dev")])
+def test_health_is_open_and_answers_the_version(secured, monkeypatch, built, answered):
+    monkeypatch.delenv("COACH_VERSION", raising=False)
+    if built:
+        monkeypatch.setenv("COACH_VERSION", built)
     r = secured.get("/health")
-    assert r.status_code == 200 and r.json() == {"status": "ok"}
+    assert r.status_code == 200 and r.json() == {"status": "ok", "version": answered}
 
 
 def test_deep_health_is_open(secured, monkeypatch):
@@ -184,16 +188,21 @@ def test_compose_passes_the_token_to_the_agent_and_every_caller():
         assert "COACH_API_TOKEN" in services[name]["environment"], name
 
 
+def test_host_ports_can_move_and_the_monitor_stays_on_loopback():
+    services = _services()
+    assert "127.0.0.1:${COACH_AGENT_PORT:-8800}:8800" in services["coach-agent"]["ports"]
+    assert services["monitor"]["ports"] == ["127.0.0.1:${COACH_MONITOR_PORT:-8810}:8810"]
+
+
 def test_agent_port_is_not_published_on_all_interfaces():
-    ports = _services()["coach-agent"]["ports"]
+    # Resolve compose's ${VAR:-default} the way an unset .env.coach would.
+    ports = [re.sub(r"\$\{[A-Z_]+:-([^}]*)\}", r"\1", p) for p in _services()["coach-agent"]["ports"]]
     assert "127.0.0.1:8800:8800" in ports
     for p in ports:
-        # Resolve compose's ${VAR:-default} the way an unset .env.coach would.
-        p = re.sub(r"\$\{[A-Z_]+:-([^}]*)\}", r"\1", p)
         assert p.count(":") == 2, f"{p} must name a host address"
         host = p.split(":")[0]
         assert host and host not in ("0.0.0.0", "::"), p
-    assert "172.17.0.1:8800:8800" in [re.sub(r"\$\{[A-Z_]+:-([^}]*)\}", r"\1", p) for p in ports], \
+    assert "172.17.0.1:8800:8800" in ports, \
         "the follow-along container reaches the coach via host.docker.internal (docker0 gateway)"
 
 
@@ -299,7 +308,7 @@ def test_unknown_scope_type_is_refused():
 # ---- deploy preflight: bridge address (2026-12-02) -------------------------------
 
 BRIDGE_CHECK = COACH_DIR / "scripts" / "check-bridge-ip.sh"
-BRIDGE_COMPOSE = '    ports:\n      - "${COACH_AGENT_BRIDGE_IP:-172.17.0.1}:8800:8800"\n'
+BRIDGE_COMPOSE = '    ports:\n      - "${COACH_AGENT_BRIDGE_IP:-172.17.0.1}:${COACH_AGENT_PORT:-8800}:8800"\n'
 IP_LO = "1: lo    inet 127.0.0.1/8 scope host lo\\n"
 IP_OUTPUT = IP_LO + "3: docker0    inet 172.17.0.1/16 brd 172.17.255.255 scope global docker0\\n"
 

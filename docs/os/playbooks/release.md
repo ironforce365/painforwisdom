@@ -1,20 +1,26 @@
 ---
 type: Jarvis Order Playbook
 title: Release
-description: Ship the pipeline or the coach. The ship scripts are the whole procedure; shipping is gated, and both lines move the same live checkout.
+description: Ship the pipeline or the coach. The ship scripts are the whole procedure; shipping is gated. A pipeline ship moves the live checkout and restarts the console; a coach ship makes the host pull published images and touches neither.
 tags: [release, shipit]
 jarvis_rank: 20
 jarvis_match: [ship, shipit, ship-it, cut a release, new release, deploy, redeploy, deploy-live]
 ---
 # Release
 
-- Pipeline: `pipeline/scripts/shipit.sh [patch|minor|major|X.Y.Z] [--base <40-char sha>]` (`OPERATIONS.md` §9). Coach: the `/coach-ship-it` skill.
+- Pipeline: `pipeline/scripts/shipit.sh [patch|minor|major|X.Y.Z] [--base <40-char sha>]` (`OPERATIONS.md` §9).
+- Coach (`services/coach/RELEASE.md`, or the `/coach-ship-it` skill). GitHub Actions publishes the images; the host pulls them and builds nothing.
+  - Ship: `services/coach/scripts/ship-it.sh [patch|minor|major|X.Y.Z] [--base <40-char sha>]`
+  - Deploy a published version: `services/coach/scripts/deploy-live.sh vX.Y.Z`
+  - Go back to the version before: `services/coach/scripts/deploy-live.sh --rollback`
+  - No `~/.coach-releases/current` on the host yet: it is the first image-based ship. Follow "First ship" in `RELEASE.md`; it has a strict order and owner steps.
 - Lead session: the `shipper` agent runs it; who may approve a release is in `.claude/agents/lead.md` "Limits".
 - Jarvis work orders: gated as a release, by exact string: `jarvis brief gates` first; a `--dry-run` is gated too (kn-b0969a85, kn-f6c07506).
 - From a worktree the Telegram notify fails for lack of `.env`; non-fatal (kn-6d80c7ef).
-- Deploy refused on an active prod run: wait, then rerun `pipeline/scripts/deploy-live.sh <tag>`, never the ship.
-- Know what ships: `git log <last pipeline-v tag>..origin/main`; merged is not live (kn-f1e2a490).
-- A coach ship runs `docker compose up -d` for the whole stack, so it creates any service container that is missing: compare `docker ps` with the compose services before shipping.
+- Pipeline deploy refused on an active prod run: wait, then rerun `pipeline/scripts/deploy-live.sh <tag>`, never the ship.
+- Know what ships: `git log <last pipeline-v tag>..origin/main` (coach: `<last v tag>..origin/main`); merged is not live (kn-f1e2a490).
+- A coach deploy starts the whole stack, so it creates any service container that is missing: compare `docker ps` with `~/.coach-releases/current/scripts/coach-compose.sh config --services` before shipping.
+- After a coach ship, `curl -fsS http://127.0.0.1:8800/health` must answer the new version, and the digests in the publish run's summary must equal those in `~/.coach-releases/current/images.env` (commands: "Check a ship" in `RELEASE.md`).
 - After a coach ship, check auth by content: a protected route answers 401 without the token; never print the env file or the token.
 - After: update [Not verified](/not-verified.md) for what went live and close its items in `pilot list painforwisdom`.
 
@@ -33,11 +39,12 @@ From a worktree the Telegram notify is not sent (no `.env`, see above); report t
 
 ## Pinning a pipeline ship below the head of main (`--base`)
 
-- Use `--base <full sha>` when `origin/main` holds merged changes that must not reach the live checkout yet,
-  typically coach changes waiting for their own coach ship. Pick the last commit whose whole range you want live;
-  check it with `git log <last pipeline-v tag>..<sha>`. `pipeline-v0.1.19` was pinned this way (`2b17382`,
-  below merged coach PRs); after it the console answered the new version and the coach containers were not
-  restarted.
-- A pipeline deploy (`pipeline/scripts/deploy-live.sh`) moves the live checkout, which is also the coach's build
-  source, but never touches docker ("coach untouched"): the coach containers keep running their last build, and
-  any later rebuild in that checkout would build the coach code the pipeline ship brought along.
+- **Hard rule until the first image-based coach ship has succeeded** (`~/.coach-releases/current` exists on
+  the host): pin every pipeline ship below the merge of the coach image change. The installed coach watchdog
+  still reads the live checkout's compose file, and the new one there would make every heal fail. Command:
+  "First ship" step 1 in `services/coach/RELEASE.md`. The first pipeline ship above that merge also closes
+  the way back to coach v0.1.19, so wait until the new coach release has proved itself.
+- After that, coach changes on `main` are no reason to pin: a pipeline ship moves the live checkout, and the
+  coach runs from its own release folder.
+- Otherwise use `--base <full sha>` when `origin/main` holds merged pipeline changes that must not go live yet.
+  Pick the last commit whose whole range you want live; check it with `git log <last pipeline-v tag>..<sha>`.

@@ -2027,7 +2027,7 @@ async def _reset_when_free(user_id: str) -> None:
 
 @app.get("/health")
 def health() -> dict:
-    return {"status": "ok"}
+    return {"status": "ok", "version": os.environ.get("COACH_VERSION") or "dev"}
 
 
 # Deep health (2026-07-01→04 outage): the container's pinned DNS upstream died

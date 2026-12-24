@@ -22,7 +22,39 @@ Telegram → telegram-bot (allowlist + Whisper) → HTTP → coach-agent → Cla
 1. `cp .env.template .env.coach` and fill secrets, including `COACH_API_TOKEN` (`openssl rand -hex 32`, see API authentication below).
 2. `claude setup-token` on your laptop → copy `CLAUDE_CODE_OAUTH_TOKEN` into `.env.coach`.
 3. **Do NOT** set `ANTHROPIC_API_KEY` in `.env.coach` — it silently shadows OAuth.
-4. Add allowed Telegram numeric user IDs to `access.json`.
+4. Copy `access.json` to a place outside the repository, add the allowed Telegram numeric user IDs there,
+   and set `COACH_ACCESS_HOST_PATH=<its absolute path>` in `.env.coach` (it is not in the template).
+   `VAULT_HOST_PATH` and `COACH_CORPUS_HOST_PATH` must be absolute paths too.
+
+### Run a local build
+
+Production never builds: it runs published images (`RELEASE.md`). `docker-compose.build.yml` adds the
+builds for local work. From `services/coach`:
+
+```bash
+export COACH_IMAGE=coach:dev COACH_MEM0_IMAGE=coach-mem0:dev
+dc() { docker compose -p coach-dev --env-file .env.coach \
+         -f docker-compose.yml -f docker-compose.build.yml "$@"; }
+dc build
+dc up -d --no-build
+dc exec coach-agent python -m vault_rag.rebuild_cron   # first-time vault index build
+```
+
+Then send a Telegram message to verify.
+
+- Keep `-p coach-dev`. The project name decides the volume names, and `coach` is production's.
+- Compose refuses to start without the two image names; they name what is built.
+- Beside a running coach on the same machine, also set `COACH_AGENT_PORT` and `COACH_MONITOR_PORT` to
+  free ports, and use another bot's token: Telegram gives a bot's updates to one poller only.
+
+### Which version runs
+
+```bash
+curl -fsS http://127.0.0.1:8800/health   # {"status":"ok","version":"X.Y.Z"}
+readlink ~/.coach-releases/current       # the deployed release, on the production host
+```
+
+A local build answers `0.0.0`; the agent outside an image answers `dev`.
 
 ### Onboarding new users
 
@@ -31,14 +63,6 @@ You no longer need to edit `access.json` by hand. New users:
 1. Add `TELEGRAM_COACH_ALERT_CHAT_ID=<your-numeric-chat-id>` to `.env.coach`. To find it: DM `@userinfobot` on Telegram.
 2. Run the bot.
 3. When someone new DMs the bot, you (admin) get a Telegram message with their info and Approve/Deny buttons. Tapping Approve writes them into `access.json` atomically — the bot picks it up immediately, no restart needed.
-
-5. `docker compose --env-file .env.coach -f docker-compose.yml build`
-6. `docker compose --env-file .env.coach -f docker-compose.yml up -d`
-7. First-time vault index build:
-   ```bash
-   docker compose exec coach-agent python -m vault_rag.rebuild_cron
-   ```
-8. Send a Telegram message to verify.
 
 ## API authentication
 
@@ -271,7 +295,8 @@ keep-alive shortened to 1 s):
 
 ## Cron sidecars
 
-See `crontab.example`. Install with `crontab crontab.example` on the host or wire via systemd timers.
+See `crontab.example`. Its lines need a deployed release on the host. Add them with `crontab -e` (loading
+the file with `crontab crontab.example` replaces the whole crontab), or wire them via systemd timers.
 
 ## Quota notes
 

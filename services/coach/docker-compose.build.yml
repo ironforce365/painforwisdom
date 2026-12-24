@@ -1,0 +1,21 @@
+# Local builds only; a deploy never builds. Used on top of docker-compose.yml, from
+# services/coach. Compose needs both image names even here: they name what is built.
+#
+#   export COACH_IMAGE=coach:dev COACH_MEM0_IMAGE=coach-mem0:dev
+#   docker compose -p coach-dev --env-file .env.coach \
+#     -f docker-compose.yml -f docker-compose.build.yml build
+#
+# Another project name (-p) than `coach` keeps a local stack off production's volumes.
+services:
+  mem0-api:
+    build: ./mem0-server
+  coach-agent:
+    build: .
+  telegram-bot:
+    build: .
+  monitor:
+    build: .
+  coach-eval:
+    build: .
+  synthetic:
+    build: .
