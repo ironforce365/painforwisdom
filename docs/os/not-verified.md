@@ -182,6 +182,9 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
     answers the older version, and users' memories are intact.
   - Watchdog path: `painforwisdom-coach-watchdog.service` is active under the real systemd, runs from
     `~/.coach-releases/current`, and runs the new release's code after the next ship.
+  - The env file as the real systemd reads it: `check_env_file.py` ports systemd's parser from its source
+    (v253 to main) and its manual; no real unit was compared with it. After the first ship, a watchdog that stays
+    quiet on a healthy agent shows that it has the right port.
 - **Coach agent loop trim (task t-95738b2e, decisions 2026-12-09): needs a coach ship, then a look at
   production.** Tested only with a stand-in agent CLI and fake retrieval. Check after the ship:
   - `agent_roundtrips=<n>` on `perf step=agent_stream` and `step=agent_total` lines: its spread (mostly

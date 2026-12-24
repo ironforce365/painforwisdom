@@ -12,7 +12,10 @@
 # env file, then the default written in the compose file when the value is empty.
 # Fails closed on an env-file line for the variable it cannot interpret. Passes when the compose file does not know
 # about COACH_AGENT_BRIDGE_IP (older release). Never guesses another address: fix
-# it by setting COACH_AGENT_BRIDGE_IP in the env file.
+# it by setting COACH_AGENT_BRIDGE_IP in the env file. Prints the variable's name, never
+# a value: a line of the env file can hold anything.
+#
+# deploy-live.sh runs check_env_file.py before this, which is stricter about the line.
 set -euo pipefail
 
 ENV_FILE="${1:?usage: check-bridge-ip.sh <env-file> <compose-file>}"
@@ -23,8 +26,7 @@ grep -q 'COACH_AGENT_BRIDGE_IP' "$COMPOSE_FILE" 2>/dev/null || exit 0
 KEY=COACH_AGENT_BRIDGE_IP
 
 unparsable() {
-  echo "FAIL: cannot interpret the $KEY line in $ENV_FILE:" >&2
-  echo "      $1" >&2
+  echo "FAIL: cannot interpret the $KEY line in $ENV_FILE." >&2
   echo "      Write it as $KEY=<IPv4 address> (or remove it to use the default)." >&2
   echo "      See services/coach/RELEASE.md. Nothing was built or restarted." >&2
   exit 1
@@ -48,7 +50,7 @@ env_file_value() {
   elif [[ "$line" =~ ${head}\"($ip)?\"[[:space:]]*(#.*)?$ ]] || [[ "$line" =~ ${head}${q}($ip)?${q}[[:space:]]*(#.*)?$ ]]; then
     printf '%s' "${BASH_REMATCH[2]}"
   else
-    unparsable "$line"
+    unparsable
   fi
 }
 
@@ -70,7 +72,7 @@ if [ -z "$addr" ]; then
 fi
 
 if ! command -v ip >/dev/null 2>&1; then
-  echo "FAIL: 'ip' not found; cannot check that COACH_AGENT_BRIDGE_IP=$addr is a local address." >&2
+  echo "FAIL: 'ip' not found; cannot check that COACH_AGENT_BRIDGE_IP is a local address." >&2
   exit 1
 fi
 
@@ -78,9 +80,10 @@ if ip -o addr show | awk '{print $4}' | cut -d/ -f1 | grep -qxF "$addr"; then
   exit 0
 fi
 
-echo "FAIL: COACH_AGENT_BRIDGE_IP=$addr is not assigned to any local interface," >&2
-echo "      so coach-agent could not publish port 8800 on it and the deploy would" >&2
-echo "      fail after replacing the running stack. Nothing was built or restarted." >&2
+echo "FAIL: the address in COACH_AGENT_BRIDGE_IP (or its default in the compose file) is" >&2
+echo "      not assigned to any local interface, so coach-agent could not publish its port" >&2
+echo "      on it and the deploy would fail after replacing the running stack. Nothing was" >&2
+echo "      built or restarted." >&2
 echo "      Find the docker bridge gateway (ip -4 addr show docker0, or" >&2
 echo "      docker network inspect bridge) and set COACH_AGENT_BRIDGE_IP=<that address>" >&2
 echo "      in $ENV_FILE. See services/coach/RELEASE.md." >&2
