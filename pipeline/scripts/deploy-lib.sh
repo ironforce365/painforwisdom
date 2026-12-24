@@ -1,5 +1,5 @@
-# Sourced by pipeline/scripts/deploy-live.sh and services/coach/scripts/deploy-live.sh.
-# Caller sets LIVE_DIR. Both deploys move the same checkout, so both run these.
+# Sourced by pipeline/scripts/deploy-live.sh. Caller sets LIVE_DIR.
+# The coach deploy does not use it: it pulls images and never moves the live checkout.
 
 CONSOLE_UNIT=painforwisdom-console.service
 CONSOLE_URL="http://127.0.0.1:8820/api/graph"

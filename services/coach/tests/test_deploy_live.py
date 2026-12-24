@@ -1,0 +1,679 @@
+"""deploy-live.sh and coach-compose.sh with docker, curl, systemctl, ip and sleep stubbed.
+
+The docker stub keeps a registry, the host's images, the volumes and what runs in one JSON
+file, so a test asserts on the outcome (what runs, `current`, folders) and on the logged calls.
+"""
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import inspect
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+pytestmark = pytest.mark.integration
+
+COACH = Path(__file__).resolve().parents[1]
+DEPLOY = COACH / "scripts/deploy-live.sh"
+COMPOSE_SH = COACH / "scripts/coach-compose.sh"
+REPO = "registry.test:5000/team/coach"
+MEM0 = f"{REPO}-mem0"
+VOLUMES = ["coach_coach_data", "coach_coach_state", "coach_mem0_pg_data", "coach_whisper_cache"]
+OLD_SCHEME = ["coach-coach-agent", "coach-telegram-bot", "coach-monitor", "coach-mem0-api"]
+FORBIDDEN = re.compile(
+    r"(?<!--no-)\bbuild\b|\bbuilder\b|\bdown\b|\bprune\b|compose .*\bpull\b|--pull always|\blogin\b"
+    r"|volume (?!inspect)|\bstop\b|\bkill\b|rm -f|--force|^git ")
+
+DOCKER = r'''
+import json, os, re, shutil, sys
+from pathlib import Path
+
+state_path, args = Path(os.environ["STUB_STATE"]), sys.argv[1:]
+s = json.loads(state_path.read_text())
+with open(os.environ["STUB_LOG"], "a") as f:
+    f.write("docker " + " ".join(args) + "\n")
+
+def end(rc=0, out="", err=""):
+    state_path.write_text(json.dumps(s))
+    write_health(state_path, s)
+    if out: print(out)
+    if err: print(err, file=sys.stderr)
+    sys.exit(rc)
+
+def find(ref):
+    for i in s["images"]:
+        if ref in (f"{i['repo']}:{i['tag']}", f"{i['repo']}@{i['digest']}"):
+            return i
+
+if args[0] == "pull":
+    got = s["registry"].get(args[1])
+    if not got:
+        end(1, err="manifest unknown")
+    repo, tag = args[1].rsplit(":", 1)
+    for i in s["images"]:
+        if (i["repo"], i["tag"]) == (repo, tag) and i["digest"] != got["digest"]:
+            i["tag"] = "<none>"
+    if not find(f"{repo}@{got['digest']}"):
+        s["images"].append({"repo": repo, "tag": tag, **got})
+    end(0, f"{tag}: Pulling from x\nDigest: {got['digest']}\nStatus: Downloaded")
+if args[:2] == ["image", "inspect"]:
+    i = find(args[-1])
+    if not i:
+        end(1, err="No such image")
+    end(0, i["version"] if "Labels" in " ".join(args) else i["id"])
+if args[:2] == ["image", "ls"]:
+    end(0, "\n".join(f"{i['repo']} {i['tag']} {i['digest']} {i['id']}" for i in s["images"]))
+if args[:2] == ["image", "rm"]:
+    i = find(args[2])
+    if not i or s.get("rm_fails"):
+        end(1, err="cannot remove")
+    if "@" in args[2] and i["tag"] != "<none>":
+        end(0)  # as docker: the tag still holds the image
+    s["images"].remove(i)
+    end(0)
+if args[:2] == ["volume", "inspect"]:
+    end(0 if args[2] in s["volumes"] else 1)
+if args[0] == "create":
+    s["containers"].append(find(args[1])["version"])
+    end(0, "cid-" + find(args[1])["version"])
+if args[0] == "cp":
+    cid, src = args[1].split(":", 1)
+    part = Path(os.environ["STUB_APP"]) / Path(src).name
+    if s.get("cp_fails") == part.name:
+        end(1, err="no such path")
+    (shutil.copytree if part.is_dir() else shutil.copy)(part, args[2])
+    end(0)
+if args[0] == "rm":
+    s["containers"].remove(args[1].removeprefix("cid-"))
+    end(0)
+if args[0] == "compose":
+    env_files = [Path(args[i + 1]) for i, a in enumerate(args) if a == "--env-file"]
+    release = Path(args[args.index("-f") + 1])
+    env = {}
+    for path in [*env_files]:
+        env.update(l.split("=", 1) for l in path.read_text().splitlines() if "=" in l)
+    env.update({k: os.environ[k] for k in ("COACH_IMAGE", "COACH_MEM0_IMAGE") if k in os.environ})
+    rest = args[args.index("-f") + 2:]
+    services = ["mem0-postgres", "mem0-api", "coach-agent", "telegram-bot", "monitor"]
+    if rest[0] == "config" and s.get("real_docker"):
+        os.execv(s["real_docker"], ["docker", *args])
+    if rest[0] == "config":
+        if "--services" in rest:
+            end(0, "\n".join(services))
+        source = env.get("COACH_ACCESS_HOST_PATH", "/state/access.json")
+        if "--no-path-resolution" not in rest:
+            source = os.path.normpath(release.parent / source)
+        end(0, f"        source: {source}\n  secret: hunter2")
+    if rest[0] == "up":
+        s["ups"].append(env["COACH_IMAGE"])
+        image = find(env["COACH_IMAGE"])
+        version = image["version"] if image else "?"
+        if version in s["up_fails"]:
+            end(1, err="port is already allocated")
+        if version not in s["stale"]:
+            s["running"] = version
+        end(0)
+    if rest[0] == "ps":
+        dead = s["dead"].get(s["running"], {})
+        end(0, "\n".join(f"{x} {dead.get(x, 'running')}" for x in services if dead.get(x) != "exited"))
+    if rest[0] == "logs":
+        end(0, "agent log line")
+end(99, err=f"docker stub: unexpected {args}")
+'''
+
+CURL = """#!/bin/sh
+echo "curl $*" >> "$STUB_LOG"
+cat "$STUB_STATE.health" 2>/dev/null || exit 22
+"""
+
+
+def write_health(state_path: Path, state: dict) -> None:
+    """What /health answers now, as a file the curl stub prints; no file means no answer."""
+    answer = Path(f"{state_path}.health")
+    running = state["running"]
+    if running in state["unhealthy"]:
+        answer.unlink(missing_ok=True)
+    else:
+        answer.write_text(json.dumps({"status": "ok"} | ({"version": running} if running != "old" else {})))
+
+
+def digest(name: str, version: str, salt: str = "") -> str:
+    return "sha256:" + hashlib.sha256(f"{name}{version}{salt}".encode()).hexdigest()
+
+
+class Host:
+    def __init__(self, tmp: Path) -> None:
+        self.tmp = tmp
+        self.releases = tmp / "releases"
+        self.env_file = tmp / "env.coach"
+        self.env_file.write_text("COACH_API_TOKEN=fake-test-token\n")
+        self.log = tmp / "calls.log"
+        self.state_path = tmp / "state.json"
+        self.app = tmp / "app"
+        (self.app / "watchdog").mkdir(parents=True)
+        (self.app / "watchdog/runner.py").write_text("")
+        (self.app / "systemd").mkdir()
+        (self.app / "systemd/w.service").write_text("")
+        shutil.copytree(COACH / "scripts", self.app / "scripts",
+                        ignore=shutil.ignore_patterns("install-watchdog.sh", "__pycache__"))
+        (self.app / "scripts/install-watchdog.sh").write_text(
+            'systemctl "installed from $(readlink "$COACH_RELEASES_DIR/current")"\nexit "${WATCHDOG_RC:-0}"\n')
+        shutil.copy(COACH / "docker-compose.yml", self.app / "docker-compose.yml")
+
+        self.bin = tmp / "bin"
+        self.bin.mkdir()
+        self._stub("docker", f"#!{sys.executable} -S\n{DOCKER}".replace(
+            "def end(", inspect.getsource(write_health) + "\ndef end(", 1))
+        self._stub("curl", CURL)
+        self._stub("systemctl", '#!/bin/sh\necho "systemctl $*" >> "$STUB_LOG"\n')
+        self._stub("git", '#!/bin/sh\necho "git $*" >> "$STUB_LOG"\nexit 1\n')
+        self._stub("sleep", '#!/bin/sh\necho "sleep $*" >> "$STUB_LOG"\n')
+        self._stub("ip", '#!/bin/sh\necho "3: docker0    inet ${STUB_IP:-172.17.0.1}/16 scope global docker0"\n')
+
+        self.set(registry={}, volumes=VOLUMES, running="old", ups=[], up_fails=[], unhealthy=[],
+                 stale=[], dead={}, containers=[],
+                 images=[{"repo": r, "tag": "latest", "digest": digest(r, ""), "id": digest(r, "id"),
+                          "version": "old"} for r in OLD_SCHEME])
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("COACH_", "COMPOSE_"))}
+        self.env |= {"HOME": str(tmp / "home"), "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
+                     "STUB_STATE": str(self.state_path), "STUB_LOG": str(self.log), "STUB_APP": str(self.app),
+                     "COACH_RELEASES_DIR": str(self.releases), "COACH_ENV_FILE": str(self.env_file),
+                     "COACH_IMAGE_REPO": REPO, "COACH_DEPLOY_LOCK_TIMEOUT_S": "1"}
+
+    def _stub(self, name: str, text: str) -> None:
+        (self.bin / name).write_text(text)
+        (self.bin / name).chmod(0o755)
+
+    @property
+    def state(self) -> dict:
+        return json.loads(self.state_path.read_text())
+
+    def set(self, **changes: object) -> None:
+        state = (self.state if self.state_path.exists() else {}) | changes
+        self.state_path.write_text(json.dumps(state))
+        write_health(self.state_path, state)
+
+    def publish(self, version: str, label: str | None = None, salt: str = "", only: str | None = None) -> None:
+        registry = self.state["registry"]
+        for repo in (REPO, MEM0):
+            if only in (None, repo):
+                registry[f"{repo}:v{version}"] = {"digest": digest(repo, version, salt), "version": label or version,
+                                                  "id": digest(repo, version, salt + "id")}
+        self.set(registry=registry)
+
+    def deploy(self, *args: str, script: Path = DEPLOY, **env: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["bash", str(script), *args], env={**self.env, **env},
+                              capture_output=True, text=True)
+
+    def ship(self, *versions: str) -> None:
+        for v in versions:
+            self.publish(v)
+            r = self.deploy(f"v{v}")
+            assert r.returncode == 0, r.stdout + r.stderr
+
+    def calls(self) -> list[str]:
+        return self.log.read_text().splitlines() if self.log.exists() else []
+
+    def clear(self) -> None:
+        """Forget earlier calls and starts."""
+        self.log.unlink(missing_ok=True)
+        self.set(ups=[])
+
+    @property
+    def current(self) -> str | None:
+        link = self.releases / "current"
+        return os.readlink(link) if link.is_symlink() else None
+
+    @property
+    def folders(self) -> set[str]:
+        return {p.name for p in self.releases.iterdir() if p.is_dir() and not p.is_symlink()}
+
+    @property
+    def history(self) -> list[str]:
+        path = self.releases / "history"
+        return path.read_text().split() if path.exists() else []
+
+    def ref(self, version: str, repo: str = REPO, salt: str = "") -> str:
+        return f"{repo}@{digest(repo, version, salt)}"
+
+
+@pytest.fixture
+def host(tmp_path: Path):
+    h = Host(tmp_path)
+    yield h
+    # Whatever a test did, no forbidden command ran and no stray container was left.
+    assert [c for c in h.calls() if FORBIDDEN.search(c)] == []
+    assert h.state["containers"] == []
+
+
+def _refused_before_up(host: Host, r: subprocess.CompletedProcess[str], current: str | None) -> None:
+    assert r.returncode != 0, r.stdout + r.stderr
+    assert host.state["ups"] == []
+    assert host.current == current
+    assert not any(c.startswith("systemctl") for c in host.calls())
+    assert not list(host.releases.glob(".tmp.*"))
+
+
+# ---- a good deploy ---------------------------------------------------------------
+
+def test_deploy_pulls_by_tag_and_starts_the_recorded_digests(host: Host) -> None:
+    host.publish("1.2.3")
+    r = host.deploy("v1.2.3")
+    assert r.returncode == 0, r.stdout + r.stderr
+    release = host.releases / "v1.2.3"
+    assert (release / "images.env").read_text() == (
+        f"COACH_IMAGE={host.ref('1.2.3')}\nCOACH_MEM0_IMAGE={host.ref('1.2.3', MEM0)}\n")
+    compose = (f"docker compose -p coach --env-file {host.env_file} --env-file {release}/images.env"
+               f" -f {release}/docker-compose.yml")
+    calls = host.calls()
+    order = [calls.index(c) for c in (
+        f"docker pull {REPO}:v1.2.3", f"docker pull {MEM0}:v1.2.3", f"docker volume inspect {VOLUMES[0]}",
+        f"{compose} up -d --no-build", "curl -fsS -m 5 http://127.0.0.1:8800/health", "sleep 10",
+        "systemctl installed from v1.2.3")]
+    assert order == sorted(order)
+    assert host.state["ups"] == [host.ref("1.2.3")]
+    assert host.current == "v1.2.3" and host.history == ["v1.2.3"]
+    assert all((release / p).exists() for p in ("scripts/coach-compose.sh", "watchdog/runner.py", "systemd"))
+    assert "hunter2" not in r.stdout + r.stderr and "fake-test-token" not in r.stdout + r.stderr
+
+
+def test_settings_reach_every_command(host: Host) -> None:
+    host.publish("1.2.3")
+    host.set(volumes=[v.replace("coach_", "coach-rehearsal-1_", 1) for v in VOLUMES])
+    r = host.deploy("v1.2.3", COACH_COMPOSE_PROJECT="coach-rehearsal-1", COACH_AGENT_PORT="9901",
+                    COACH_SKIP_WATCHDOG="1")
+    assert r.returncode == 0, r.stdout + r.stderr
+    calls = host.calls()
+    assert all("-p coach-rehearsal-1 " in c for c in calls if c.startswith("docker compose"))
+    assert "curl -fsS -m 5 http://127.0.0.1:9901/health" in calls
+    assert not any(c.startswith("systemctl") for c in calls)
+
+
+def test_exported_image_does_not_beat_images_env(host: Host) -> None:
+    host.publish("1.2.3")
+    r = host.deploy("v1.2.3", COACH_IMAGE="coach:dev", COACH_MEM0_IMAGE="coach-mem0:dev")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert host.state["ups"] == [host.ref("1.2.3")]
+
+
+def test_redeploy_uses_the_host_images_without_a_pull(host: Host) -> None:
+    host.ship("1.2.3")
+    host.clear()
+    host.set(registry={})
+    assert host.deploy("v1.2.3").returncode == 0
+    assert not any(c.startswith("docker pull") for c in host.calls())
+
+
+def test_watchdog_failure_is_loud_and_keeps_the_deploy(host: Host) -> None:
+    host.publish("1.2.3")
+    r = host.deploy("v1.2.3", WATCHDOG_RC="1")
+    assert r.returncode != 0 and "WATCHDOG WAS NOT INSTALLED" in r.stderr
+    assert host.current == "v1.2.3" and host.history == ["v1.2.3"]
+    assert host.state["ups"] == [host.ref("1.2.3")] and host.state["running"] == "1.2.3"
+
+
+# ---- refused before anything starts --------------------------------------------------
+
+@pytest.mark.parametrize("args", [[], ["1.2.3"], ["v1.2"], ["pipeline-v1.2.3"], ["v1.2.3", "v1.2.4"],
+                                  ["v1.2.3", "--rollback"], ["--rollback", "--init"], ["--nope"]])
+def test_bad_arguments_do_nothing(host: Host, args: list[str]) -> None:
+    assert host.deploy(*args).returncode != 0
+    assert host.calls() == [] and not host.releases.exists()
+
+
+@pytest.mark.parametrize("published, missing", [(MEM0, REPO), (REPO, MEM0)])
+def test_missing_image_is_named(host: Host, published: str, missing: str) -> None:
+    host.ship("1.2.2")
+    host.clear()
+    host.publish("1.2.3", only=published)
+    r = host.deploy("v1.2.3")
+    _refused_before_up(host, r, "v1.2.2")
+    assert f"cannot pull {missing}:v1.2.3" in r.stderr
+    assert "unpublished" in r.stderr and "public" in r.stderr
+    assert host.folders == {"v1.2.2"}
+
+
+def test_wrong_label_is_refused(host: Host) -> None:
+    host.ship("1.2.2")
+    host.clear()
+    host.publish("1.2.3", label="0.0.0")
+    r = host.deploy("v1.2.3")
+    _refused_before_up(host, r, "v1.2.2")
+    assert "labelled version '0.0.0'" in r.stderr
+    assert host.folders == {"v1.2.2"}
+
+
+@pytest.mark.parametrize("changed", [REPO, MEM0])
+def test_changed_digest_is_refused(host: Host, changed: str) -> None:
+    host.ship("1.2.3")
+    host.clear()
+    recorded = (host.releases / "v1.2.3/images.env").read_text()
+    host.publish("1.2.3", salt="again", only=changed)
+    host.set(images=[])
+    r = host.deploy("v1.2.3")
+    _refused_before_up(host, r, "v1.2.3")
+    assert "must not change" in r.stderr
+    assert (host.releases / "v1.2.3/images.env").read_text() == recorded
+
+
+@pytest.mark.parametrize("volume", VOLUMES)
+def test_missing_volume_is_refused(host: Host, volume: str) -> None:
+    host.ship("1.2.2")
+    host.clear()
+    host.publish("1.2.3")
+    host.set(volumes=[v for v in VOLUMES if v != volume])
+    r = host.deploy("v1.2.3")
+    _refused_before_up(host, r, "v1.2.2")
+    assert f"missing volumes: {volume}." in r.stderr
+    assert host.folders == {"v1.2.2"}
+
+
+def test_init_allows_missing_volumes(host: Host) -> None:
+    host.publish("1.2.3")
+    host.set(volumes=[])
+    assert host.deploy("v1.2.3").returncode != 0
+    r = host.deploy("v1.2.3", "--init")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert host.current == "v1.2.3"
+
+
+@pytest.mark.parametrize("env_text, env, message", [
+    (None, {}, "missing env file"),
+    ("X=1\n", {}, "COACH_API_TOKEN is not set"),
+    ("COACH_API_TOKEN=t\n", {"STUB_IP": "10.0.0.1"}, "COACH_AGENT_BRIDGE_IP=172.17.0.1 is not assigned"),
+    ("COACH_API_TOKEN=t\nCOACH_ACCESS_HOST_PATH=./access.json\n", {}, "is a relative path"),
+    ("COACH_API_TOKEN=t\nCOACH_ACCESS_HOST_PATH=../../access.json\n", {}, "is a relative path"),
+])
+def test_failed_preflight_is_refused(host: Host, env_text: str | None, env: dict, message: str) -> None:
+    host.ship("1.2.2")
+    host.clear()
+    host.publish("1.2.3")
+    host.env_file.unlink() if env_text is None else host.env_file.write_text(env_text)
+    r = host.deploy("v1.2.3", **env)
+    _refused_before_up(host, r, "v1.2.2")
+    assert message in r.stderr
+    assert host.folders == {"v1.2.2"}
+
+
+def test_half_copied_release_never_exists(host: Host) -> None:
+    host.publish("1.2.3")
+    host.set(cp_fails="watchdog")
+    _refused_before_up(host, host.deploy("v1.2.3"), None)
+    assert host.folders == set()
+
+
+def test_lock_held_past_the_timeout_is_refused(host: Host) -> None:
+    host.publish("1.2.3")
+    host.releases.mkdir()
+    with (host.releases / "deploy.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        r = host.deploy("v1.2.3")
+    assert r.returncode != 0 and "still held after 1s" in r.stderr
+    assert host.calls() == [] and host.current is None
+    assert host.deploy("v1.2.3").returncode == 0
+
+
+# ---- failures after the start --------------------------------------------------------
+
+def _break(host: Host, version: str, how: str) -> None:
+    if how == "dead":
+        host.set(dead={version: {"telegram-bot": "exited"}})
+    elif how == "restarting":
+        host.set(dead={version: {"mem0-api": "restarting"}})
+    else:
+        host.set(**{how: [version]})
+
+
+@pytest.mark.parametrize("how", ["unhealthy", "stale", "up_fails", "dead", "restarting"])
+def test_failed_new_version_puts_the_previous_one_back(host: Host, how: str) -> None:
+    host.ship("1.2.1", "1.2.2")
+    host.clear()
+    host.publish("1.2.3")
+    _break(host, "1.2.3", how)  # "stale": the old container keeps answering ok
+    r = host.deploy("v1.2.3")
+    assert r.returncode != 0
+    assert host.state["ups"] == [host.ref("1.2.3"), host.ref("1.2.2")]
+    assert host.state["running"] == "1.2.2"
+    assert host.current == "v1.2.2" and host.history == ["v1.2.1", "v1.2.2"]
+    assert host.folders == {"v1.2.1", "v1.2.2"}
+    assert "agent log line" in r.stderr and "v1.2.2 runs again" in r.stderr
+    assert not any(c.startswith("systemctl") for c in host.calls())
+
+
+def test_old_health_answer_is_waited_out(host: Host) -> None:
+    host.publish("1.2.3")
+    host.set(stale=["1.2.3"])  # what runs answers ok, with no version
+    r = host.deploy("v1.2.3")
+    assert r.returncode != 0 and "an answer without a version" in r.stderr
+    assert sum(c.startswith("curl") for c in host.calls()) == 45
+    assert host.calls().count("sleep 2") == 44
+
+
+def test_failed_put_back_says_so(host: Host) -> None:
+    host.ship("1.2.2")
+    host.publish("1.2.3")
+    host.set(unhealthy=["1.2.2", "1.2.3"])
+    r = host.deploy("v1.2.3")
+    assert r.returncode != 0 and "THE COACH MAY BE DOWN" in r.stderr
+    assert "runs again" not in r.stderr
+    assert host.current == "v1.2.2"
+
+
+def test_failed_redeploy_of_current_leaves_it_and_rollback_works(host: Host) -> None:
+    host.ship("1.2.2", "1.2.3")
+    host.clear()
+    host.set(unhealthy=["1.2.3"])
+    r = host.deploy("v1.2.3")
+    assert r.returncode != 0
+    assert host.state["ups"] == [host.ref("1.2.3")]
+    assert host.current == "v1.2.3" and host.folders == {"v1.2.2", "v1.2.3"}
+    assert (host.releases / "current/docker-compose.yml").is_file()
+    assert (host.releases / "current/images.env").is_file()
+    assert "deploy-live.sh --rollback" in r.stderr
+    assert host.deploy("--rollback").returncode == 0
+    assert host.current == "v1.2.2" and host.state["running"] == "1.2.2"
+
+
+def test_failed_redeploy_never_removes_the_folder_current_names(host: Host) -> None:
+    host.ship("1.2.3")
+    shutil.rmtree(host.releases / "v1.2.3")  # lost, so the redeploy creates it again
+    host.set(unhealthy=["1.2.3"])
+    assert host.deploy("v1.2.3").returncode != 0
+    assert (host.releases / "current/images.env").is_file()
+
+
+def test_failed_rollback_puts_current_back_and_keeps_the_target(host: Host) -> None:
+    host.ship("1.2.2", "1.2.3")
+    host.clear()
+    host.set(unhealthy=["1.2.2"])
+    r = host.deploy("--rollback")
+    assert r.returncode != 0
+    assert host.state["ups"] == [host.ref("1.2.2"), host.ref("1.2.3")]
+    assert host.current == "v1.2.3" and host.state["running"] == "1.2.3"
+    assert host.folders == {"v1.2.2", "v1.2.3"}
+    assert (host.releases / "v1.2.2/images.env").is_file()
+
+
+def test_failed_first_deploy_names_the_way_back(host: Host) -> None:
+    host.publish("1.2.3")
+    host.set(unhealthy=["1.2.3"])
+    r = host.deploy("v1.2.3")
+    assert r.returncode != 0
+    assert "first-ship section of services/coach/RELEASE.md" in r.stderr
+    assert host.state["ups"] == [host.ref("1.2.3")]
+    assert host.current is None and host.history == [] and host.folders == set()
+
+
+def test_interrupted_deploy_puts_the_previous_version_back(host: Host) -> None:
+    host.ship("1.2.2")
+    host.clear()
+    host.publish("1.2.3")
+    host.set(unhealthy=["1.2.3"])
+    # The first wait between health tries stops the deploy script, like a closed terminal.
+    host._stub("sleep", '#!/bin/sh\n[ -e "$STUB_LOG.once" ] || { touch "$STUB_LOG.once"; kill -HUP "$PPID"; }\n')
+    r = host.deploy("v1.2.3")
+    assert r.returncode == 129
+    assert host.state["ups"] == [host.ref("1.2.3"), host.ref("1.2.2")]
+    assert host.current == "v1.2.2" and host.folders == {"v1.2.2"}
+
+
+# ---- rollback ------------------------------------------------------------------------
+
+def test_rollback_twice_without_a_pull_returns_to_the_start(host: Host) -> None:
+    host.ship("1.2.1", "1.2.2", "1.2.3")
+    host.clear()
+    host.set(registry={})
+    for target, start in (("v1.2.2", "v1.2.3"), ("v1.2.3", "v1.2.2")):
+        # As an operator would: with the script of the running release.
+        r = host.deploy("--rollback", script=host.releases / "current/scripts/deploy-live.sh")
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert r.stdout.splitlines()[0] == f"==> roll back from {start} to {target}"
+        assert host.current == target
+    assert not any(c.startswith("docker pull") for c in host.calls())
+    assert host.history == ["v1.2.1", "v1.2.2", "v1.2.3", "v1.2.2", "v1.2.3"]
+    assert host.folders == {"v1.2.1", "v1.2.2", "v1.2.3"}
+
+
+def test_rollback_without_a_target_or_current_is_refused(host: Host) -> None:
+    r = host.deploy("--rollback")
+    assert r.returncode != 0 and "no current release" in r.stderr
+    host.ship("1.2.3")
+    host.clear()
+    r = host.deploy("--rollback")
+    assert "no version other than v1.2.3" in r.stderr
+    _refused_before_up(host, r, "v1.2.3")
+
+
+# ---- clean-up ------------------------------------------------------------------------
+
+def test_three_versions_are_kept_and_other_images_never_touched(host: Host) -> None:
+    other = {"repo": "pgvector/pgvector", "tag": "pg16", "digest": digest("pg", ""), "id": "pg", "version": ""}
+    near = {**other, "repo": f"{REPO}-other", "id": "near"}
+    host.set(images=[*host.state["images"], other, near])
+    (host.releases / "vnotes").mkdir(parents=True)
+    host.ship("1.0.1", "1.0.2", "1.0.3", "1.0.4", "1.0.5")
+    assert host.folders == {"v1.0.3", "v1.0.4", "v1.0.5", "vnotes"}
+    kept = {(i["repo"], i["tag"]) for i in host.state["images"]}
+    assert kept == {(r, f"v1.0.{n}") for r in (REPO, MEM0) for n in (3, 4, 5)} | {
+        (r, "latest") for r in OLD_SCHEME} | {("pgvector/pgvector", "pg16"), (f"{REPO}-other", "pg16")}
+
+
+def test_clean_up_failure_does_not_fail_the_deploy(host: Host) -> None:
+    host.ship("1.0.1", "1.0.2", "1.0.3")
+    host.publish("1.0.4")
+    host.set(rm_fails=True)
+    r = host.deploy("v1.0.4")
+    assert r.returncode == 0 and "WARN: clean-up did not finish" in r.stderr
+    assert host.current == "v1.0.4"
+
+
+def test_clean_up_removes_no_image_when_a_kept_release_is_unreadable(host: Host) -> None:
+    host.ship("1.0.1", "1.0.2", "1.0.3")
+    (host.releases / "v1.0.2/images.env").write_text("COACH_IMAGE=\n")
+    host.publish("1.0.4")
+    r = host.deploy("v1.0.4")
+    assert r.returncode == 0 and "no image removed" in r.stderr
+    assert not any(c.startswith("docker image rm") for c in host.calls())
+
+
+# ---- compose files and coach-compose.sh ----------------------------------------------
+
+def test_compose_file_builds_nothing_and_names_the_project() -> None:
+    compose = yaml.safe_load((COACH / "docker-compose.yml").read_text())
+    assert compose["name"] == "coach"
+    assert [f"coach_{v}" for v in sorted(compose["volumes"])] == VOLUMES
+    services = compose["services"]
+    assert not any("build" in s for s in services.values())
+    assert services["mem0-postgres"]["image"] == "pgvector/pgvector:pg16"
+    builds = yaml.safe_load((COACH / "docker-compose.build.yml").read_text())["services"]
+    assert set(builds) == set(services) - {"mem0-postgres"}
+
+
+def test_coach_compose_defaults_to_current_and_takes_a_release(host: Host) -> None:
+    host.ship("1.2.2", "1.2.3")
+    host.clear()
+    assert host.deploy("logs", script=COMPOSE_SH).returncode == 0
+    assert host.deploy("--release", str(host.releases / "v1.2.2"), "logs", script=COMPOSE_SH).returncode == 0
+    assert [re.search(r"-f \S+/(v[\d.]+)/", c)[1] for c in host.calls()] == ["v1.2.3", "v1.2.2"]
+
+
+def test_coach_compose_without_a_release_never_calls_docker(host: Host) -> None:
+    r = host.deploy("ps", script=COMPOSE_SH)
+    assert r.returncode != 0 and "missing" in r.stderr
+    assert host.calls() == []
+
+
+def _real_compose() -> str:
+    docker = shutil.which("docker")
+    if not docker or subprocess.run([docker, "compose", "version"], capture_output=True).returncode:
+        pytest.skip("docker compose is not installed")
+    return docker
+
+
+def _dummy_env(tmp_path: Path) -> dict[str, str]:
+    return {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "VAULT_HOST_PATH": "/v",
+            "COACH_CORPUS_HOST_PATH": "/c", "COACH_ACCESS_HOST_PATH": "/a"}
+
+
+def test_real_compose_config_refuses_without_images(tmp_path: Path) -> None:
+    """`config` only parses files: no daemon, nothing started."""
+    cmd = [_real_compose(), "compose", "-p", "coach-test", "-f", str(COACH / "docker-compose.yml"), "config", "-q"]
+    env = _dummy_env(tmp_path)
+    r = subprocess.run(cmd, env=env, capture_output=True, text=True)
+    assert r.returncode != 0 and "set by deploy-live.sh" in r.stderr
+    images = {"COACH_IMAGE": "a:1", "COACH_MEM0_IMAGE": "b:1"}
+    r = subprocess.run(cmd, env=env | images, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+
+
+def test_real_compose_reads_images_env_over_the_environment(tmp_path: Path) -> None:
+    _real_compose()
+    release = tmp_path / "v1.2.3"
+    release.mkdir()
+    shutil.copy(COACH / "docker-compose.yml", release)
+    (release / "images.env").write_text(f"COACH_IMAGE=r/c@{digest('c', '')}\nCOACH_MEM0_IMAGE=r/m@{digest('m', '')}\n")
+    (tmp_path / "env").write_text("COACH_IMAGE=env-file:1\n")
+    env = _dummy_env(tmp_path) | {"COACH_IMAGE": "exported:1", "COACH_ENV_FILE": str(tmp_path / "env"),
+                                  "COACH_AGENT_PORT": "9901"}
+    r = subprocess.run(["bash", str(COMPOSE_SH), "--release", str(release), "config"],
+                       env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    config = yaml.safe_load(r.stdout)
+    assert config["name"] == "coach"
+    assert config["services"]["coach-agent"]["image"] == f"r/c@{digest('c', '')}"
+    assert {p["published"] for p in config["services"]["coach-agent"]["ports"]} == {"9901"}
+
+
+HOST_PATHS = ("VAULT_HOST_PATH", "COACH_CORPUS_HOST_PATH", "COACH_ACCESS_HOST_PATH")
+
+
+@pytest.mark.parametrize("key, value", [
+    *((key, "../../obsidian-vault") for key in HOST_PATHS),
+    *(("VAULT_HOST_PATH", v) for v in (".", "./v", "../v", "../../../v", "'../../my vault #1'")),
+])
+def test_real_compose_config_exposes_a_relative_host_path(host: Host, key: str, value: str) -> None:
+    host.set(real_docker=_real_compose())
+    host.publish("1.2.3")
+    paths = {k: "/srv/my dir" for k in HOST_PATHS} | {key: value}
+    host.env_file.write_text("COACH_API_TOKEN=t\n" + "".join(f"{k}={v}\n" for k, v in paths.items()))
+    r = host.deploy("v1.2.3")
+    _refused_before_up(host, r, None)
+    assert "is a relative path" in r.stderr
+
+
+def test_real_compose_config_accepts_absolute_host_paths(host: Host) -> None:
+    host.set(real_docker=_real_compose())
+    host.publish("1.2.3")
+    host.env_file.write_text("COACH_API_TOKEN=t\nVAULT_HOST_PATH='/srv/my vault #1'\n"
+                             "COACH_CORPUS_HOST_PATH=/srv/.corpus\nCOACH_ACCESS_HOST_PATH=~/access.json\n")
+    r = host.deploy("v1.2.3")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert host.current == "v1.2.3"
