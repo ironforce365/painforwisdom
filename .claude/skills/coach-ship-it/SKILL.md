@@ -53,8 +53,8 @@ covers it.
 Once the tag is pushed, never run `ship-it.sh` again for that version and never delete the tag or the
 branch.
 
-- **Refused before pushing** (dirty tree, HEAD not origin/main, `gh` missing or logged out, tag/branch
-  exists, lock held): relay the message; nothing was published.
+- **Refused before pushing** (dirty tree, HEAD not origin/main, commit without `coach-images.yml`, `gh`
+  missing or logged out, tag/branch exists, lock held): relay the message; nothing was published.
 - **Publish failed or timed out:** nothing was deployed, production has not changed. Read the run the
   script printed. If it failed, `gh run rerun <id>`; if it still runs, wait. Once it has succeeded,
   `deploy-live.sh <tag>`. If the tagged code is the cause, fix it on main and ship a new version.
@@ -68,6 +68,8 @@ branch.
   `~/.coach-releases/current/scripts/coach-compose.sh ps`.
 - **`WATCHDOG WAS NOT INSTALLED`:** the new version is live but nothing heals it. Fix the cause, then
   `~/.coach-releases/current/scripts/install-watchdog.sh`.
+- **`WATCHDOG WAS NOT RESTARTED`:** the deploy failed and the watchdog may probe an old port. The same
+  command, once the cause is fixed.
 - **Any other deploy failure:** the table under "Deploy a published version" in `RELEASE.md`.
 - **gh release failure:** non-fatal; the script prints the command to publish later.
 

@@ -15,6 +15,7 @@ pytestmark = pytest.mark.integration  # runs bash, git and jq
 
 SHIP_IT = Path(__file__).resolve().parents[1] / "scripts" / "ship-it.sh"
 PYPROJECT = "services/coach/pyproject.toml"
+WORKFLOW = ".github/workflows/coach-images.yml"
 RUN_URL = "https://github.com/example/repo/actions/runs/4711"
 
 # Logs its arguments, then answers `run list` and `run view` from gh.json: one entry per
@@ -64,6 +65,7 @@ def _recorder(path: Path, log: Path) -> None:
 
 
 def _make_repo(tmp_path: Path) -> Path:
+    """Two commits on main; only the second has the publish workflow."""
     repo = tmp_path / "dev"
     (repo / "services/coach/scripts").mkdir(parents=True)
     shutil.copy(SHIP_IT, repo / "services/coach/scripts/ship-it.sh")
@@ -80,6 +82,8 @@ def _make_repo(tmp_path: Path) -> Path:
     _git(repo, "remote", "add", "origin", str(origin))
     _git(repo, "push", "-q", "-u", "origin", "main", "--tags")
     (repo / "notes.txt").write_text("feature\n")
+    (repo / WORKFLOW).parent.mkdir(parents=True)
+    (repo / WORKFLOW).write_text("name: coach-images\n")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "Add feature (#90)")
     _git(repo, "push", "-q", "origin", "main")
@@ -119,6 +123,10 @@ def _nothing_cut(repo: Path) -> bool:
                for r in (repo, repo.parent / "origin.git"))
 
 
+def _refs(repo: Path) -> list[str]:
+    return [_git(r, "for-each-ref", "refs/heads", "refs/tags") for r in (repo, repo.parent / "origin.git")]
+
+
 def test_ships_next_patch_on_its_own_release_branch(tmp_path):
     repo = _make_repo(tmp_path)
     (repo / "ASSUMPTIONS.md").write_text("drift\n")  # OS-managed: must not block
@@ -142,6 +150,41 @@ def test_refuses_when_head_is_not_origin_main(tmp_path):
     r = _ship(repo)
     assert r.returncode != 0 and "HEAD is not origin/main" in r.stderr
     assert not (tmp_path / "deploy.log").exists()
+
+
+@pytest.mark.parametrize("dry_run", [(), ("--dry-run",)], ids=["ship", "dry-run"])
+@pytest.mark.parametrize("pinned", [True, False], ids=["base", "head"])
+def test_refuses_a_commit_without_the_publish_workflow(tmp_path, pinned, dry_run):
+    repo = _make_repo(tmp_path)
+    if pinned:  # the checkout has the file, the commit to ship does not
+        sha = _git(repo, "rev-parse", "HEAD~1")
+        args = ("--base", sha)
+    else:
+        _git(repo, "rm", "-q", WORKFLOW)
+        _git(repo, "commit", "-q", "-m", "Remove the workflow")
+        _git(repo, "push", "-q", "origin", "main")
+        sha, args = _git(repo, "rev-parse", "HEAD"), ()
+    before = _refs(repo)
+    r = _ship(repo, *args, *dry_run)
+    assert r.returncode != 0, r.stdout
+    assert sha in r.stderr and WORKFLOW in r.stderr
+    assert "pass a later commit of origin/main" in r.stderr
+    assert _refs(repo) == before
+    assert len(_git(repo, "worktree", "list").splitlines()) == 1
+    assert not (tmp_path / "deploy.log").exists()
+
+
+def test_ships_a_base_that_has_the_publish_workflow(tmp_path):
+    repo = _make_repo(tmp_path)
+    base = _git(repo, "rev-parse", "HEAD")
+    # Removed again on main: what counts is the commit to ship, not the checkout.
+    _git(repo, "rm", "-q", WORKFLOW)
+    _git(repo, "commit", "-q", "-m", "Remove the workflow")
+    _git(repo, "push", "-q", "origin", "main")
+    r = _ship(repo, "--base", base)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _git(tmp_path / "origin.git", "rev-parse", "v0.1.16^{commit}^") == base
+    assert (tmp_path / "deploy.log").read_text() == "v0.1.16\n"
 
 
 def test_authored_edit_blocks(tmp_path):

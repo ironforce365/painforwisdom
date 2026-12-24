@@ -108,6 +108,15 @@ if args[0] == "compose":
     if rest[0] == "config":
         if "--services" in rest:
             end(0, "\n".join(services))
+        if "json" in rest:  # shell before env file, empty means the default
+            value = lambda key, default="": os.environ.get(key, env.get(key)) or default
+            bind = lambda key, target: {"type": "bind", "source": value(key), "target": target}
+            port = {"target": 8800, "published": value("COACH_AGENT_PORT", "8800")}
+            end(0, json.dumps({"secret": "hunter2", "services": {
+                "coach-agent": {"ports": [] if s.get("no_ports") else [port, port], "volumes": [
+                    bind("VAULT_HOST_PATH", "/vault"), bind("COACH_CORPUS_HOST_PATH", "/corpus"),
+                    {"type": "volume", "source": "coach_data", "target": "/data"}]},
+                "telegram-bot": {"volumes": [bind("COACH_ACCESS_HOST_PATH", "/app/access.json")]}}}))
         source = env.get("COACH_ACCESS_HOST_PATH", "/state/access.json")
         if "--no-path-resolution" not in rest:
             source = os.path.normpath(release.parent / source)
@@ -154,7 +163,12 @@ class Host:
         self.tmp = tmp
         self.releases = tmp / "releases"
         self.env_file = tmp / "env.coach"
-        self.env_file.write_text("COACH_API_TOKEN=fake-test-token\n")
+        self.paths = {"VAULT_HOST_PATH": tmp / "vault", "COACH_CORPUS_HOST_PATH": tmp / "corpus",
+                      "COACH_ACCESS_HOST_PATH": tmp / "access.json"}
+        self.paths["VAULT_HOST_PATH"].mkdir()
+        self.paths["COACH_CORPUS_HOST_PATH"].mkdir()
+        self.paths["COACH_ACCESS_HOST_PATH"].write_text("{}")
+        self.write_env()
         self.log = tmp / "calls.log"
         self.state_path = tmp / "state.json"
         self.app = tmp / "app"
@@ -187,6 +201,12 @@ class Host:
                      "STUB_STATE": str(self.state_path), "STUB_LOG": str(self.log), "STUB_APP": str(self.app),
                      "COACH_RELEASES_DIR": str(self.releases), "COACH_ENV_FILE": str(self.env_file),
                      "COACH_IMAGE_REPO": REPO, "COACH_DEPLOY_LOCK_TIMEOUT_S": "1"}
+
+    def write_env(self, *lines: str, **paths: object) -> None:
+        """The env file: a token, the three host paths (or `paths` instead), and `lines`."""
+        self.env_file.write_text("\n".join([
+            "COACH_API_TOKEN=fake-test-token",
+            *(f"{k}={v}" for k, v in ({**self.paths, **paths}).items()), *lines, ""]))
 
     def _stub(self, name: str, text: str) -> None:
         (self.bin / name).write_text(text)
@@ -239,7 +259,15 @@ class Host:
     @property
     def history(self) -> list[str]:
         path = self.releases / "history"
-        return path.read_text().split() if path.exists() else []
+        return path.read_text().splitlines() if path.exists() else []
+
+    @property
+    def watchdog_installs(self) -> list[str]:
+        return [c.split()[-1] for c in self.calls() if c.startswith("systemctl installed from")]
+
+    @property
+    def health_urls(self) -> set[str]:
+        return {c.split()[-1] for c in self.calls() if c.startswith("curl")}
 
     def ref(self, version: str, repo: str = REPO, salt: str = "") -> str:
         return f"{repo}@{digest(repo, version, salt)}"
@@ -295,6 +323,29 @@ def test_settings_reach_every_command(host: Host) -> None:
     assert all("-p coach-rehearsal-1 " in c for c in calls if c.startswith("docker compose"))
     assert "curl -fsS -m 5 http://127.0.0.1:9901/health" in calls
     assert not any(c.startswith("systemctl") for c in calls)
+
+
+@pytest.mark.parametrize("in_file, in_shell, want", [
+    ("9901", None, "9901"), (None, "9902", "9902"), ("9901", "9902", "9902"),
+    (None, None, "8800"), ("", None, "8800"), ("9901", "", "8800")])
+@pytest.mark.parametrize("real", [False, True])
+def test_health_is_asked_on_the_port_compose_publishes(
+        host: Host, in_file: str | None, in_shell: str | None, want: str, real: bool) -> None:
+    if real:
+        host.set(real_docker=_real_compose())
+    if in_file is not None:
+        host.write_env(f"COACH_AGENT_PORT={in_file}")
+    host.publish("1.2.3")
+    r = host.deploy("v1.2.3", **({} if in_shell is None else {"COACH_AGENT_PORT": in_shell}))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert host.health_urls == {f"http://127.0.0.1:{want}/health"}
+
+
+def test_health_url_setting_beats_the_port(host: Host) -> None:
+    host.write_env("COACH_AGENT_PORT=9901")
+    host.publish("1.2.3")
+    assert host.deploy("v1.2.3", COACH_HEALTH_URL="http://127.0.0.1:7/health").returncode == 0
+    assert host.health_urls == {"http://127.0.0.1:7/health"}
 
 
 def test_exported_image_does_not_beat_images_env(host: Host) -> None:
@@ -403,6 +454,57 @@ def test_failed_preflight_is_refused(host: Host, env_text: str | None, env: dict
     assert host.folders == {"v1.2.2"}
 
 
+@pytest.mark.parametrize("init", [[], ["--init"]])
+@pytest.mark.parametrize("wrong", ["missing", "wrong kind"])
+@pytest.mark.parametrize("key, kind", [
+    ("VAULT_HOST_PATH", "directory"), ("COACH_CORPUS_HOST_PATH", "directory"),
+    ("COACH_ACCESS_HOST_PATH", "regular file")])
+def test_bind_mount_target_must_exist_and_be_the_right_kind(
+        host: Host, key: str, kind: str, wrong: str, init: list[str]) -> None:
+    host.ship("1.2.2")
+    host.clear()
+    host.publish("1.2.3")
+    target = host.paths[key]
+    target.rmdir() if target.is_dir() else target.unlink()
+    if wrong == "wrong kind":
+        target.write_text("") if kind == "directory" else target.mkdir()
+    r = host.deploy("v1.2.3", *init)
+    _refused_before_up(host, r, "v1.2.2")
+    assert f"{key} is '{target}', which is not an existing {kind}" in r.stderr
+    assert "hunter2" not in r.stdout + r.stderr
+    assert host.folders == {"v1.2.2"} and host.history == ["v1.2.2"]
+    assert target.exists() is (wrong == "wrong kind")
+
+
+def test_a_symlink_to_the_right_kind_is_accepted(host: Host) -> None:
+    links = {}
+    for key, target in host.paths.items():
+        links[key] = host.tmp / f"link-{key}"
+        links[key].symlink_to(target)
+    host.write_env(**links)
+    host.ship("1.2.3")
+
+
+@pytest.mark.parametrize("port", ["9901-9905", "0"])
+def test_no_single_agent_port_is_refused(host: Host, port: str) -> None:
+    host.publish("1.2.3")
+    host.write_env(f"COACH_AGENT_PORT={port}")
+    r = host.deploy("v1.2.3")
+    _refused_before_up(host, r, None)
+    assert "cannot tell the one host port of coach-agent" in r.stderr
+
+
+def test_an_unpublished_agent_port_is_refused_unless_the_health_url_is_given(host: Host) -> None:
+    host.publish("1.2.3")
+    host.set(no_ports=True)
+    r = host.deploy("v1.2.3")
+    _refused_before_up(host, r, None)
+    assert "cannot tell the one host port of coach-agent" in r.stderr
+    r = host.deploy("v1.2.3", COACH_HEALTH_URL="http://127.0.0.1:7/health")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert host.health_urls == {"http://127.0.0.1:7/health"}
+
+
 def test_half_copied_release_never_exists(host: Host) -> None:
     host.publish("1.2.3")
     host.set(cp_fails="watchdog")
@@ -445,6 +547,56 @@ def test_failed_new_version_puts_the_previous_one_back(host: Host, how: str) -> 
     assert host.current == "v1.2.2" and host.history == ["v1.2.1", "v1.2.2"]
     assert host.folders == {"v1.2.1", "v1.2.2"}
     assert "agent log line" in r.stderr and "v1.2.2 runs again" in r.stderr
+    assert host.watchdog_installs == ["v1.2.2"]
+
+
+def test_put_back_asks_on_the_moved_port(host: Host) -> None:
+    host.write_env("COACH_AGENT_PORT=9901")
+    host.ship("1.2.2")
+    host.clear()
+    host.publish("1.2.3")
+    host.set(unhealthy=["1.2.3"])
+    r = host.deploy("v1.2.3")
+    assert r.returncode != 0 and "v1.2.2 runs again" in r.stderr
+    assert host.state["ups"] == [host.ref("1.2.3"), host.ref("1.2.2")]
+    assert host.health_urls == {"http://127.0.0.1:9901/health"}
+
+
+@pytest.mark.parametrize("version", ["1.2.3", "1.2.2"])  # a new version, and current itself
+def test_failed_deploy_that_moves_the_port_restarts_the_watchdog(host: Host, version: str) -> None:
+    """The running watchdog has the environment of its last start, with the old port."""
+    host.ship("1.2.2")
+    host.clear()
+    host.write_env("COACH_AGENT_PORT=9901")
+    host.publish(version)
+    host.set(unhealthy=[version])
+    r = host.deploy(f"v{version}")
+    assert r.returncode != 0
+    assert host.health_urls == {"http://127.0.0.1:9901/health"}
+    calls = host.calls()
+    assert host.watchdog_installs == ["v1.2.2"]
+    last_up = max(i for i, c in enumerate(calls) if c.endswith("up -d --no-build"))
+    assert calls.index("systemctl installed from v1.2.2") > last_up
+
+
+def test_failed_watchdog_restart_after_a_put_back_is_loud(host: Host) -> None:
+    host.ship("1.2.2")
+    host.publish("1.2.3")
+    host.set(unhealthy=["1.2.3"])
+    r = host.deploy("v1.2.3", WATCHDOG_RC="1")
+    assert r.returncode != 0 and "v1.2.2 runs again" in r.stderr
+    assert "WATCHDOG WAS NOT RESTARTED" in r.stderr
+
+
+def test_put_back_leaves_the_watchdog_alone_when_told_to_or_without_a_release(host: Host) -> None:
+    host.publish("1.2.2")
+    host.set(unhealthy=["1.2.2", "1.2.3"])
+    assert host.deploy("v1.2.2").returncode != 0  # first deploy: the installed one is not ours
+    host.set(unhealthy=["1.2.3"])
+    assert host.deploy("v1.2.2", COACH_SKIP_WATCHDOG="1").returncode == 0
+    host.publish("1.2.3")
+    r = host.deploy("v1.2.3", COACH_SKIP_WATCHDOG="1")
+    assert r.returncode != 0 and "NOT RESTARTED" not in r.stderr
     assert not any(c.startswith("systemctl") for c in host.calls())
 
 
@@ -552,7 +704,98 @@ def test_rollback_without_a_target_or_current_is_refused(host: Host) -> None:
     _refused_before_up(host, r, "v1.2.3")
 
 
+def _documented_way_back() -> list[str]:
+    section = (COACH / "RELEASE.md").read_text().split("### Way back from the first ship\n")[1]
+    return section.split("```bash\n")[1].split("```")[0].splitlines()
+
+
+def _way_back(host: Host) -> None:
+    """The lines of RELEASE.md that touch the release folder, as an operator pastes them."""
+    home = Path(host.env["HOME"])
+    home.mkdir(exist_ok=True)
+    if not (home / ".coach-releases").exists():
+        (home / ".coach-releases").symlink_to(host.releases)
+    lines = [x for x in _documented_way_back() if ".coach-releases" in x]
+    assert len(lines) == 2
+    r = subprocess.run(["bash", "-e", "-c", "\n".join(lines)], env=host.env, capture_output=True, text=True)
+    assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
+
+
+def _refused_rollback(host: Host, current: str) -> None:
+    before = (host.state["running"], host.history, host.folders)
+    host.clear()
+    r = host.deploy("--rollback")
+    _refused_before_up(host, r, current)
+    assert f"no version other than {current}" in r.stderr and "abandoned" in r.stderr
+    assert (host.state["running"], host.history, host.folders) == before
+    assert host.calls() == []
+
+
+def test_the_rehearsal_runs_the_documented_way_back() -> None:
+    script = (COACH / "scripts/rehearse-deploy.sh").read_text()
+    body = script.split("\nway_back() {\n")[1].split("\n}\n")[0]
+    for name, value in (('"$PROJECT"', "coach"), ("$UNIT", "painforwisdom-coach-watchdog.service"),
+                        ('"$COACH_ENV_FILE"', "~/workspace/painforwisdom-live/services/coach/.env.coach"),
+                        ("$HOME", "~"), ('"', "")):
+        body = body.replace(name, value)
+    assert [x.strip() for x in body.splitlines()] == _documented_way_back()
+
+
+def test_rollback_never_goes_to_a_release_abandoned_by_the_way_back(host: Host) -> None:
+    host.ship("0.1.20")
+    _way_back(host)
+    assert host.current is None and host.history == ["v0.1.20 abandoned"]
+    host.ship("0.1.21")
+    assert host.history == ["v0.1.20 abandoned", "v0.1.21"]
+    _refused_rollback(host, "v0.1.21")
+    host.ship("0.1.22")  # from here on there is a good release to go back to
+    assert host.deploy("--rollback").returncode == 0
+    assert host.current == "v0.1.21"
+
+
+def test_way_back_marks_every_line_once_and_needs_no_history(host: Host) -> None:
+    host.releases.mkdir()
+    _way_back(host)
+    assert host.history == [] and not (host.releases / "history").exists()
+    host.ship("1.2.1", "1.2.2")
+    _way_back(host)
+    _way_back(host)
+    assert host.history == ["v1.2.1 abandoned", "v1.2.2 abandoned"]
+
+
+def test_a_mark_hides_the_older_unmarked_lines_of_that_version(host: Host) -> None:
+    host.ship("1.2.1", "1.2.2", "1.2.3")
+    history = host.releases / "history"
+    history.write_text("v1.2.1\nv1.2.2\nv1.2.2 abandoned\nv1.2.3\n")
+    r = host.deploy("--rollback")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert host.current == "v1.2.1"
+    history.write_text("v1.2.2\nv1.2.2 abandoned\nv1.2.1\n")
+    _refused_rollback(host, "v1.2.1")
+
+
+def test_a_redeploy_makes_an_abandoned_version_eligible_again(host: Host) -> None:
+    host.ship("1.2.1")
+    _way_back(host)
+    host.ship("1.2.1")
+    _refused_rollback(host, "v1.2.1")
+    host.ship("1.2.2")
+    assert host.history == ["v1.2.1 abandoned", "v1.2.1", "v1.2.2"]
+    r = host.deploy("--rollback")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert host.current == "v1.2.1" and host.state["running"] == "1.2.1"
+
+
 # ---- clean-up ------------------------------------------------------------------------
+
+def test_abandoned_versions_do_not_count_among_the_three_kept(host: Host) -> None:
+    host.ship("1.0.1", "1.0.2")
+    _way_back(host)
+    host.ship("1.0.3")
+    assert host.folders == {"v1.0.3"}
+    host.ship("1.0.4", "1.0.5")
+    assert host.folders == {"v1.0.3", "v1.0.4", "v1.0.5"}
+
 
 def test_three_versions_are_kept_and_other_images_never_touched(host: Host) -> None:
     other = {"repo": "pgvector/pgvector", "tag": "pg16", "digest": digest("pg", ""), "id": "pg", "version": ""}
@@ -672,8 +915,30 @@ def test_real_compose_config_exposes_a_relative_host_path(host: Host, key: str, 
 def test_real_compose_config_accepts_absolute_host_paths(host: Host) -> None:
     host.set(real_docker=_real_compose())
     host.publish("1.2.3")
-    host.env_file.write_text("COACH_API_TOKEN=t\nVAULT_HOST_PATH='/srv/my vault #1'\n"
-                             "COACH_CORPUS_HOST_PATH=/srv/.corpus\nCOACH_ACCESS_HOST_PATH=~/access.json\n")
+    home = Path(host.env["HOME"])
+    for folder in (home, host.tmp / "my vault #1", host.tmp / ".corpus"):
+        folder.mkdir()
+    (home / "access.json").write_text("{}")
+    host.write_env(VAULT_HOST_PATH=f"'{host.tmp}/my vault #1'", COACH_CORPUS_HOST_PATH=host.tmp / ".corpus",
+                   COACH_ACCESS_HOST_PATH="~/access.json")
     r = host.deploy("v1.2.3")
     assert r.returncode == 0, r.stdout + r.stderr
     assert host.current == "v1.2.3"
+
+
+def test_real_compose_config_gives_the_paths_that_are_checked(host: Host) -> None:
+    """Quotes, `~` and a shell value are resolved by compose, and that result is checked."""
+    host.set(real_docker=_real_compose())
+    host.publish("1.2.3")
+    host.write_env(VAULT_HOST_PATH=f"'{host.tmp}/no vault #1'")
+    r = host.deploy("v1.2.3")
+    _refused_before_up(host, r, None)
+    assert f"VAULT_HOST_PATH is '{host.tmp}/no vault #1', which is not an existing directory" in r.stderr
+    host.write_env(COACH_ACCESS_HOST_PATH="~/access.json")
+    r = host.deploy("v1.2.3")
+    _refused_before_up(host, r, None)
+    assert f"COACH_ACCESS_HOST_PATH is '{host.env['HOME']}/access.json'" in r.stderr
+    host.write_env()
+    r = host.deploy("v1.2.3", COACH_CORPUS_HOST_PATH="/nowhere/corpus")
+    _refused_before_up(host, r, None)
+    assert "COACH_CORPUS_HOST_PATH is '/nowhere/corpus'" in r.stderr

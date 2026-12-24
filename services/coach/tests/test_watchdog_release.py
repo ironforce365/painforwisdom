@@ -255,6 +255,20 @@ def test_no_usable_current_alerts_once_and_never_heals(
     assert len(alerts) == 2
 
 
+@pytest.mark.parametrize("env, want", [
+    ({"COACH_AGENT_PORT": "9901"}, "http://localhost:9901/health/deep"),
+    ({"COACH_AGENT_PORT": ""}, "http://localhost:8800/health/deep"),
+    ({}, "http://localhost:8800/health/deep"),
+    ({"COACH_AGENT_PORT": "9901", "COACH_AGENT_DEEP_URL": "http://x:1/deep"}, "http://x:1/deep"),
+])
+def test_the_agent_is_probed_on_the_port_of_the_env_file(env, want):
+    base = {k: v for k, v in os.environ.items() if not k.startswith("COACH_")}
+    out = subprocess.run(
+        [sys.executable, "-c", "from watchdog import runner; print(runner.AGENT_DEEP_URL)"],
+        env=base | {"PYTHONPATH": str(COACH)} | env, capture_output=True, text=True, check=True).stdout
+    assert out.strip() == want
+
+
 # --- the unit and its installer -----------------------------------------------
 
 
