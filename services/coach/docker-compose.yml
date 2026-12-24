@@ -1,3 +1,11 @@
+# Images come from COACH_IMAGE and COACH_MEM0_IMAGE, which deploy-live.sh records in the
+# release folder's images.env. Use scripts/coach-compose.sh for a deployed release. Local
+# build: docker-compose.build.yml.
+#
+# The project name decides the volume names. It is fixed here because the folder name
+# (vX.Y.Z) would otherwise become the project, with new, empty volumes.
+name: coach
+
 # DNS pinning (2026-07-01→04 outage): docker copies the HOST's resolver into a
 # container's embedded DNS at container-START time only. The stack once started
 # while Tailscale MagicDNS (100.100.100.100) was the host resolver; the host
@@ -33,7 +41,7 @@ services:
   # baggage the coach doesn't need. Graph memory is a documented follow-up.
   mem0-api:
     <<: *coach-dns
-    build: ./mem0-server
+    image: ${COACH_MEM0_IMAGE:?set by deploy-live.sh, see RELEASE.md}
     depends_on:
       mem0-postgres:
         condition: service_healthy
@@ -57,7 +65,7 @@ services:
 
   coach-agent:
     <<: *coach-dns
-    build: .
+    image: ${COACH_IMAGE:?set by deploy-live.sh, see RELEASE.md}
     depends_on:
       mem0-api:
         condition: service_started
@@ -135,10 +143,11 @@ services:
     # other compose projects (the follow-along backend on navigation_default).
     # A 127.0.0.1-only publish would refuse those containers (verified
     # 2026-12-01 with throwaway containers on docker 29.3). Override the bridge
-    # address with COACH_AGENT_BRIDGE_IP if docker0 is not 172.17.0.1 here.
+    # address with COACH_AGENT_BRIDGE_IP if docker0 is not 172.17.0.1 here, and the
+    # host port with COACH_AGENT_PORT (throwaway stacks beside production).
     ports:
-      - "127.0.0.1:8800:8800"
-      - "${COACH_AGENT_BRIDGE_IP:-172.17.0.1}:8800:8800"
+      - "127.0.0.1:${COACH_AGENT_PORT:-8800}:8800"
+      - "${COACH_AGENT_BRIDGE_IP:-172.17.0.1}:${COACH_AGENT_PORT:-8800}:8800"
     healthcheck:
       # Liveness only (is uvicorn answering?); the watchdog polls /health/deep.
       test: ["CMD", "curl", "-fsS", "http://localhost:8800/health"]
@@ -150,7 +159,7 @@ services:
 
   telegram-bot:
     <<: *coach-dns
-    build: .
+    image: ${COACH_IMAGE:?set by deploy-live.sh, see RELEASE.md}
     depends_on:
       coach-agent:
         condition: service_started
@@ -196,14 +205,14 @@ services:
   # there is no auth, so it must not be exposed to the network.
   monitor:
     <<: *coach-dns
-    build: .
+    image: ${COACH_IMAGE:?set by deploy-live.sh, see RELEASE.md}
     environment:
       COACH_CONVO_LOG_DIR: /state/conversations
     volumes:
       - coach_state:/state:ro
     command: ["uvicorn", "monitor.app:app", "--host", "0.0.0.0", "--port", "8810"]
     ports:
-      - "127.0.0.1:8810:8810"
+      - "127.0.0.1:${COACH_MONITOR_PORT:-8810}:8810"
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8810/health"]
       interval: 30s
@@ -214,7 +223,7 @@ services:
 
   coach-eval:
     <<: *coach-dns
-    build: .
+    image: ${COACH_IMAGE:?set by deploy-live.sh, see RELEASE.md}
     profiles: ["eval"]
     depends_on:
       coach-agent:
@@ -237,7 +246,7 @@ services:
   #   docker compose run --rm synthetic python -m synthetic.runner --turns 120 --concurrency 5
   synthetic:
     <<: *coach-dns
-    build: .
+    image: ${COACH_IMAGE:?set by deploy-live.sh, see RELEASE.md}
     profiles: ["synthetic"]
     depends_on:
       coach-agent:
