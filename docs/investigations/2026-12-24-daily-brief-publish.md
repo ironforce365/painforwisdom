@@ -12,8 +12,8 @@ Theme names are private and left out.
 ## Summary
 
 - **What fails: confirmed.** Every publish since 2026-07-15 has failed: 49 briefs out of 49. In the 21 December
-  cases the very first call to `nlm` is refused. The tool is installed and runs, but exits with an error.
-- **Why it is refused: likely, not confirmed.** The most likely cause is that the saved Google login of `nlm`
+  cases the very first call to `nlm` fails. The tool is installed and runs, but exits with an error.
+- **Why it fails: likely, not confirmed.** The most likely cause is that the saved Google login of `nlm`
   is no longer accepted. The other open candidate is that `nlm` itself is too old (0.6.7, installed 2026-05-10,
   never updated). The real reason was never recorded: `nlm` prints it on one output stream and our code
   logs only the other.
@@ -25,7 +25,7 @@ Theme names are private and left out.
   the send step reports success even when Telegram refuses a message.
 - **No ship needed** for this report.
 
-**Your next step (about 5 minutes, on the production host):**
+**Your next step (on the production host):**
 
 ```
 ~/.local/bin/nlm login --check -p painforwisdom
@@ -39,7 +39,7 @@ Theme names are private and left out.
   ~/.local/bin/nlm login --check -p painforwisdom
   ```
 
-  If the check now passes, the login was the cause. The next brief produced should publish by itself.
+  If the check now passes, the login was very probably the cause. The next brief that publishes confirms it.
 - If the first check passes, the login is not the problem. Go on with orders 1 and 2 in §6.
 
 The check prints your account email, so do not paste its output in a public place. When it passes, it also rewrites
