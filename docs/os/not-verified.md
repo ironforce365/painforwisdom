@@ -146,6 +146,13 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
   - An edit saved and published lands on the site as `public/images/<slug>.jpg`, and the live post shows it.
   - An old run extracts its frames again when the editor is opened: `frames.json` has `"source": "reextracted"`
     and `featured.jpg` is unchanged. The run of "uncommon-among-uncommon" is a good case: its video still exists.
+- **Writer lists describe register only (decisions 2026-12-24).** Not shipped yet; needs a pipeline ship. Checked
+  only with one sandbox writer run per prompt on the four fixture transcripts, where neither the old nor the new
+  prompt added a listed phrase, so no effect of the change is shown. Check on the next real prod posts, against
+  their transcripts:
+  - None of the listed phrases or themes ("cookie jar", "1%", "hero's journey", "mental anchors", "massive",
+    legacy and kids, the sample lines) appears in `blog_post.md` unless the transcript has the word or the idea.
+  - The voice still reads as his: short, declarative, gritty but hopeful.
 
 ## Blog
 
