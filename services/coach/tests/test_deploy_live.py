@@ -262,6 +262,10 @@ class Host:
         return path.read_text().splitlines() if path.exists() else []
 
     @property
+    def watchdog_installs(self) -> list[str]:
+        return [c.split()[-1] for c in self.calls() if c.startswith("systemctl installed from")]
+
+    @property
     def health_urls(self) -> set[str]:
         return {c.split()[-1] for c in self.calls() if c.startswith("curl")}
 
@@ -543,7 +547,7 @@ def test_failed_new_version_puts_the_previous_one_back(host: Host, how: str) -> 
     assert host.current == "v1.2.2" and host.history == ["v1.2.1", "v1.2.2"]
     assert host.folders == {"v1.2.1", "v1.2.2"}
     assert "agent log line" in r.stderr and "v1.2.2 runs again" in r.stderr
-    assert not any(c.startswith("systemctl") for c in host.calls())
+    assert host.watchdog_installs == ["v1.2.2"]
 
 
 def test_put_back_asks_on_the_moved_port(host: Host) -> None:
@@ -556,6 +560,44 @@ def test_put_back_asks_on_the_moved_port(host: Host) -> None:
     assert r.returncode != 0 and "v1.2.2 runs again" in r.stderr
     assert host.state["ups"] == [host.ref("1.2.3"), host.ref("1.2.2")]
     assert host.health_urls == {"http://127.0.0.1:9901/health"}
+
+
+@pytest.mark.parametrize("version", ["1.2.3", "1.2.2"])  # a new version, and current itself
+def test_failed_deploy_that_moves_the_port_restarts_the_watchdog(host: Host, version: str) -> None:
+    """The running watchdog has the environment of its last start, with the old port."""
+    host.ship("1.2.2")
+    host.clear()
+    host.write_env("COACH_AGENT_PORT=9901")
+    host.publish(version)
+    host.set(unhealthy=[version])
+    r = host.deploy(f"v{version}")
+    assert r.returncode != 0
+    assert host.health_urls == {"http://127.0.0.1:9901/health"}
+    calls = host.calls()
+    assert host.watchdog_installs == ["v1.2.2"]
+    last_up = max(i for i, c in enumerate(calls) if c.endswith("up -d --no-build"))
+    assert calls.index("systemctl installed from v1.2.2") > last_up
+
+
+def test_failed_watchdog_restart_after_a_put_back_is_loud(host: Host) -> None:
+    host.ship("1.2.2")
+    host.publish("1.2.3")
+    host.set(unhealthy=["1.2.3"])
+    r = host.deploy("v1.2.3", WATCHDOG_RC="1")
+    assert r.returncode != 0 and "v1.2.2 runs again" in r.stderr
+    assert "WATCHDOG WAS NOT RESTARTED" in r.stderr
+
+
+def test_put_back_leaves_the_watchdog_alone_when_told_to_or_without_a_release(host: Host) -> None:
+    host.publish("1.2.2")
+    host.set(unhealthy=["1.2.2", "1.2.3"])
+    assert host.deploy("v1.2.2").returncode != 0  # first deploy: the installed one is not ours
+    host.set(unhealthy=["1.2.3"])
+    assert host.deploy("v1.2.2", COACH_SKIP_WATCHDOG="1").returncode == 0
+    host.publish("1.2.3")
+    r = host.deploy("v1.2.3", COACH_SKIP_WATCHDOG="1")
+    assert r.returncode != 0 and "NOT RESTARTED" not in r.stderr
+    assert not any(c.startswith("systemctl") for c in host.calls())
 
 
 def test_old_health_answer_is_waited_out(host: Host) -> None:

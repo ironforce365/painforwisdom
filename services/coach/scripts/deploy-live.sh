@@ -19,8 +19,9 @@
 #   6. up -d --no-build; /health must answer this version; 10 s later every service must
 #      be running.
 #   7. Move `current`, append to `history`, install the watchdog, clean up.
-#   On failure after step 6 began, the release `current` names is started again. Every
-#   failure exits non-zero and leaves `current` and `history` as they were.
+#   On failure after step 6 began, the release `current` names is started again and its
+#   watchdog restarted. Every failure exits non-zero and leaves `current` and `history`
+#   as they were.
 #
 # --rollback deploys the newest version in `history` that is neither `current` nor marked
 # abandoned, through the same steps. No network when its images are still here (three
@@ -267,6 +268,13 @@ services_running() {
   [ -z "$dead" ] || { echo "FAIL: not running:$dead" >&2; return 1; }
 }
 
+# Installs and restarts the watchdog of the release `current` names. fd 9 is the deploy lock.
+install_watchdog() {
+  [ "${COACH_SKIP_WATCHDOG:-}" != 1 ] || return 0
+  echo "==> install the watchdog of $(readlink "$RELEASES_DIR/current")"
+  bash "$RELEASES_DIR/current/scripts/install-watchdog.sh" 9>&-
+}
+
 # After a failed start: say what runs now, and start the release `current` names again.
 put_back() {
   local target
@@ -291,6 +299,10 @@ put_back() {
       echo "FAIL: $TAG was not deployed, and $CURRENT did not come back healthy. THE COACH MAY BE DOWN." >&2
     fi
   fi
+  # The containers were started with the env file as it is now; the running watchdog still has
+  # the one of its last start. After a port change it would restart a healthy agent.
+  [ -z "$CURRENT" ] || install_watchdog >&2 \
+    || echo "FAIL: the WATCHDOG WAS NOT RESTARTED and may probe an old port. Fix the cause and run $RELEASES_DIR/current/scripts/install-watchdog.sh" >&2
 }
 
 on_exit() {
@@ -399,10 +411,7 @@ main() {
   echo "$TAG" >> "$RELEASES_DIR/history"
   echo "==> $TAG is live"
 
-  if [ "${COACH_SKIP_WATCHDOG:-}" != 1 ]; then
-    echo "==> install the watchdog of $TAG"
-    bash "$RELEASES_DIR/current/scripts/install-watchdog.sh" 9>&- || watchdog_ok=0
-  fi
+  install_watchdog || watchdog_ok=0
   echo "==> clean up, keeping the last $KEEP_VERSIONS versions"
   clean_up || echo "WARN: clean-up did not finish; the deploy is not affected" >&2
   compose "$FOLDER" ps || true

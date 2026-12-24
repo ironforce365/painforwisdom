@@ -68,6 +68,8 @@ branch.
   `~/.coach-releases/current/scripts/coach-compose.sh ps`.
 - **`WATCHDOG WAS NOT INSTALLED`:** the new version is live but nothing heals it. Fix the cause, then
   `~/.coach-releases/current/scripts/install-watchdog.sh`.
+- **`WATCHDOG WAS NOT RESTARTED`:** the deploy failed and the watchdog may probe an old port. The same
+  command, once the cause is fixed.
 - **Any other deploy failure:** the table under "Deploy a published version" in `RELEASE.md`.
 - **gh release failure:** non-fatal; the script prints the command to publish later.
 

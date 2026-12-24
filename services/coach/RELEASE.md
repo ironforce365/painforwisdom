@@ -158,6 +158,7 @@ services/coach/scripts/deploy-live.sh vX.Y.Z
 | `... did not come back healthy. THE COACH MAY BE DOWN.` | possibly nothing | `coach-compose.sh ps` and `logs`, then deploy a version that worked. |
 | `vX.Y.Z is the current release and it does not run correctly` | the broken version | `deploy-live.sh --rollback` |
 | `there is no earlier release here to put back` | possibly the failed version | The [way back](#way-back-from-the-first-ship) of the first ship. |
+| `the WATCHDOG WAS NOT RESTARTED` (after one of the failures above) | as that failure says, with a watchdog that may probe an old port and restart a healthy agent | Fix the cause, then `~/.coach-releases/current/scripts/install-watchdog.sh`. |
 | `its WATCHDOG WAS NOT INSTALLED` | the new version, with no working watchdog | Fix the cause, then `~/.coach-releases/current/scripts/install-watchdog.sh`. |
 
 Missing volumes are refused because compose would create empty ones, and the coach would have no
@@ -170,9 +171,10 @@ names the default release folder and env file, so do not change `COACH_RELEASES_
 One setting may change in production: `COACH_AGENT_PORT`, the agent's port on the host (default 8800,
 which the commands in this file use). Set it in the env file, as a plain `COACH_AGENT_PORT=9000` line
 with no comment after it, and deploy. Compose, the deploy's health check and the watchdog all take it
-from there; other callers of the agent, such as the follow-along connector, must be changed by hand. A
-value exported only in the shell is for throwaway stacks: it wins over the env file for the deploy, but
-the systemd watchdog never sees it and would restart a healthy agent.
+from there. The watchdog reads it only when it starts, so a deploy restarts it, also one that fails after
+it started containers. Other callers of the agent, such as the follow-along connector, must be changed
+by hand. A value exported only in the shell is for throwaway stacks: it wins over the env file for the
+deploy, but the systemd watchdog never sees it and would restart a healthy agent.
 
 ## Roll back
 

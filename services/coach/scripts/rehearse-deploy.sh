@@ -90,7 +90,7 @@ export COACH_ENV_FILE="$LIVE/.env.coach"
 export COACH_IMAGE_REPO="127.0.0.1:$REGISTRY_PORT/$PROJECT"
 export COACH_MONITOR_PORT
 AGENT_HEALTH_URL="http://127.0.0.1:$COACH_AGENT_PORT/health"  # not exported: for the checks here
-export COACH_SKIP_WATCHDOG=1  # emptied by first_deploy
+export COACH_SKIP_WATCHDOG=1  # emptied by first_deploy and in step 6
 # For watchdog cycles. Nothing listens on port 1, so a cycle that probes sees a dead agent.
 export COACH_BOT_CONTAINER="$PROJECT-telegram-bot-1"
 export COACH_AGENT_DEEP_URL="http://127.0.0.1:1/health/deep"
@@ -350,15 +350,18 @@ OLD_IMAGES="$(old_images)"
 check_runs_old_scheme
 pass
 
+check_watchdog_restarted() {  # <call count before>: by install-watchdog.sh, once
+  [ "$(calls_after "$1" | grep '^systemctl')" = "$(printf 'systemctl --user %s\n' \
+      daemon-reload "enable $UNIT" "restart $UNIT" "is-active --quiet $UNIT")" ] \
+    || fail "unexpected systemctl calls:"$'\n'"$(calls_after "$1")"
+}
 first_deploy() {  # <vX.Y.Z>: over the old scheme, with the watchdog
   local before
   before="$(calls_count)"
   COACH_SKIP_WATCHDOG='' deploy ok "$1"
   check_runs "$1"
   cmp "$COACH_DIR/systemd/$UNIT" "$UNITS/$UNIT" || fail "the new unit is not installed"
-  [ "$(calls_after "$before" | grep '^systemctl')" = "$(printf 'systemctl --user %s\n' \
-      daemon-reload "enable $UNIT" "restart $UNIT" "is-active --quiet $UNIT")" ] \
-    || fail "unexpected systemctl calls:"$'\n'"$(calls_after "$before")"
+  check_watchdog_restarted "$before"
 }
 
 step "2/9 first deploy over the old scheme: data intact, new watchdog unit enabled and restarted"
@@ -416,10 +419,12 @@ output_has "cannot pull $COACH_IMAGE_REPO:v0.0.9"
 check_runs v0.0.1
 pass
 
-step "6/9 a version whose /health never answers fails, v0.0.1 runs again"
+step "6/9 a version whose /health never answers fails, v0.0.1 runs again with its watchdog restarted"
 history="$(cat "$COACH_RELEASES_DIR/history")"
 echo 0.0.3 > "$SILENT"
-deploy fails v0.0.3
+before="$(calls_count)"
+COACH_SKIP_WATCHDOG='' deploy fails v0.0.3
+check_watchdog_restarted "$before"
 output_has "wanted version 0.0.3, last got: no answer"
 output_has "v0.0.1 runs again"
 check_runs v0.0.1
