@@ -15,6 +15,8 @@ Layout:
     fetcher.py              # URL → clean text dispatcher
     clusterer.py            # Notion → row selection
     brief_writer.py         # rows → 3 brief files (delegates to v2 PoC)
-    notion_state.py         # mark rows Summarized
+    fetch_attempts.py       # failed fetch days per row, between runs
+    cost_cap.py             # --max-cost-usd: refuses a paid call that could pass the cap
+    notion_state.py         # mark rows Summarized, or not reachable
     notebooklm_publisher.py # Phase 6c MCP publisher
 """
