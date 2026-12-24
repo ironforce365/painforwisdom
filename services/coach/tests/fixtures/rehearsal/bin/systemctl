@@ -1,0 +1,3 @@
+#!/bin/sh
+# First on PATH during a rehearsal: no unit of this machine is ever touched.
+echo "systemctl $*" >> "$REHEARSAL_CALLS"

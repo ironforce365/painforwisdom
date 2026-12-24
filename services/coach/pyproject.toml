@@ -1,7 +1,8 @@
 [project]
 name = "painforwisdom-coach"
-version = "0.1.15"
-requires-python = ">=3.11"
+# Placeholder: the version comes from the release tag.
+version = "0.0.0"
+requires-python = ">=3.11.5"
 dependencies = [
   "claude-agent-sdk>=0.2.189",
   "python-telegram-bot[ext]>=22.0",
@@ -30,6 +31,10 @@ test = [
   "pytest-mock>=3.14",
   "respx>=0.21",
 ]
+
+[tool.uv]
+# The images and CI run Linux x86_64 on Python 3.11; the locked versions do not resolve wider.
+environments = ["sys_platform == 'linux' and platform_machine == 'x86_64' and python_full_version < '3.12'"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

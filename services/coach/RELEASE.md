@@ -1,99 +1,316 @@
 # Coach release process
 
-Same model as Jarvis OS `scripts/shipit.sh`: code reaches `main` only through a
-reviewed PR; shipping cuts a release from a commit already on `origin/main`,
-bumps the version on its own release branch (main is never bumped), and deploys
-from origin.
+A coach release is two versioned images. Pushing the tag `vX.Y.Z` makes GitHub Actions build them
+once and publish them; the host pulls them and starts them. The host builds nothing and runs no git
+for a deploy, and a rollback starts images it still has.
 
-The pipeline has its own release line, `pipeline-vX.Y.Z` tags (`OPERATIONS.md` §9);
-its tags never affect the coach version.
+**Is this the first image-based ship?** If `~/.coach-releases/current` does not exist on the host,
+follow [First ship](#first-ship) instead of "Ship a new version". Its order is strict.
+
+The pipeline has its own release line, `pipeline-vX.Y.Z` tags (`OPERATIONS.md` §9). The two lines
+share no version, no lock and no deployed code.
+
+## Commands
+
+From a clean checkout of `origin/main`:
+
+| To | Run |
+|---|---|
+| Ship a new version | `services/coach/scripts/ship-it.sh` |
+| Deploy a version that is already published | `services/coach/scripts/deploy-live.sh vX.Y.Z` |
+| Go back to the version before | `services/coach/scripts/deploy-live.sh --rollback` |
+| Ask the running coach its version | `curl -fsS http://127.0.0.1:8800/health` |
+| See which release is current | `readlink ~/.coach-releases/current` |
+| Run compose on the deployed release | `~/.coach-releases/current/scripts/coach-compose.sh ps` |
+
+`deploy-live.sh` needs no checkout: `~/.coach-releases/current/scripts/deploy-live.sh` is the same
+script, from the running release.
 
 ## Concepts
 
-- **Tag:** `vX.Y.Z`. The next version derives from the latest `v*` tag, not from
-  `services/coach/pyproject.toml` on main.
-- **Release branch:** `release/X.Y.Z`, one per version, cut from the shipped
-  commit. It carries a single extra commit: the pyproject version bump, which the
-  tag points at. `deploy-live.sh` refuses a tag not reachable from an
-  `origin/release/*` branch (the **G4 gate**).
-- **LIVE_DIR:** a stable checkout the prod stack runs from, decoupled from any
-  dev worktree. Default `$HOME/workspace/painforwisdom-live` (override with
-  `COACH_LIVE_DIR`). Holds the gitignored `services/coach/.env.coach`.
-- **Durable state survives deploys:** vault RAG index, mem0 postgres, user
-  memories (docker volumes), the host allowlist (`COACH_ACCESS_HOST_PATH`,
-  default `/home/gonzalo/.coach-state/access.json`) and the vault bind
-  (`VAULT_HOST_PATH`). The `SessionMap` is in-memory by design — no snapshot.
+- **Tag** `vX.Y.Z`. The next version derives from the latest `v*` tag. `services/coach/pyproject.toml`
+  on main holds the placeholder `0.0.0`.
+- **Release branch** `release/X.Y.Z`, one per version, cut from the shipped commit. Its one extra
+  commit is the version bump, which the tag points at. The publish workflow refuses a tag that is on
+  no `origin/release/*` branch.
+- **Images** `ghcr.io/ironforce365/painforwisdom-coach:vX.Y.Z` and
+  `ghcr.io/ironforce365/painforwisdom-coach-mem0:vX.Y.Z`, public, so the host needs no registry
+  login. A published version is never overwritten. The tag `cache` is for builds only; never deploy it.
+- **Release folder** `~/.coach-releases` (`COACH_RELEASES_DIR`):
+  - `vX.Y.Z/`: `docker-compose.yml`, `scripts/`, `watchdog/` and `systemd/`, copied out of that
+    version's coach image, and `images.env`, the digests of its two images. The coach is started,
+    healed and rolled back by these digests, not by the tag.
+  - `current`: symlink to the running version. It moves only after a healthy deploy.
+  - `history`: one tag per line, added after each successful deploy or rollback.
+  - `deploy.lock`: held during a deploy, and by the watchdog during each of its cycles.
+- **Three versions are kept** on the host: the running one and the two before it. A deploy removes
+  older release folders and their images. The registry keeps every version.
+- **Watchdog**: `painforwisdom-coach-watchdog.service` (systemd `--user`) runs from
+  `~/.coach-releases/current` and heals that release. Each deploy reinstalls and restarts it.
+
+What the host reads, and from where:
+
+| What | Where |
+|---|---|
+| Images | GitHub's container registry, at the first deploy of a version |
+| Compose file, scripts, watchdog, unit | the release folder |
+| Secrets and settings | `~/workspace/painforwisdom-live/services/coach/.env.coach` (`COACH_ENV_FILE`). Gitignored, and the only file a deploy reads in the live checkout. |
+| Vault, corpus, allowlist | bind mounts at `VAULT_HOST_PATH`, `COACH_CORPUS_HOST_PATH` and `COACH_ACCESS_HOST_PATH`, set in the env file as absolute paths |
+| Vault index, state, user memories, Whisper cache | docker volumes `coach_coach_data`, `coach_coach_state`, `coach_mem0_pg_data`, `coach_whisper_cache` |
+
+A deploy or a rollback never removes a volume or a bind mount, and does not undo what is written in
+them. The agent's `SessionMap` is in memory by design: a restart starts new sessions.
 
 ## Ship a new version
 
-Land the change on `main` via PR, then from a clean checkout of `origin/main`:
+Land the change on `main` via PR. `gh` must be installed and logged in. Then, from a clean checkout
+of `origin/main`:
 
 ```bash
-services/coach/scripts/ship-it.sh                  # patch bump (v0.1.15 -> v0.1.16)
-services/coach/scripts/ship-it.sh minor            # or major, or an explicit 0.2.0
+services/coach/scripts/ship-it.sh --dry-run             # print the plan, change nothing
+services/coach/scripts/ship-it.sh                       # patch bump
+services/coach/scripts/ship-it.sh minor                 # or major, or an explicit 0.2.0
 services/coach/scripts/ship-it.sh --base <40-char sha>  # ship that origin/main commit
-services/coach/scripts/ship-it.sh --dry-run        # print the plan, change nothing
 ```
 
-Or the `/coach-ship-it` skill. `ship-it.sh` cuts `release/X.Y.Z`, bumps and tags
-it in a throwaway worktree, pushes branch + tag, publishes a GitHub release with
-the commits since the previous tag (best-effort), runs `deploy-live.sh vX.Y.Z`,
-and sends a Telegram COMPLETE/FAILED alert via `notify_telegram.sh` (reads
-`TELEGRAM_COACH_BOT_TOKEN` + `TELEGRAM_COACH_ALERT_CHAT_ID`; silent no-op if
-unset). Dirty `OPERATION.md`, `ASSUMPTIONS.md`, `.claude/settings.json` and
-`.serena/project.yml` do not block; any other tracked change does.
+Or the `/coach-ship-it` skill. The script:
 
-### One-time: API auth token (first release with `agent/auth.py`)
+1. Cuts `release/X.Y.Z`, bumps and tags it in a throwaway worktree, and pushes branch and tag.
+2. Publishes a GitHub release with the commits since the previous tag (best-effort).
+3. Waits for the `coach-images.yml` run the tag started, which builds, checks and publishes both
+   images. Limits: 300 s to appear, `COACH_SHIPIT_PUBLISH_TIMEOUT_S` (5400 s) to finish.
+4. Runs `deploy-live.sh vX.Y.Z` (next section).
+5. Sends a Telegram COMPLETE or FAILED message through `notify_telegram.sh` (silent when
+   `TELEGRAM_COACH_BOT_TOKEN` or `TELEGRAM_COACH_ALERT_CHAT_ID` is missing; with
+   `COACH_NOTIFY_DRY_RUN=1` it prints the message instead).
 
-From that release on, the agent refuses to start without `COACH_API_TOKEN`, and
-publishes port 8800 only on `127.0.0.1` and the docker bridge address
-(`COACH_AGENT_BRIDGE_IP`, default `172.17.0.1`). `deploy-live.sh` checks both
-before it moves the live checkout or builds anything (`scripts/check-api-token.sh`,
-`scripts/check-bridge-ip.sh`), so a deploy missing either fails early and leaves
-the checkout and the running stack as they were. The check scripts come from the
-checkout you run the deploy from; only the compose file is read from the target
-tag (`git show`). So the first deploy of this release brings the checks with it,
-and a rollback to an older tag passes both checks, because its compose file does
-not mention the variables. Before shipping it:
+Dirty `OPERATION.md`, `ASSUMPTIONS.md`, `.claude/settings.json` and `.serena/project.yml` do not
+block a ship; any other tracked change does. A `--base` commit from before `coach-images.yml` existed
+starts no publish run, so do not ship one.
 
-1. `openssl rand -hex 32` and add `COACH_API_TOKEN=<value>` to
-   `$COACH_LIVE_DIR/services/coach/.env.coach` (gitignored; never commit it).
-2. Bridge address: `ip -4 addr show docker0` should list `172.17.0.1`. If docker0
-   has another address here, add `COACH_AGENT_BRIDGE_IP=<that address>` (plain
-   `KEY=value`) to `.env.coach`. If you miss it, the deploy refuses before
-   changing anything, naming `COACH_AGENT_BRIDGE_IP`; set it and deploy the tag again.
-3. Follow-along (the API's other consumer): Console -> Connectors -> Coach ->
-   Token = the same value, save. The API still running now ignores the header, so
-   setting it first means no gap. If the connector cannot hold a token yet, set it
-   right after step 4 instead; until then its requests get `401` ("the coach
-   refused the token").
-4. Ship as usual (`ship-it.sh` / `/coach-ship-it`). The deploy recreates
-   `coach-agent` (new port binding, token) and the bot (which sends it). It also
-   moves the live checkout, which the pipeline console shares.
-5. Check: `curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:8800/reset`
-   answers `401`; `curl -fsS http://127.0.0.1:8800/health` still answers ok; a
-   Telegram message still gets a reply; the follow-along connector's health check
-   / one question works.
-6. From another machine on the LAN/tailnet, `curl http://<host>:8800/health`
-   should now fail to connect (the port is bound to 127.0.0.1 and docker0 only).
+**Once the tag is pushed, never run `ship-it.sh` again for that version and never delete the tag.**
+If the ship stopped after that, wait for the publish run, then `deploy-live.sh vX.Y.Z`.
 
-The bridge address is still reachable by a LAN host that has a route to it (for
-example one that routes 172.17.0.0/16 via this machine), so the token is the
-protection and the narrow bind is defence in depth.
-
-Rotating the token: change it in `.env.coach`, then
-`docker compose -p coach --env-file .env.coach up -d coach-agent telegram-bot`
-from `$COACH_LIVE_DIR/services/coach`, and update the follow-along connector.
-
-## Deploy an existing tag
+### Check a ship
 
 ```bash
-services/coach/scripts/deploy-live.sh v0.1.16
+curl -fsS http://127.0.0.1:8800/health                  # {"status":"ok","version":"X.Y.Z"}
+~/.coach-releases/current/scripts/coach-compose.sh ps   # every service is running
+systemctl --user is-active painforwisdom-coach-watchdog.service
 ```
 
-Fetches the tag into `COACH_LIVE_DIR`, checks the G4 gate, `docker compose build
-&& up -d` (project `coach`), waits for `/health`. Use this, never `ship-it.sh`,
-when a ship died after its tag was pushed.
+Then compare the published digests with the deployed ones. The publish run writes
+`<image>:vX.Y.Z@sha256:<digest>` for both images to its job summary and its log:
 
-Emergency rollback to a pre-release tag: `DEPLOY_FORCE_LEGACY=1 deploy-live.sh <tag>`.
-`COACH_NOTIFY_DRY_RUN=1` makes the notifier print instead of calling Telegram.
+```bash
+run=$(gh run list --workflow coach-images.yml --event push \
+  --commit "$(git rev-parse 'vX.Y.Z^{commit}')" --json databaseId --jq '.[0].databaseId')
+gh run view "$run" --web        # the job summary, or as text:
+gh run view "$run" --log | grep -oE 'ghcr\.io/[^ ]+@sha256:[0-9a-f]{64}' | sort -u
+cat ~/.coach-releases/current/images.env
+```
+
+Both `sha256:` values must be the same in the two places. If they differ, the host does not run what
+was published: roll back and find out why.
+
+### Rerun a failed publish
+
+Production has not changed: a ship deploys only after the publish run has succeeded.
+
+```bash
+gh run list --workflow coach-images.yml --event push --limit 5   # find the run id
+gh run view <run id> --log-failed                                # why it failed
+gh run rerun <run id>
+gh run watch <run id> --exit-status
+services/coach/scripts/deploy-live.sh vX.Y.Z                      # once it has succeeded
+```
+
+A rerun is safe: an image already published from the same commit is skipped, and one published from
+another commit is refused. A rerun uses the workflow and scripts of the tagged commit, so if those
+are the cause, fix them on `main` and ship a new version.
+
+## Deploy a published version
+
+```bash
+services/coach/scripts/deploy-live.sh vX.Y.Z
+```
+
+1. Takes `deploy.lock`. A watchdog cycle can hold it, so it waits up to 600 s.
+2. Pulls both images by tag and checks their version labels. If the version is still on the host it
+   uses that and needs no network.
+3. Copies the release files out of the coach image into the release folder.
+4. Checks the env file, the API token, the bridge address, the bind mount paths and the four volumes.
+5. Starts the release and waits until `/health` answers this version. 10 s later every service must
+   be running.
+6. Moves `current`, adds to `history`, installs the watchdog and removes old versions.
+
+| The deploy says | What runs now | Do |
+|---|---|---|
+| `cannot pull ...` | what ran before | Check that the publish run succeeded and that both packages are public, then deploy again. |
+| Any other `FAIL` before `start vX.Y.Z` (env file, token, bridge address, relative `*_HOST_PATH`, missing volumes, a tag that gives another digest) | what ran before | Fix what it names and deploy again. |
+| `vX.Y.Z was not deployed. vA.B.C runs again.` | the previous version | Read the `coach-agent` log lines it printed. Ship a fix. |
+| `... did not come back healthy. THE COACH MAY BE DOWN.` | possibly nothing | `coach-compose.sh ps` and `logs`, then deploy a version that worked. |
+| `vX.Y.Z is the current release and it does not run correctly` | the broken version | `deploy-live.sh --rollback` |
+| `there is no earlier release here to put back` | possibly the failed version | The [way back](#way-back-from-the-first-ship) of the first ship. |
+| `its WATCHDOG WAS NOT INSTALLED` | the new version, with no working watchdog | Fix the cause, then `~/.coach-releases/current/scripts/install-watchdog.sh`. |
+
+Missing volumes are refused because compose would create empty ones, and the coach would have no
+memory. `deploy-live.sh vX.Y.Z --init` allows it, for a new installation only.
+
+Settings other than the defaults are for tests and throwaway stacks. The installed watchdog unit
+names the default release folder and env file, so do not change `COACH_RELEASES_DIR` or
+`COACH_ENV_FILE` in production.
+
+## Roll back
+
+```bash
+services/coach/scripts/deploy-live.sh --rollback
+# the same, without a checkout:
+~/.coach-releases/current/scripts/deploy-live.sh --rollback
+```
+
+It deploys the newest version in `history` that is not `current`, through the same steps, and prints
+which one first. It needs no network while the images of that version are on the host. Then check
+`/health` as after a ship.
+
+- Run twice, it returns to where it started. To go further back, name the version:
+  `deploy-live.sh vX.Y.Z`. One that is no longer on the host is pulled again.
+- It refuses when there is no `current` or no other version in `history`. So after the first ship and
+  before the second, the only way back is the [one below](#way-back-from-the-first-ship).
+- Versions up to v0.1.19 have no published images; `deploy-live.sh` cannot deploy them.
+
+## First ship
+
+The first image-based ship replaces the v0.1.19 stack, which was built on the host. Follow the order.
+Steps marked **Owner** need the owner's account or decision. Run the commands on the production host,
+from a clean checkout of `origin/main` that is not the live checkout.
+
+1. **No pipeline ship at or above this feature's merge before this first coach ship has succeeded.**
+   The installed watchdog still reads the live checkout's compose file. A pipeline ship would put the
+   new file there, and every heal would fail for lack of `COACH_IMAGE`. If a pipeline ship is urgent,
+   pin it to the commit before the merge:
+
+   ```bash
+   merge=$(git log --first-parent --diff-filter=A --format=%H origin/main -- services/coach/docker-compose.build.yml | tail -1)
+   pipeline/scripts/shipit.sh --base "$(git rev-parse "$merge^")"
+   ```
+
+   After the first coach ship, a pipeline ship above the merge is safe, but it closes the way back
+   below, because the old watchdog runs its code and compose file from the live checkout. Do it only
+   once the new release has proved itself.
+2. Save the way back, both files, and the volumes' creation dates for step 7. The deploy replaces the
+   installed unit, so it cannot be saved later.
+
+   ```bash
+   git show v0.1.19:services/coach/docker-compose.yml > ~/coach-v0.1.19-compose.yml
+   cp ~/.config/systemd/user/painforwisdom-coach-watchdog.service ~/coach-v0.1.19-watchdog.service
+   grep ExecStart ~/coach-v0.1.19-watchdog.service   # must name painforwisdom-live, not .coach-releases
+   docker volume inspect --format '{{.Name}} {{.CreatedAt}}' \
+     coach_coach_data coach_coach_state coach_mem0_pg_data coach_whisper_cache > ~/coach-v0.1.19-volumes.txt
+   ```
+
+   Do not prune images: `coach-coach-agent`, `coach-telegram-bot`, `coach-monitor` and
+   `coach-mem0-api` are the v0.1.19 build. The new images need about 14 GB more on the docker disk,
+   and a download of about 4.3 GB: check `df -h` first.
+3. **Owner:** in the organisation's package settings on GitHub, allow public container packages.
+4. Stop the old watchdog, which does not know the deploy lock:
+
+   ```bash
+   systemctl --user stop painforwisdom-coach-watchdog.service
+   ```
+
+   Nothing heals the coach until step 5 has finished. If you stop here for a while, or the ship fails
+   before it starts the new release, start the watchdog again with `systemctl --user start` and the
+   same name, and stop it again before the next attempt.
+5. Ship. The new version is published and the deploy pulls it.
+
+   ```bash
+   services/coach/scripts/ship-it.sh --dry-run
+   services/coach/scripts/ship-it.sh
+   ```
+
+   If the publish run fails, see [Rerun a failed publish](#rerun-a-failed-publish).
+6. Only if the deploy says that an image cannot be pulled. Production has not changed.
+   1. **Owner:** set both packages, `painforwisdom-coach` and `painforwisdom-coach-mem0`, to public in
+      their package settings. This cannot be undone.
+   2. Check that they can be pulled without a login, then deploy. Do not run the ship again.
+
+      ```bash
+      docker logout ghcr.io
+      docker pull ghcr.io/ironforce365/painforwisdom-coach:vX.Y.Z
+      docker pull ghcr.io/ironforce365/painforwisdom-coach-mem0:vX.Y.Z
+      services/coach/scripts/deploy-live.sh vX.Y.Z
+      ```
+7. Check, besides [the checks of every ship](#check-a-ship):
+
+   ```bash
+   docker compose ls    # still one project named coach
+   docker volume inspect --format '{{.Name}} {{.CreatedAt}}' \
+     coach_coach_data coach_coach_state coach_mem0_pg_data coach_whisper_cache \
+     | diff ~/coach-v0.1.19-volumes.txt - && echo "same volumes"
+   systemctl --user show -p ActiveState -p ExecStart painforwisdom-coach-watchdog.service
+   ```
+
+   The watchdog must be active and run `.coach-releases/current/watchdog/runner.py`. A Telegram
+   message to the coach must get a reply.
+8. **Owner:** if the host's crontab has coach lines, replace them with those in
+   `services/coach/crontab.example`. Edit with `crontab -e`; loading the example file as a whole would
+   replace every other line.
+
+### Way back from the first ship
+
+It needs no build. The order matters: a running new watchdog would recreate containers on the new
+release's digests.
+
+```bash
+systemctl --user stop painforwisdom-coach-watchdog.service
+docker compose -p coach --env-file ~/workspace/painforwisdom-live/services/coach/.env.coach -f ~/coach-v0.1.19-compose.yml up -d --no-build
+rm -f ~/.coach-releases/current
+cp ~/coach-v0.1.19-watchdog.service ~/.config/systemd/user/painforwisdom-coach-watchdog.service
+systemctl --user daemon-reload
+systemctl --user start painforwisdom-coach-watchdog.service
+```
+
+- `rm` removes the symlink only. If it stayed, the next failed deploy would put the abandoned release
+  back.
+- v0.1.19 answers `/health` with `{"status":"ok"}` and no version.
+- It is the same when the first deploy failed before the new watchdog was installed.
+- It works only while the live checkout is below this feature's merge (step 1).
+- The next attempt starts again from step 2. If its version is already published, step 5 is
+  `deploy-live.sh vX.Y.Z` instead of the ship.
+
+The CI job `coach deploy rehearsal` runs this sequence on a throwaway stack: the function `way_back`
+in `services/coach/scripts/rehearse-deploy.sh`. Change both together.
+
+## API token
+
+The agent refuses to start without `COACH_API_TOKEN`, and publishes port 8800 only on `127.0.0.1` and
+the docker bridge address (`COACH_AGENT_BRIDGE_IP`, default `172.17.0.1`). `deploy-live.sh` checks
+both before it starts anything (`scripts/check-api-token.sh`, `scripts/check-bridge-ip.sh`), so a
+deploy that misses either leaves the running stack as it was.
+
+Set up once per host. `.env.coach` is
+`~/workspace/painforwisdom-live/services/coach/.env.coach`:
+
+1. `openssl rand -hex 32` and add `COACH_API_TOKEN=<value>` to `.env.coach` (gitignored; never commit
+   it).
+2. Bridge address: `ip -4 addr show docker0` should list `172.17.0.1`. If docker0 has another address
+   here, add `COACH_AGENT_BRIDGE_IP=<that address>` (plain `KEY=value`) to `.env.coach`.
+3. Follow-along (the API's other consumer): Console -> Connectors -> Coach -> Token = the same value,
+   save. Until then its requests get `401` ("the coach refused the token").
+4. Deploy.
+5. Check: `curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:8800/reset` answers
+   `401`; `curl -fsS http://127.0.0.1:8800/health` still answers ok; a Telegram message still gets a
+   reply; the follow-along connector's health check / one question works.
+6. From another machine on the LAN/tailnet, `curl http://<host>:8800/health` should fail to connect
+   (the port is bound to 127.0.0.1 and docker0 only).
+
+The bridge address is still reachable by a LAN host that has a route to it (for example one that
+routes 172.17.0.0/16 via this machine), so the token is the protection and the narrow bind is defence
+in depth.
+
+Rotating the token: change it in `.env.coach`, then update the follow-along connector and run
+
+```bash
+~/.coach-releases/current/scripts/coach-compose.sh up -d --no-build coach-agent telegram-bot
+```

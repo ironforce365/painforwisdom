@@ -202,7 +202,7 @@ The Telegram message uses the **direct audio CDN URL** (`audio_url` field return
 
 `TELEGRAM_DAILY_SUMMARY_CHAT_ID` in `.env` routes daily-summarizer messages to a dedicated channel (`daily_summary` = `-1003515954802`), so the main `content_pipeline` chat stays focused on per-transcript pipeline progress. If unset, daily messages fall back to `TELEGRAM_CHAT_ID`. The bot must be a member of the channel with post permission before this works.
 
-Unit files: source in `pipeline/systemd/`, installed to `~/.config/systemd/user/` by `pipeline/scripts/install-pipeline-units.sh`. Both units run code from the tag-pinned `~/workspace/painforwisdom-live` (moved by a pipeline or coach ship) with `PAINFORWISDOM_STATE_ROOT` = dev folder, so `.env`, `books/`, `briefs/`, `reports/` and vault reads stay there.
+Unit files: source in `pipeline/systemd/`, installed to `~/.config/systemd/user/` by `pipeline/scripts/install-pipeline-units.sh`. Both units run code from the tag-pinned `~/workspace/painforwisdom-live` (moved by a pipeline ship) with `PAINFORWISDOM_STATE_ROOT` = dev folder, so `.env`, `books/`, `briefs/`, `reports/` and vault reads stay there.
 
 ### Inspect
 
@@ -281,7 +281,7 @@ python -m pipeline.ui --profile sandbox --inbox /path/to/inbox
 # open http://127.0.0.1:8820
 ```
 
-- Header shows running version next to logo: nearest git tag of the checkout (`pipeline-vX.Y.Z` or coach `vX.Y.Z`), read at server start. Beside it: the nearest `pipeline-v*` tag and how many pipeline commits on `origin/main` it lacks (coach-only and `docs/`-only commits not counted; `origin` fetched at most every 5 min; `?` when the fetch fails; amber when not 0). Amber means merged fixes are not live: ship.
+- Header shows running version next to logo: nearest git tag of the checkout, read at server start: `pipeline-vX.Y.Z` in prod (a coach `vX.Y.Z` only while the live checkout is still on a coach tag from before the coach shipped as images). Beside it: the nearest `pipeline-v*` tag and how many pipeline commits on `origin/main` it lacks (coach-only and `docs/`-only commits not counted; `origin` fetched at most every 5 min; `?` when the fetch fails; amber when not 0). Amber means merged fixes are not live: ship.
 - Host is always `127.0.0.1`; port `--port` / `PIPELINE_UI_PORT` (default `8820`).
 - Inbox: `--inbox` / `PIPELINE_UI_INBOX` (default `$STATE_ROOT/inbox`). Drop `.txt` transcripts or videos
   (`.mp4 .mov .mkv .webm .m4v .avi`) there; they appear in the play-button popup.
@@ -315,9 +315,11 @@ Prod runs as `painforwisdom-console.service` (systemd `--user`, `--profile prod`
 
 **Ship the pipeline:** `pipeline/scripts/shipit.sh [patch|minor|major|X.Y.Z] [--base <40-char sha>] [--dry-run]`. Tags `pipeline-vX.Y.Z` on an `origin/main` commit (no release branch, nothing bumped), pushes it, prints the PR titles it releases, publishes a GitHub release, deploys, notifies Telegram. Never builds, restarts or health-checks the coach. After a failed deploy, rerun `pipeline/scripts/deploy-live.sh <tag>`, not the ship; it refuses a tag not reachable from `origin/main`.
 
-Both lines deploy the console, because both move the same checkout: `deploy-live.sh` (pipeline, or coach after its health check) runs `pipeline/scripts/install-pipeline-units.sh --no-restart` from the new tag, restarts the service and waits up to 30 s for `GET http://127.0.0.1:8820/api/graph` to return 200. A coach ship therefore also moves pipeline code. A pipeline ship moves the checkout the coach watchdog composes from, while coach images stay as built.
+Only a pipeline ship moves the live checkout and deploys the console: `pipeline/scripts/deploy-live.sh` runs `pipeline/scripts/install-pipeline-units.sh --no-restart` from the new tag, restarts the service and waits up to 30 s for `GET http://127.0.0.1:8820/api/graph` to return 200. A coach ship pulls images into its own release folder and touches neither (`services/coach/RELEASE.md`). All a coach deploy still reads in the live checkout is the gitignored `services/coach/.env.coach`.
 
-Deploys refuse with `pipeline run <run_id> active; retry after it ends` while a run in `<live>/processed/` is active with a live pid, because agent prompts are read from disk at node time. Retry the same `deploy-live.sh <tag>` after it ends. `DEPLOY_IGNORE_ACTIVE_RUN=1` overrides. A restart alone never kills a run (`KillMode=process`).
+**Until the first image-based coach ship has succeeded** (`~/.coach-releases/current` exists), pin every pipeline ship below the merge of the coach image change: the installed coach watchdog still reads the live checkout's compose file. Command and reason: "First ship" step 1 in `services/coach/RELEASE.md`.
+
+Pipeline deploys refuse with `pipeline run <run_id> active; retry after it ends` while a run in `<live>/processed/` is active with a live pid, because agent prompts are read from disk at node time. Retry the same `pipeline/scripts/deploy-live.sh <tag>` after it ends. `DEPLOY_IGNORE_ACTIVE_RUN=1` overrides. A restart alone never kills a run (`KillMode=process`).
 
 **Before the first install, stop the hand-started console.** It holds port 8820, so the service could not bind and the deploy's health check would pass against the old process. Its runs are detached, so killing the server does not kill them:
 
@@ -332,7 +334,7 @@ journalctl --user -u painforwisdom-console.service -n 200 --no-pager
 pipeline/scripts/install-pipeline-units.sh --dry-run   # print the plan and rendered unit, touch nothing
 ```
 
-The installer takes `--dry-run`, `--unit-dir <dir>` (writes there, skips systemctl) and `--no-restart`, plus the path overrides `PFW_LIVE_DIR`, `PFW_STATE_ROOT`, `PFW_PYTHON`. A rollback to a tag older than this unit keeps the installed unit; if that tag lacks the installer or `pipeline/ui`, the console step fails, with the coach already up on that tag.
+The installer takes `--dry-run`, `--unit-dir <dir>` (writes there, skips systemctl) and `--no-restart`, plus the path overrides `PFW_LIVE_DIR`, `PFW_STATE_ROOT`, `PFW_PYTHON`. A rollback to a tag older than this unit keeps the installed unit; if that tag lacks the installer or `pipeline/ui`, the console step fails, with the live checkout already on that tag.
 
 ### Publishing
 

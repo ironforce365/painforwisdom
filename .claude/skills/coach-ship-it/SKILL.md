@@ -1,55 +1,80 @@
 ---
 name: coach-ship-it
-description: Ship a new coach version — cut release/X.Y.Z from merged origin/main, bump + tag vX.Y.Z on it, push, publish a GitHub release, deploy to the live docker stack via services/coach/scripts/ship-it.sh, notify Telegram. Use when the user says "ship the coach", "ship coach vX.Y.Z", "release the coach", "cut a coach release", or "deploy a new coach tag".
+description: Ship a new coach version — cut release/X.Y.Z from merged origin/main, bump + tag vX.Y.Z on it, push, wait until GitHub Actions has published the images, then pull and start them on the host via services/coach/scripts/ship-it.sh, notify Telegram. Also says how to deploy a published version and how to roll back. Use when the user says "ship the coach", "ship coach vX.Y.Z", "release the coach", "cut a coach release", "deploy a new coach tag", or "roll back the coach".
 ---
 
 # coach-ship-it
 
 Wrapper around `services/coach/scripts/ship-it.sh` (process: `services/coach/RELEASE.md`).
-Same method as Jarvis OS `scripts/shipit.sh`.
+The host pulls published images and builds nothing.
 
-Do NOT use to deploy an *existing* tag — run `services/coach/scripts/deploy-live.sh <tag>` directly.
+| To | Run, from the repo root |
+|---|---|
+| Ship a new version | `services/coach/scripts/ship-it.sh [bump] [--base <40-char sha>]` |
+| Deploy a version that is already published | `services/coach/scripts/deploy-live.sh vX.Y.Z` |
+| Go back to the version before | `services/coach/scripts/deploy-live.sh --rollback` |
+
+The rest of this file is about the first. The other two restart the live coach as well: confirm first.
 
 ## Argument: optional `patch` (default) | `minor` | `major` | `X.Y.Z`
 
-The version derives from the latest `v*` tag; main's pyproject is never bumped.
+The version derives from the latest `v*` tag; main's pyproject holds the placeholder `0.0.0`.
 
 ## Pre-flight
 
-1. The code must already be merged to `main`. Run from the dev checkout at
-   `origin/main` (`git pull --ff-only`), or pass `--base <40-char sha>` of an
-   `origin/main` commit.
-2. Show the plan: `services/coach/scripts/ship-it.sh --dry-run [bump]`.
-3. **Confirm.** "About to ship `<tag>` (branch `release/X.Y.Z`), rebuild/restart
-   the live coach stack and restart the pipeline console. Confirm?" — wait for an
-   explicit yes. It pushes a branch and tag to origin and restarts live containers
-   and `painforwisdom-console.service`.
-4. **First ship with the console unit only:** stop the hand-started console first
-   (`OPERATIONS.md` §9).
+1. **First image-based ship?** If `~/.coach-releases/current` does not exist on the host, stop and
+   follow "First ship" in `services/coach/RELEASE.md`: it has a strict order and owner steps.
+2. The code must already be merged to `main`. Run from the dev checkout at `origin/main`
+   (`git pull --ff-only`), or pass `--base <40-char sha>` of an `origin/main` commit.
+   `gh auth status` must be logged in.
+3. Show the plan: `services/coach/scripts/ship-it.sh --dry-run [bump]`.
+4. **Confirm.** "About to ship `<tag>` (branch `release/X.Y.Z`): push it, let GitHub Actions publish
+   the images, then pull them and restart the live coach stack. Confirm?" — wait for an explicit yes.
 
 ## Execution
 
 ```bash
-/home/gonzalo/workspace/painforwisdom/painforwisdom/services/coach/scripts/ship-it.sh [bump] [--base <sha>]
+services/coach/scripts/ship-it.sh [bump] [--base <40-char sha>]
 ```
 
-First turn after the restart is ~55s (cold reranker, once per process); the bot's
-180s read timeout covers it.
+Run it in the background: it waits up to 90 minutes for the publish run. In order:
+
+1. Tag: release branch, version bump, tag, push, GitHub release.
+2. Wait for the `coach-images.yml` run of that tag. No success, no deploy.
+3. Pull: `deploy-live.sh` pulls both images and prepares `~/.coach-releases/vX.Y.Z`.
+4. Health: it starts them and waits until `/health` answers the new version and every service runs.
+5. `~/.coach-releases/current` moves to the new version, and the watchdog restarts from it.
+
+First turn after the restart is ~55s (cold reranker, once per process); the bot's 240s limit
+covers it.
 
 ## Error handling
 
-- **Refused before pushing** (dirty tree, HEAD not origin/main, tag/branch exists,
-  lock held): relay the message; nothing was published.
-- **Deploy failure:** branch and tag are already on origin; do NOT delete them and
-  never rerun ship-it. Fix the cause, then `deploy-live.sh <tag>`.
-- **`pipeline run <run_id> active; retry after it ends`:** a deploy failure before
-  the checkout; the live stack is untouched. Wait for the run, then `deploy-live.sh <tag>`.
-  `DEPLOY_IGNORE_ACTIVE_RUN=1` overrides and gives that run mixed-version prompts.
-- **`FAIL: console timeout`:** the coach is already up on the tag. Read
-  `journalctl --user -u painforwisdom-console.service -n 50`, fix, then `deploy-live.sh <tag>`.
+Once the tag is pushed, never run `ship-it.sh` again for that version and never delete the tag or the
+branch.
+
+- **Refused before pushing** (dirty tree, HEAD not origin/main, `gh` missing or logged out, tag/branch
+  exists, lock held): relay the message; nothing was published.
+- **Publish failed or timed out:** nothing was deployed, production has not changed. Read the run the
+  script printed. If it failed, `gh run rerun <id>`; if it still runs, wait. Once it has succeeded,
+  `deploy-live.sh <tag>`. If the tagged code is the cause, fix it on main and ship a new version.
+- **`cannot pull <image>`:** production has not changed. The version is unpublished (check the run) or
+  a package is not public (an owner step, "First ship" step 6 in `RELEASE.md`). Then
+  `deploy-live.sh <tag>`.
+- **`<tag> was not deployed. <previous> runs again.`:** the new version did not start correctly and
+  the deploy put the previous one back. Report the `coach-agent` log lines it printed. The fix is a
+  new version, or `deploy-live.sh <tag>` when the cause was on the host.
+- **`THE COACH MAY BE DOWN`:** report at once, with
+  `~/.coach-releases/current/scripts/coach-compose.sh ps`.
+- **`WATCHDOG WAS NOT INSTALLED`:** the new version is live but nothing heals it. Fix the cause, then
+  `~/.coach-releases/current/scripts/install-watchdog.sh`.
+- **Any other deploy failure:** the table under "Deploy a published version" in `RELEASE.md`.
 - **gh release failure:** non-fatal; the script prints the command to publish later.
 
 ## Post-run
 
-Surface the tag shipped, the release page, the `deploy-live.sh` coach and console
-health results, and `docker compose -p coach ps`.
+1. `curl -fsS http://127.0.0.1:8800/health` answers the new version.
+2. Compare the digests in the publish run's summary with `~/.coach-releases/current/images.env`; both
+   must match (commands: "Check a ship" in `RELEASE.md`).
+3. Surface the tag shipped, the release page, the health answer, the digest comparison and
+   `~/.coach-releases/current/scripts/coach-compose.sh ps`.
