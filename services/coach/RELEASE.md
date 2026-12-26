@@ -143,8 +143,9 @@ services/coach/scripts/deploy-live.sh vX.Y.Z
 2. Pulls both images by tag and checks their version labels. If the version is still on the host it
    uses that and needs no network.
 3. Copies the release files out of the coach image into the release folder.
-4. Checks the env file, the API token, the bridge address, the bind mounts (absolute paths, and the
-   vault, corpus and allowlist exist), the agent port and the four volumes.
+4. Checks the env file ([its lines](#lines-of-the-env-file)), the API token, the bridge address, the
+   bind mounts (absolute paths, and the vault, corpus and allowlist exist), the agent port (one, and
+   free or held by the running agent) and the four volumes. A refusal names the variable, never its value.
 5. Starts the release and waits until `/health` answers this version. 10 s later every service must
    be running.
 6. Moves `current`, adds to `history`, installs the watchdog and removes old versions.
@@ -153,10 +154,13 @@ services/coach/scripts/deploy-live.sh vX.Y.Z
 |---|---|---|
 | `cannot pull ...` | what ran before | Check that the publish run succeeded and that both packages are public, then deploy again. |
 | Any other `FAIL` before `start vX.Y.Z` (env file, token, bridge address, missing volumes, a tag that gives another digest) | what ran before | Fix what it names and deploy again. |
-| `a *_HOST_PATH in ... is a relative path` or `<NAME>_HOST_PATH is '...', which is not an existing directory` (or `regular file`) | what ran before | Correct that path in the env file, or restore what is missing there, and deploy again. Docker would have mounted an empty directory: an empty vault or allowlist. `--init` does not allow it either. |
+| `line N of ...: docker compose and systemd (the watchdog) do not read the same usable value for <NAME>` | what ran before | Write that line in the [accepted form](#lines-of-the-env-file) and deploy again. |
+| `docker compose cannot read ...` or `systemd cannot read ...` (the env file) | what ran before | Correct that line. If it is the last one, look for a quote left open above it. |
+| `a *_HOST_PATH in ... is a relative path` or `<NAME>_HOST_PATH does not name an existing directory` (or `regular file`) | what ran before | Correct that path in the env file, or restore what is missing there, and deploy again. Docker would have mounted an empty directory: an empty vault or allowlist. `--init` does not allow it either. |
 | `cannot tell the one host port of coach-agent` | what ran before | Set `COACH_AGENT_PORT` to one port number, or remove it, and deploy again. |
+| `COACH_AGENT_PORT is also the port of the service ...`, `the port in COACH_AGENT_PORT is already published by the container ...` or `something other than the current coach-agent already listens on the port in COACH_AGENT_PORT` | what ran before | Set `COACH_AGENT_PORT` to a free port, or stop what holds it (`sudo ss -ltnp` shows it), and deploy again. |
 | `vX.Y.Z was not deployed. vA.B.C runs again.` | the previous version | Read the `coach-agent` log lines it printed. Ship a fix. |
-| `... did not come back healthy. THE COACH MAY BE DOWN.` | possibly nothing | `coach-compose.sh ps` and `logs`, then deploy a version that worked. |
+| `... did not come back healthy. THE COACH MAY BE DOWN.` | possibly nothing | `coach-compose.sh ps` and `logs`, then deploy a version that worked. If both versions failed for the same reason, such as a port already in use, a mount that fails or a missing setting, the env file or the host is at fault: every version reads that file, so another version does not help. Correct it, then deploy the version that ran before. |
 | `vX.Y.Z is the current release and it does not run correctly` | the broken version | `deploy-live.sh --rollback` |
 | `there is no earlier release here to put back` | possibly the failed version | The [way back](#way-back-from-the-first-ship) of the first ship. |
 | `the WATCHDOG WAS NOT RESTARTED` (after one of the failures above) | as that failure says, with a watchdog that may probe an old port and restart a healthy agent | Fix the cause, then `~/.coach-releases/current/scripts/install-watchdog.sh`. |
@@ -171,11 +175,44 @@ names the default release folder and env file, so do not change `COACH_RELEASES_
 
 One setting may change in production: `COACH_AGENT_PORT`, the agent's port on the host (default 8800,
 which the commands in this file use). Set it in the env file, as a plain `COACH_AGENT_PORT=9000` line
-with no comment after it, and deploy. Compose, the deploy's health check and the watchdog all take it
-from there. The watchdog reads it only when it starts, so a deploy restarts it, also one that fails after
-it started containers. Other callers of the agent, such as the follow-along connector, must be changed
-by hand. A value exported only in the shell is for throwaway stacks: it wins over the env file for the
-deploy, but the systemd watchdog never sees it and would restart a healthy agent.
+([accepted form](#lines-of-the-env-file)), and deploy. Compose, the deploy's health check and the
+watchdog all take it from there. The watchdog reads it only when it starts, so a deploy restarts it, also
+one that fails after it started containers. Other callers of the agent, such as the follow-along
+connector, must be changed by hand. A value exported only in the shell is for throwaway stacks: it wins
+over the env file for the deploy, but the systemd watchdog never sees it and would restart a healthy agent.
+
+### Lines of the env file
+
+Two programs read the env file: docker compose at a deploy, and systemd for the watchdog, which passes
+what it read to compose at every heal. They do not read every line the same. `COACH_AGENT_PORT`,
+`COACH_AGENT_BRIDGE_IP` and every `*_HOST_PATH` variable must read the same in both, so write them as:
+
+```
+NAME=value
+```
+
+- Nothing else on the line: no `export`, no `NAME: value`, no comment after the value. A comment goes on
+  a line of its own.
+- The value is bare, or whole in one pair of single or double quotes. Bare: no quotes around a part, no
+  backslash, no `$`, no `#` at its start or after a blank. In double quotes: no `"`, backslash or `$`. In
+  single quotes: no `'` and no backslash. Spaces inside a path are fine in all three.
+- `$HOME` is refused, because systemd does not expand it. Write the path out. `~/` at the start works.
+- Leaving the variable out is fine, and so is `NAME=` for the port and the bridge address, which then
+  take their default. A host path has no default. If a variable has several lines, the last one counts,
+  and every one must have this form.
+- Look above the line too: a quote left open, or a backslash at the end of a line, even of a comment, can
+  swallow the next line.
+
+`deploy-live.sh` refuses any other line before it starts anything (`scripts/check_env_file.py`). It reads
+the file with the installed docker compose and with a port of systemd's parser, and compares the two.
+It checks at a deploy only: after an edit of the env file, deploy, also when the version stays the same.
+
+To check the file on the host at any time, also before the first ship, run this from any checkout of
+this repository other than the live one. It only reads, and prints line numbers and variable names, never a value:
+
+```bash
+git fetch -q origin main && git show origin/main:services/coach/scripts/check_env_file.py | python3 -I - ~/workspace/painforwisdom-live/services/coach/.env.coach
+```
 
 ## Roll back
 
@@ -200,7 +237,8 @@ on the host. Then check `/health` as after a ship.
 
 The first image-based ship replaces the v0.1.19 stack, which was built on the host. Follow the order.
 Steps marked **Owner** need the owner's account or decision. Run the commands on the production host,
-from a clean checkout of `origin/main` that is not the live checkout.
+from a clean checkout of `origin/main` that is not the live checkout. Before step 1, run the
+[check of the env file](#lines-of-the-env-file) and correct every line it names.
 
 1. **No pipeline ship at or above this feature's merge before this first coach ship has succeeded.**
    The installed watchdog still reads the live checkout's compose file. A pipeline ship would put the
@@ -317,7 +355,7 @@ Set up once per host. `.env.coach` is
 1. `openssl rand -hex 32` and add `COACH_API_TOKEN=<value>` to `.env.coach` (gitignored; never commit
    it).
 2. Bridge address: `ip -4 addr show docker0` should list `172.17.0.1`. If docker0 has another address
-   here, add `COACH_AGENT_BRIDGE_IP=<that address>` (plain `KEY=value`) to `.env.coach`.
+   here, add `COACH_AGENT_BRIDGE_IP=<that address>` ([accepted form](#lines-of-the-env-file)) to `.env.coach`.
 3. Follow-along (the API's other consumer): Console -> Connectors -> Coach -> Token = the same value,
    save. Until then its requests get `401` ("the coach refused the token").
 4. Deploy.

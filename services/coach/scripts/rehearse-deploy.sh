@@ -47,7 +47,7 @@ say() { echo "==> [${SECONDS}s] $*"; }
 step() { STEP="$*"; say "step $STEP"; }
 pass() { echo "PASS $STEP"; }
 
-for name in docker curl flock ip python3; do
+for name in docker curl flock ip ss python3; do
   command -v "$name" >/dev/null || fail "'$name' not found"
 done
 existing="$(docker ps -aq --filter "$LABEL" && docker volume ls -q --filter "$LABEL" \
@@ -90,7 +90,7 @@ export COACH_ENV_FILE="$LIVE/.env.coach"
 export COACH_IMAGE_REPO="127.0.0.1:$REGISTRY_PORT/$PROJECT"
 export COACH_MONITOR_PORT
 AGENT_HEALTH_URL="http://127.0.0.1:$COACH_AGENT_PORT/health"  # not exported: for the checks here
-export COACH_SKIP_WATCHDOG=1  # emptied by first_deploy and in step 6
+export COACH_SKIP_WATCHDOG=1  # emptied by first_deploy and in step 7
 # For watchdog cycles. Nothing listens on port 1, so a cycle that probes sees a dead agent.
 export COACH_BOT_CONTAINER="$PROJECT-telegram-bot-1"
 export COACH_AGENT_DEEP_URL="http://127.0.0.1:1/health/deep"
@@ -132,7 +132,7 @@ clean_up() {
     printf 'FAIL: left behind:\n%s\n' "$left" >&2
     [ "$rc" != 0 ] || rc=1
   fi
-  [ "$rc" != 0 ] || echo "==> rehearsal passed: nine steps, ${SECONDS}s, nothing left behind"
+  [ "$rc" != 0 ] || echo "==> rehearsal passed: ten steps, ${SECONDS}s, nothing left behind"
   exit "$rc"
 }
 trap clean_up EXIT
@@ -318,9 +318,9 @@ for n in 1 2 3 4 5 6; do
 done
 [ -z "$(rehearsal_images)" ] || fail "published images are still on this host"
 
-# ---- the nine steps ----------------------------------------------------------------------
+# ---- the ten steps -----------------------------------------------------------------------
 
-step "1/9 old scheme: the v0.1.19 compose file runs, a marker in each volume, way back saved"
+step "1/10 old scheme: the v0.1.19 compose file runs, a marker in each volume, way back saved"
 image_context "$LIVE" "$FIXTURES/v0.1.19/docker-compose.yml"
 # v0.1.19 has its two host ports written in; they alone change, to free ports.
 sed -i "s/:8800:8800\"/:$COACH_AGENT_PORT:8800\"/; s/:8810:8810\"/:$COACH_MONITOR_PORT:8810\"/" \
@@ -364,11 +364,11 @@ first_deploy() {  # <vX.Y.Z>: over the old scheme, with the watchdog
   check_watchdog_restarted "$before"
 }
 
-step "2/9 first deploy over the old scheme: data intact, new watchdog unit enabled and restarted"
+step "2/10 first deploy over the old scheme: data intact, new watchdog unit enabled and restarted"
 first_deploy v0.0.1
 pass
 
-step "3/9 way back to the old scheme in order, the watchdog then recreates nothing, --rollback never goes to the abandoned v0.0.1"
+step "3/10 way back to the old scheme in order, the watchdog then recreates nothing, --rollback never goes to the abandoned v0.0.1"
 before="$(calls_count)"
 way_back
 want="systemctl --user stop $UNIT
@@ -400,7 +400,7 @@ deploy ok v0.0.1
 check_runs v0.0.1
 pass
 
-step "4/9 v0.0.2, then --rollback to v0.0.1 with the registry stopped"
+step "4/10 v0.0.2, then --rollback to v0.0.1 with the registry stopped"
 deploy ok v0.0.2
 check_runs v0.0.2
 docker stop "$REGISTRY" >/dev/null
@@ -411,7 +411,7 @@ docker start "$REGISTRY" >/dev/null
 wait_registry
 pass
 
-step "5/9 a version that is not in the registry is refused, no container changes"
+step "5/10 a version that is not in the registry is refused, no container changes"
 before="$(containers)"
 deploy fails v0.0.9
 output_has "cannot pull $COACH_IMAGE_REPO:v0.0.9"
@@ -419,7 +419,20 @@ output_has "cannot pull $COACH_IMAGE_REPO:v0.0.9"
 check_runs v0.0.1
 pass
 
-step "6/9 a version whose /health never answers fails, v0.0.1 runs again with its watchdog restarted"
+step "6/10 a host path with a comment after it, which only compose strips, is refused, no container changes"
+cp "$COACH_ENV_FILE" "$WORK/env.good"
+sed -i 's|^COACH_ACCESS_HOST_PATH=.*|& # allowlist|' "$COACH_ENV_FILE"
+before="$(containers)"
+deploy fails v0.0.2
+output_has "line $(grep -n '^COACH_ACCESS_HOST_PATH=.* # allowlist$' "$COACH_ENV_FILE" | cut -d: -f1) of $COACH_ENV_FILE"
+output_has "for COACH_ACCESS_HOST_PATH."
+! grep -qF "$WORK/access.json" "$OUT" || fail "the refusal shows the value"
+[ "$(containers)" = "$before" ] || fail "containers changed"
+cp "$WORK/env.good" "$COACH_ENV_FILE"
+check_runs v0.0.1
+pass
+
+step "7/10 a version whose /health never answers fails, v0.0.1 runs again with its watchdog restarted"
 history="$(cat "$COACH_RELEASES_DIR/history")"
 echo 0.0.3 > "$SILENT"
 before="$(calls_count)"
@@ -432,7 +445,7 @@ check_runs v0.0.1
 [ ! -e "$COACH_RELEASES_DIR/v0.0.3" ] || fail "the folder of the failed version is still there"
 pass
 
-step "7/9 exactly three versions remain, the images of the old scheme are still there"
+step "8/10 exactly three versions remain, the images of the old scheme are still there"
 deploy ok v0.0.4
 deploy ok v0.0.5
 check_runs v0.0.5
@@ -446,7 +459,7 @@ sed 's/^/    kept /' <<<"$got"
 [ "$(old_images)" = "$OLD_IMAGES" ] || fail "the images of the old scheme changed"
 pass
 
-step "8/9 the watchdog skips its cycle during a deploy; without one it heals on the deployed digest"
+step "9/10 the watchdog skips its cycle during a deploy; without one it heals on the deployed digest"
 before="$(containers)"
 # A redeploy of the running version changes no container, so any change is the watchdog's.
 bash "$COACH_DIR/scripts/deploy-live.sh" v0.0.5 > "$WORK/background" 2>&1 &
@@ -478,7 +491,7 @@ check_runs v0.0.5
 check_data "the heals"
 pass
 
-step "9/9 a failed redeploy of the running version leaves its release in place, --rollback then works"
+step "10/10 a failed redeploy of the running version leaves its release in place, --rollback then works"
 echo 0.0.5 > "$SILENT"
 deploy fails v0.0.5
 output_has "deploy-live.sh --rollback"
