@@ -17,7 +17,7 @@ StartLimitIntervalSec=2h
 Type=oneshot
 Environment=PAINFORWISDOM_STATE_ROOT=%h/workspace/painforwisdom/painforwisdom
 WorkingDirectory=%h/workspace/painforwisdom-live
-ExecStart=/home/gonzalo/miniconda3/envs/painforwisdom-poc/bin/python -m pipeline.summarize_daily --apply --mcp-publish --max-cost-usd 1.0 --count 3
+ExecStart=/home/gonzalo/miniconda3/envs/painforwisdom-poc/bin/python -m pipeline.summarize_daily --apply --mcp-publish --max-cost-usd 3.0 --count 3
 StandardOutput=journal
 StandardError=journal
 # 3 briefs * up to ~25 min each (LLM synthesis + 15-min audio poll) = ~75 min worst case.
