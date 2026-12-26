@@ -192,7 +192,7 @@ Background automations run via **systemd --user**. `crontab -l` is empty by desi
 
 | Unit | Schedule | What it does |
 |------|----------|--------------|
-| `painforwisdom-daily-brief.timer` → `painforwisdom-daily-brief.service` | Daily 06:00 local | `python -m pipeline.summarize_daily --apply --mcp-publish --max-cost-usd 1.0 --count 3` — picks up to 3 distinct-theme clusters from Notion Research queue → builds 3 briefs at `briefs/<theme>/<date>--<sub-slug>/` → uploads each to NotebookLM → posts 3 Telegram summaries (one per brief) to the `daily_summary` channel with a direct audio-overview link each. |
+| `painforwisdom-daily-brief.timer` → `painforwisdom-daily-brief.service` | Daily 06:00 local | `python -m pipeline.summarize_daily --apply --mcp-publish --max-cost-usd 3.0 --count 3` — picks up to 3 distinct-theme clusters from Notion Research queue → builds 3 briefs at `briefs/<theme>/<date>--<sub-slug>/` → uploads each to NotebookLM → posts 3 Telegram summaries (one per brief) to the `daily_summary` channel with a direct audio-overview link each. |
 
 The `--count` flag (default 3) feeds Gonzalo's 2h commute + 1h run listening window. Each brief gets its own audio overview and its own Telegram message so they queue up in the dedicated `daily_summary` channel.
 
@@ -257,7 +257,7 @@ python -c "import httpx; print(httpx.get('<url>', headers={'User-Agent':'Mozilla
 
 # (c) Re-run skipping that theme so the brief still ships
 /home/gonzalo/miniconda3/envs/painforwisdom-poc/bin/python -m pipeline.summarize_daily \
-  --apply --mcp-publish --max-cost-usd 1.0 --skip-themes <bad-theme>
+  --apply --mcp-publish --max-cost-usd 3.0 --skip-themes <bad-theme>
 ```
 
 After unblocking, re-arm and re-fire:
