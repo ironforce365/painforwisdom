@@ -20,6 +20,7 @@ from typing import Any, Dict, List
 
 from pipeline.llm import call_llm
 from pipeline.runtime import DEEP_MODEL, DEFAULT_MODEL, STATE_ROOT, VAULT_PATH
+from pipeline.summarize_daily.cost_cap import CostCapReached, paid_call
 
 
 # All content-generation LLM calls go to Opus. Sonnet's synthesis wasn't
@@ -392,7 +393,8 @@ def _per_row_summary(source: Dict[str, Any]) -> str:
         f"Source author/host: {source['author_host']}\n\n"
         f"--- BEGIN SOURCE TEXT ---\n{text}\n--- END SOURCE TEXT ---"
     )
-    return call_llm(
+    return paid_call(
+        call_llm, "source summary",
         model=BRIEF_MODEL,
         system_prompt=DEEP_DIVE_PER_ROW_SYSTEM,
         user_message=user,
@@ -405,7 +407,8 @@ def _synthesis(per_row_summaries: List[Dict[str, str]]) -> str:
     for s in per_row_summaries:
         blocks.append(f"### {s['title']} — {s['author_host']}\n{s['summary']}")
     user = "\n\n---\n\n".join(blocks)
-    return call_llm(
+    return paid_call(
+        call_llm, "synthesis",
         model=BRIEF_MODEL,
         system_prompt=DEEP_DIVE_SYNTHESIS_SYSTEM.format(n=len(per_row_summaries)),
         user_message=user,
@@ -418,7 +421,8 @@ def _application(deep_dive_md: str, vault_text: str, n_sources: int) -> str:
         f"--- BEGIN VAULT ENTRY (Gonzalo's lived insight) ---\n{vault_text}\n--- END VAULT ENTRY ---\n\n"
         f"--- BEGIN DEEP-DIVE BRIEF ({n_sources} sources) ---\n{deep_dive_md}\n--- END DEEP-DIVE BRIEF ---"
     )
-    return call_llm(
+    return paid_call(
+        call_llm, "application",
         model=BRIEF_MODEL,
         system_prompt=APPLICATION_SYSTEM.format(n=n_sources),
         user_message=user,
@@ -432,7 +436,8 @@ def _audio_prompts(deep_dive_md: str, application_md: str, theme: str, sub_angle
         f"--- DEEP-DIVE BRIEF ---\n{deep_dive_md}\n\n"
         f"--- APPLICATION BRIEF ---\n{application_md}"
     )
-    return call_llm(
+    return paid_call(
+        call_llm, "audio prompts",
         model=BRIEF_MODEL,
         system_prompt=AUDIO_PROMPTS_SYSTEM,
         user_message=user,
@@ -464,7 +469,8 @@ def _theory_vault(
     # {sub_angle}, {theme_slug}, {sub_slug} as literal placeholders for the
     # LLM to fill, not Python — `str.format` would raise KeyError on those.
     # Only {n} is meant to be substituted by Python.
-    return call_llm(
+    return paid_call(
+        call_llm, "vault theory entry",
         model=BRIEF_MODEL,
         system_prompt=THEORY_VAULT_SYSTEM.replace("{n}", str(n_sources)),
         user_message=user,
@@ -487,7 +493,8 @@ def _application_vault(
         f"Date: {today}\n\n"
         f"--- APPLICATION BRIEF ---\n{application_md}\n--- END APPLICATION ---"
     )
-    return call_llm(
+    return paid_call(
+        call_llm, "vault application entry",
         model=BRIEF_MODEL,
         system_prompt=APPLICATION_VAULT_SYSTEM,
         user_message=user,
@@ -687,6 +694,10 @@ def run_cluster(cluster: Dict[str, Any]) -> None:
             paths=[theory_path, app_vault_path],
             message=f"deep-dive: {today} {cluster['theme']} / {cluster['sub_angle']} (theory + application)",
         )
+    except CostCapReached:
+        # The three brief files are written and paid for, so the brief stands. The two entries
+        # come as a pair: none is written. The guard keeps the stop, which ends the run.
+        print("!! vault entries skipped: cost cap", flush=True)
     except Exception as exc:  # noqa: BLE001
         print(f"!! vault entries failed: {type(exc).__name__}: {exc}", flush=True)
 
