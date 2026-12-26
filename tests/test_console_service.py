@@ -105,6 +105,7 @@ def test_unit_dir_writes_units_and_never_calls_systemctl(tree: Tree) -> None:
     assert r.returncode == 0, r.stderr
     _assert_rendered((out / CONSOLE_UNIT).read_text(), tree)
     assert (out / "painforwisdom-daily-brief.timer").exists()
+    assert " --max-cost-usd 3.0 " in (out / "painforwisdom-daily-brief.service").read_text()
     assert (out / "painforwisdom-augment-research.service").exists()
     assert tree.calls() == []
     assert not tree.unit_dir.exists()

@@ -17,6 +17,11 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
   show `Cost cap reached: cap ..., spent ..., refused call: ...` or `next brief not started`, and exit 0.
   Check: `journalctl --user -u painforwisdom-daily-brief.service --since -4d | grep -E 'Cost cap|Done'`
   (the `Done` line has the spend of every run, without the `claude -p` pre-summaries of very long sources).
+- **A daily brief run fits under 3.0 USD (decisions 2026-12-26).** The cap was chosen from estimates, not
+  measured. After the pipeline ship that carries the 3.0 unit and PR #281: the cost on the `Done` line of a
+  real run stays under 3.0 USD, and three briefs are produced when three rows are pending (rows of distinct
+  themes, `--count 3`).
+  Check: `journalctl --user -u painforwisdom-daily-brief.service --since -4d | grep -E 'Cost cap|Done'`.
 - **Rows too expensive for the cap wait, and the next run takes other rows (decisions 2026-12-24).**
   Proven offline only. After a stop that says `a single brief does not fit under the cap`, the next run
   must print `Rows waiting for a higher cost cap: N` with N above 0 and build another theme.
