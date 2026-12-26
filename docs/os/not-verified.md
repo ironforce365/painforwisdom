@@ -5,11 +5,27 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
 
 ## Pipeline
 
-- **Daily brief produces briefs again.** It wrote 0 briefs from 2026-11-03 (split STATE_ROOT,
-  kn-d7a7d3ed); PR #136 rerooted the paths (kn-1d1a520e). No record of a prod brief since.
-  Check: `journalctl --user -u painforwisdom-daily-brief.service` and `$STATE_ROOT/briefs/`.
-- **Daily-brief and augment-research timers are enabled.** The installer never enables timers
-  (kn-48b287e3); `OPERATIONS.md` §8 describes a daily 06:00 schedule.
+- **Daily brief gets past a source it cannot fetch (decisions 2026-12-24).** Proven offline and in the
+  sandbox; not shipped yet. The next production runs must show: a `!! Fetch failed:` line with the
+  real error, fetcher, kind and URL; `attempt 1 of 3`, then 2 on another day, then `retired after 3
+  failed attempts` and Reachable = no on that row; the next row processed in the same run; exit 0.
+  Check: `journalctl --user -u painforwisdom-daily-brief.service --since -4d | grep -E
+  'Fetch failed|attempt|retired|Brief written|Done|status='` and
+  `$STATE_ROOT/reports/daily-brief-fetch-attempts.json`.
+- **Daily brief stops at the cost cap (decisions 2026-12-24).** The cost of a real brief is estimated
+  (typical 0.42 to 0.60 USD for three sources), never measured. When the cap is hit the journal must
+  show `Cost cap reached: cap ..., spent ..., refused call: ...` or `next brief not started`, and exit 0.
+  Check: `journalctl --user -u painforwisdom-daily-brief.service --since -4d | grep -E 'Cost cap|Done'`
+  (the `Done` line has the spend of every run, without the `claude -p` pre-summaries of very long sources).
+- **Rows too expensive for the cap wait, and the next run takes other rows (decisions 2026-12-24).**
+  Proven offline only. After a stop that says `a single brief does not fit under the cap`, the next run
+  must print `Rows waiting for a higher cost cap: N` with N above 0 and build another theme.
+  Check: `journalctl --user -u painforwisdom-daily-brief.service --since -4d | grep -E
+  'Rows waiting|does not fit|Building brief'` and `$STATE_ROOT/reports/daily-brief-over-cap.json`.
+  Release the rows by raising `--max-cost-usd` or removing their entries from that file.
+- **Augment-research timer is enabled.** The installer never enables timers (kn-48b287e3);
+  `OPERATIONS.md` §8 describes a daily 06:00 schedule. The daily-brief timer is enabled
+  (`docs/investigations/2026-12-24-daily-brief-failing.md`).
   Check: `systemctl --user list-timers`.
 - **Unpublish works from the prod console.** PR #156 proved it on its branch against the live site;
   it is in `pipeline-v0.1.15` (2026-12-02), but no prod unpublish is recorded.
