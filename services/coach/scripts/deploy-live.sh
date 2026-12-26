@@ -13,9 +13,12 @@
 #      else `docker pull` by tag. A tag that now gives another digest is refused.
 #   3. Both version labels must match the tag.
 #   4. Build the release folder under a temporary name and rename it.
-#   5. Preflight: env file, API token, bridge address, bind mounts (absolute, and the
-#      vault, corpus and allowlist exist), agent port, the four volumes. --init allows
-#      missing volumes (new installation only), nothing else.
+#   5. Preflight: env file (compose and systemd must read the port, the bridge address and
+#      the host paths the same, check_env_file.py), API token, bridge address, bind mounts
+#      (absolute, and the vault, corpus and allowlist exist), agent port (one, and free or
+#      held by the current agent, check_agent_port.py), the four volumes. --init allows
+#      missing volumes (new installation only), nothing else. Preflight prints names of
+#      variables, never values: errors of docker compose can quote the env file.
 #   6. up -d --no-build; /health must answer this version; 10 s later every service must
 #      be running.
 #   7. Move `current`, append to `history`, install the watchdog, clean up.
@@ -170,7 +173,7 @@ prepare_release() {
   CREATED=1
 }
 
-# Reads `compose config --format json`; prints the published agent port and the host paths
+# Reads `compose config --format json` on stdin; prints the published agent port and the host paths
 # of the vault, the corpus and the allowlist, one per line. A line is empty when the config
 # does not give exactly one value.
 RESOLVED_PY='
@@ -189,23 +192,25 @@ for service, target in (("coach-agent", "/vault"), ("coach-agent", "/corpus"),
 
 check_host_path() {  # <variable> <-d|-f> <kind> <path compose will mount>
   [ -n "$4" ] || die "cannot tell which host path $1 gives; write it in $ENV_FILE as one absolute path"
-  [ "$2" "$4" ] || die "$1 is '$4', which is not an existing $3. Docker would create an empty directory there or mount the wrong thing. Correct it in $ENV_FILE (a value exported in the shell wins over the file)."
+  [ "$2" "$4" ] || die "$1 does not name an existing $3. Docker would create an empty directory there or mount the wrong thing. Correct it in $ENV_FILE (a value exported in the shell wins over the file)."
 }
 
 # What compose will really use, so quotes, `~` and shell precedence need no second parser.
-# Sets HEALTH_URL. The config holds secrets: it only goes through the pipe.
+# Sets HEALTH_URL. The config holds secrets: it only goes through pipes.
 check_resolved() {
-  local out resolved port
-  out="$(compose "$FOLDER" config --format json | python3 -I -c "$RESOLVED_PY")" \
+  local config out resolved port
+  # Every profile, so that no service that publishes a port is missed.
+  config="$(compose "$FOLDER" --profile '*' config --format json 2>/dev/null)" \
+    && out="$(printf '%s' "$config" | python3 -I -c "$RESOLVED_PY" 2>/dev/null)" \
     || die "cannot read the ports and bind mounts of the release with $ENV_FILE"
   mapfile -t resolved <<<"$out"
   check_host_path VAULT_HOST_PATH -d directory "${resolved[1]:-}"
   check_host_path COACH_CORPUS_HOST_PATH -d directory "${resolved[2]:-}"
   check_host_path COACH_ACCESS_HOST_PATH -f "regular file" "${resolved[3]:-}"
+  printf '%s' "$config" | python3 -I "$SCRIPT_DIR/check_agent_port.py" "$PROJECT" || exit 1
 
   [ -z "$HEALTH_URL" ] || return 0
   port="${resolved[0]:-}"
-  # A range or 0 leaves the choice to docker: neither this check nor the watchdog could know it.
   [[ "$port" =~ ^[1-9][0-9]*$ ]] \
     || die "cannot tell the one host port of coach-agent; set COACH_AGENT_PORT to a single port number in $ENV_FILE"
   HEALTH_URL="http://127.0.0.1:$port/health"
@@ -214,6 +219,8 @@ check_resolved() {
 preflight() {  # <1 to allow missing volumes>
   local key volume rendered missing=""
   [ -f "$ENV_FILE" ] || die "missing env file $ENV_FILE"
+  # First: the checks below read the file as compose does, or more loosely.
+  python3 -I "$SCRIPT_DIR/check_env_file.py" "$ENV_FILE" || exit 1
   bash "$SCRIPT_DIR/check-api-token.sh" "$ENV_FILE" "$FOLDER/docker-compose.yml"
   bash "$SCRIPT_DIR/check-bridge-ip.sh" "$ENV_FILE" "$FOLDER/docker-compose.yml"
 
@@ -221,8 +228,8 @@ preflight() {  # <1 to allow missing volumes>
   # would create an empty directory instead of mounting the vault or the real access.json.
   # Without path resolution compose prints the source as configured, and a relative one
   # always starts with a dot. `rendered` holds secrets: never print it.
-  rendered="$(compose "$FOLDER" config --no-path-resolution)" \
-    || die "docker compose cannot read the release with $ENV_FILE"
+  rendered="$(compose "$FOLDER" config --no-path-resolution 2>/dev/null)" \
+    || die "docker compose cannot read the release with $ENV_FILE. Its message is not shown, because it can quote the file. Check that COACH_AGENT_PORT, COACH_MONITOR_PORT, COACH_AGENT_BRIDGE_IP and the *_HOST_PATH variables have usable values."
   if grep -qE "^ *source: ['\"]?\." <<<"$rendered"; then
     die "a *_HOST_PATH in $ENV_FILE is a relative path; write it as an absolute path"
   fi

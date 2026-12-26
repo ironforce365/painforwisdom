@@ -65,7 +65,12 @@ branch.
   the deploy put the previous one back. Report the `coach-agent` log lines it printed. The fix is a
   new version, or `deploy-live.sh <tag>` when the cause was on the host.
 - **`THE COACH MAY BE DOWN`:** report at once, with
-  `~/.coach-releases/current/scripts/coach-compose.sh ps`.
+  `~/.coach-releases/current/scripts/coach-compose.sh ps`. If both versions failed for the same reason (a
+  port in use, a mount, a missing setting), the env file or the host is at fault and another version does
+  not help: the owner corrects it, then `deploy-live.sh <previous>`.
+- **`line N of <env file>: docker compose and systemd ... do not read the same usable value for <NAME>`:**
+  production has not changed. Report the line number and the name; never print the line. The owner writes it
+  as "Lines of the env file" in `RELEASE.md` says, then `deploy-live.sh <tag>`.
 - **`WATCHDOG WAS NOT INSTALLED`:** the new version is live but nothing heals it. Fix the cause, then
   `~/.coach-releases/current/scripts/install-watchdog.sh`.
 - **`WATCHDOG WAS NOT RESTARTED`:** the deploy failed and the watchdog may probe an old port. The same
