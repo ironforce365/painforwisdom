@@ -114,12 +114,24 @@ The coach cites `M0` for anything the user wrote in the conversation: it is not 
 and a fact counts whichever of the user's messages states it.
 
 Earlier messages (owner decision 2027-01-01) are kept only with the gate on, and only in the memory of the
-process (`agent/service.py:_user_messages`), for as long as the session the coach resumes: `/reset` and a
-restart drop both. A message is kept once its turn is known not to have failed, so a turn that ends in the
-canned failure reply leaves nothing. A turn that reports another session id than the one it resumed drops the
-older messages. A session the CLI no longer finds is not dropped: every turn fails until a `/reset` or a
+process (`agent/service.py:_user_messages`), each with the time it was received, until a `/reset` or a
+restart, which drop the session too. A message is kept as its turn starts, so a turn that fails keeps it as
+well: a correction sent in it counts. The same text again within six hours takes the place of the first one,
+so a retry fills no room. A turn that reports another session id than the one it resumed drops the older
+messages. A session the CLI no longer finds is not dropped: every turn fails until a `/reset` or a
 restart. Per user at most 21 messages of at most 6,000 bytes each (126,000 bytes). Never kept: coach
-replies, the outreach directive, the composed prompt.
+replies, the outreach directive, the composed prompt, a message the crisis filter answered.
+
+The judge is told how long ago each earlier message was sent, and the words in it that are bound to a time
+count from then: "I ran 18 km today" of three days ago does not ground "you ran 18 km today" now, but it
+does ground "you ran 18 km". The coach does not know the time zone of the user, so "today" is granted only
+up to six hours after the message.
+
+A claim that is not grounded becomes one question, written by the judge in the same call. When that
+question is not usable, a second model call writes it; when that one fails, the claim is left out and the
+rest of the reply stays checked. Only a failure of the judge itself still sends the reply unchecked: the
+`gate_judge` line of `coach.perf` then has `failopen=1` and the reason (`eval/grounding/README.md`, "When a
+model call fails").
 
 A turn without doctrine, because none was found or the retrieval failed, is a normal turn: the coach
 continues the conversation, does not mention it and does not retry.

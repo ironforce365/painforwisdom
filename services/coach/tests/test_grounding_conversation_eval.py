@@ -97,7 +97,7 @@ def test_a_conversation_runs_in_one_session_and_its_planted_claims_are_judged(fa
     fake_agent()
     rows = ce.converse(ce.tt.COACH_DIR, "race plan")
     assert [(r["turn"], r["status"], r["session"]) for r in rows] == [(n, "ok", "sid-1") for n in (1, 2, 3)]
-    assert [len(r["judge_calls"]) for r in rows] == [1, 1, 1]  # no extra call per turn
+    assert [len(r["judge_calls"]) for r in rows] == [1, 1, 1]  # one judge call per turn
     for r in rows:
         assert [c["text"] for c in ce.own_claims(r)] == ["You own a boat."]
         (own,) = ce.own_claims(r)
