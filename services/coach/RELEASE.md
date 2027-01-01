@@ -49,7 +49,8 @@ script, from the running release.
 - **Three versions are kept** on the host: the running one and the two before it. A deploy removes
   older release folders and their images. The registry keeps every version.
 - **Watchdog**: `painforwisdom-coach-watchdog.service` (systemd `--user`) runs from
-  `~/.coach-releases/current` and heals that release. Each deploy reinstalls and restarts it.
+  `~/.coach-releases/current` and heals that release. Each deploy reinstalls and restarts it. Compose
+  reads the env file for its heals and for its own settings, as for a deploy ([details](#lines-of-the-env-file)).
 
 What the host reads, and from where:
 
@@ -144,8 +145,9 @@ services/coach/scripts/deploy-live.sh vX.Y.Z
    uses that and needs no network.
 3. Copies the release files out of the coach image into the release folder.
 4. Checks the env file ([its lines](#lines-of-the-env-file)), the API token, the bridge address, the
-   bind mounts (absolute paths, and the vault, corpus and allowlist exist), the agent port (one, and
-   free or held by the running agent) and the four volumes. A refusal names the variable, never its value.
+   bind mounts (absolute paths, and the vault, corpus and allowlist exist), the host ports (one for the
+   agent, and every port a started service publishes is free or held by the running container of that
+   service) and the four volumes. A refusal names the variable, never its value.
 5. Starts the release and waits until `/health` answers this version. 10 s later every service must
    be running.
 6. Moves `current`, adds to `history`, installs the watchdog and removes old versions.
@@ -158,7 +160,7 @@ services/coach/scripts/deploy-live.sh vX.Y.Z
 | `docker compose cannot read ...` or `systemd cannot read ...` (the env file) | what ran before | Correct that line. If it is the last one, look for a quote left open above it. |
 | `a *_HOST_PATH in ... is a relative path` or `<NAME>_HOST_PATH does not name an existing directory` (or `regular file`) | what ran before | Correct that path in the env file, or restore what is missing there, and deploy again. Docker would have mounted an empty directory: an empty vault or allowlist. `--init` does not allow it either. |
 | `cannot tell the one host port of coach-agent` | what ran before | Set `COACH_AGENT_PORT` to one port number, or remove it, and deploy again. |
-| `COACH_AGENT_PORT is also the port of the service ...`, `the port in COACH_AGENT_PORT is already published by the container ...` or `something other than the current coach-agent already listens on the port in COACH_AGENT_PORT` | what ran before | Set `COACH_AGENT_PORT` to a free port, or stop what holds it (`sudo ss -ltnp` shows it), and deploy again. |
+| `<NAME> is also the port of the service ...`, `the port in <NAME> is already published by the container ...` or `something other than the current <service> already listens on the port in <NAME>`, where `<NAME>` is `COACH_AGENT_PORT` or `COACH_MONITOR_PORT` | what ran before | Set that variable to a free port, or stop what holds it (`sudo ss -ltnp` shows it), and deploy again. Two services cannot swap their ports in one deploy. |
 | `vX.Y.Z was not deployed. vA.B.C runs again.` | the previous version | Read the `coach-agent` log lines it printed. Ship a fix. |
 | `... did not come back healthy. THE COACH MAY BE DOWN.` | possibly nothing | `coach-compose.sh ps` and `logs`, then deploy a version that worked. If both versions failed for the same reason, such as a port already in use, a mount that fails or a missing setting, the env file or the host is at fault: every version reads that file, so another version does not help. Correct it, then deploy the version that ran before. |
 | `vX.Y.Z is the current release and it does not run correctly` | the broken version | `deploy-live.sh --rollback` |
@@ -169,23 +171,39 @@ services/coach/scripts/deploy-live.sh vX.Y.Z
 Missing volumes are refused because compose would create empty ones, and the coach would have no
 memory. `deploy-live.sh vX.Y.Z --init` allows it, for a new installation only.
 
-Settings other than the defaults are for tests and throwaway stacks. The installed watchdog unit
-names the default release folder and env file, so do not change `COACH_RELEASES_DIR` or
+Settings other than the defaults are for tests and throwaway stacks. The installed watchdog uses
+the default release folder and env file, so do not change `COACH_RELEASES_DIR` or
 `COACH_ENV_FILE` in production.
 
 One setting may change in production: `COACH_AGENT_PORT`, the agent's port on the host (default 8800,
 which the commands in this file use). Set it in the env file, as a plain `COACH_AGENT_PORT=9000` line
 ([accepted form](#lines-of-the-env-file)), and deploy. Compose, the deploy's health check and the
-watchdog all take it from there. The watchdog reads it only when it starts, so a deploy restarts it, also
-one that fails after it started containers. Other callers of the agent, such as the follow-along
+watchdog all take it from there. The watchdog reads its own settings only when it starts, so a deploy
+restarts it, also one that fails after it started containers. Other callers of the agent, such as the follow-along
 connector, must be changed by hand. A value exported only in the shell is for throwaway stacks: it wins
 over the env file for the deploy, but the systemd watchdog never sees it and would restart a healthy agent.
 
 ### Lines of the env file
 
-Two programs read the env file: docker compose at a deploy, and systemd for the watchdog, which passes
-what it read to compose at every heal. They do not read every line the same. `COACH_AGENT_PORT`,
-`COACH_AGENT_BRIDGE_IP` and every `*_HOST_PATH` variable must read the same in both, so write them as:
+From the first release after v0.1.20, docker compose alone reads the env file, for a deploy and for the
+watchdog. A heal resolves **every** variable of the compose file as the deploy does, whatever form its line
+has: a comment after the value, `export`, `NAME: value`, `$HOME`. systemd no longer loads the file, and the
+watchdog gives compose no variable but `PATH`, `HOME` and `DOCKER_*`. What remains:
+
+- **Edit the file, then deploy at once.** A heal uses the file as it is at that moment. An edit that is not
+  deployed reaches the bot with its next heal, while the agent keeps the old values: a new `COACH_API_TOKEN`
+  then gives 401 on every call. The watchdog's own settings (agent port, alert token and chat id) stay as they
+  were at its start. If it is restarted between the edit and the deploy, by a crash or a reboot, it can probe
+  a new port nobody listens on yet and restart a healthy agent.
+- A variable exported in the shell that runs the deploy still beats the file there, and the watchdog never
+  sees it. The same goes for `$NAME` in a value, when `NAME` is set only in that shell.
+- If compose cannot read the file, the watchdog heals nothing, says so once on Telegram and tries again every
+  minute. For that message it reads the token and the chat id without docker, which needs plain `NAME=value` lines.
+
+Up to v0.1.20, systemd reads the file for the watchdog, which passes what it read to compose at every heal,
+and the two do not read every line the same. Such a version keeps doing so until a newer one is deployed,
+and a rollback to one brings it back. So the deploy still wants `COACH_AGENT_PORT`, `COACH_AGENT_BRIDGE_IP`
+and every `*_HOST_PATH` variable, whose misreading does the most harm, in a form both read the same:
 
 ```
 NAME=value
@@ -196,7 +214,7 @@ NAME=value
 - The value is bare, or whole in one pair of single or double quotes. Bare: no quotes around a part, no
   backslash, no `$`, no `#` at its start or after a blank. In double quotes: no `"`, backslash or `$`. In
   single quotes: no `'` and no backslash. Spaces inside a path are fine in all three.
-- `$HOME` is refused, because systemd does not expand it. Write the path out. `~/` at the start works.
+- `$HOME` is refused for them, because systemd does not expand it. Write the path out. `~/` at the start works.
 - Leaving the variable out is fine, and so is `NAME=` for the port and the bridge address, which then
   take their default. A host path has no default. If a variable has several lines, the last one counts,
   and every one must have this form.

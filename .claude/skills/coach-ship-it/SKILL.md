@@ -70,7 +70,11 @@ branch.
   not help: the owner corrects it, then `deploy-live.sh <previous>`.
 - **`line N of <env file>: docker compose and systemd ... do not read the same usable value for <NAME>`:**
   production has not changed. Report the line number and the name; never print the line. The owner writes it
-  as "Lines of the env file" in `RELEASE.md` says, then `deploy-live.sh <tag>`.
+  as "Lines of the env file" in `RELEASE.md` says, then `deploy-live.sh <tag>`. The check covers the agent
+  port, the bridge address and the host paths. From the first release after v0.1.20 the watchdog reads every
+  variable as the deploy does, so no other line needs a special form; an older one still misreads them.
+- **Telegram: `cannot read its settings, auto-heal is OFF`:** the watchdog runs but heals nothing until docker
+  compose can read the env file. The message names the cause without a value; the owner corrects it.
 - **`WATCHDOG WAS NOT INSTALLED`:** the new version is live but nothing heals it. Fix the cause, then
   `~/.coach-releases/current/scripts/install-watchdog.sh`.
 - **`WATCHDOG WAS NOT RESTARTED`:** the deploy failed and the watchdog may probe an old port. The same

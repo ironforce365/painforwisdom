@@ -16,10 +16,11 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=simple
-# Telegram token + alert chat id come from the live .env.coach. Never add the
-# release's image digests here: the process environment beats what compose reads
-# from a file, so heals would keep starting the digests of the last restart.
-EnvironmentFile=%h/workspace/painforwisdom-live/services/coach/.env.coach
+# No EnvironmentFile= on purpose, neither .env.coach nor the release's images.env.
+# systemd reads lines of .env.coach differently from docker compose (comments,
+# export, $VAR), and the process environment beats what compose reads from a file:
+# a heal would start other values than the deploy. runner.py has compose read
+# .env.coach, for the heals and for its own port, Telegram token and alert chat id.
 ExecStart=/usr/bin/python3 %h/.coach-releases/current/watchdog/runner.py
 Restart=always
 RestartSec=30
