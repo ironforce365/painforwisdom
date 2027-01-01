@@ -49,7 +49,8 @@ script, from the running release.
 - **Three versions are kept** on the host: the running one and the two before it. A deploy removes
   older release folders and their images. The registry keeps every version.
 - **Watchdog**: `painforwisdom-coach-watchdog.service` (systemd `--user`) runs from
-  `~/.coach-releases/current` and heals that release. Each deploy reinstalls and restarts it.
+  `~/.coach-releases/current` and heals that release. Each deploy reinstalls and restarts it. Compose
+  reads the env file for its heals and for its own settings, as for a deploy ([details](#lines-of-the-env-file)).
 
 What the host reads, and from where:
 
@@ -170,23 +171,39 @@ services/coach/scripts/deploy-live.sh vX.Y.Z
 Missing volumes are refused because compose would create empty ones, and the coach would have no
 memory. `deploy-live.sh vX.Y.Z --init` allows it, for a new installation only.
 
-Settings other than the defaults are for tests and throwaway stacks. The installed watchdog unit
-names the default release folder and env file, so do not change `COACH_RELEASES_DIR` or
+Settings other than the defaults are for tests and throwaway stacks. The installed watchdog uses
+the default release folder and env file, so do not change `COACH_RELEASES_DIR` or
 `COACH_ENV_FILE` in production.
 
 One setting may change in production: `COACH_AGENT_PORT`, the agent's port on the host (default 8800,
 which the commands in this file use). Set it in the env file, as a plain `COACH_AGENT_PORT=9000` line
 ([accepted form](#lines-of-the-env-file)), and deploy. Compose, the deploy's health check and the
-watchdog all take it from there. The watchdog reads it only when it starts, so a deploy restarts it, also
-one that fails after it started containers. Other callers of the agent, such as the follow-along
+watchdog all take it from there. The watchdog reads its own settings only when it starts, so a deploy
+restarts it, also one that fails after it started containers. Other callers of the agent, such as the follow-along
 connector, must be changed by hand. A value exported only in the shell is for throwaway stacks: it wins
 over the env file for the deploy, but the systemd watchdog never sees it and would restart a healthy agent.
 
 ### Lines of the env file
 
-Two programs read the env file: docker compose at a deploy, and systemd for the watchdog, which passes
-what it read to compose at every heal. They do not read every line the same. `COACH_AGENT_PORT`,
-`COACH_AGENT_BRIDGE_IP` and every `*_HOST_PATH` variable must read the same in both, so write them as:
+From the first release after v0.1.20, docker compose alone reads the env file, for a deploy and for the
+watchdog. A heal resolves **every** variable of the compose file as the deploy does, whatever form its line
+has: a comment after the value, `export`, `NAME: value`, `$HOME`. systemd no longer loads the file, and the
+watchdog gives compose no variable but `PATH`, `HOME` and `DOCKER_*`. What remains:
+
+- **Edit the file, then deploy at once.** A heal uses the file as it is at that moment. An edit that is not
+  deployed reaches the bot with its next heal, while the agent keeps the old values: a new `COACH_API_TOKEN`
+  then gives 401 on every call. The watchdog's own settings (agent port, alert token and chat id) stay as they
+  were at its start. If it is restarted between the edit and the deploy, by a crash or a reboot, it can probe
+  a new port nobody listens on yet and restart a healthy agent.
+- A variable exported in the shell that runs the deploy still beats the file there, and the watchdog never
+  sees it. The same goes for `$NAME` in a value, when `NAME` is set only in that shell.
+- If compose cannot read the file, the watchdog heals nothing, says so once on Telegram and tries again every
+  minute. For that message it reads the token and the chat id without docker, which needs plain `NAME=value` lines.
+
+Up to v0.1.20, systemd reads the file for the watchdog, which passes what it read to compose at every heal,
+and the two do not read every line the same. Such a version keeps doing so until a newer one is deployed,
+and a rollback to one brings it back. So the deploy still wants `COACH_AGENT_PORT`, `COACH_AGENT_BRIDGE_IP`
+and every `*_HOST_PATH` variable, whose misreading does the most harm, in a form both read the same:
 
 ```
 NAME=value
@@ -197,7 +214,7 @@ NAME=value
 - The value is bare, or whole in one pair of single or double quotes. Bare: no quotes around a part, no
   backslash, no `$`, no `#` at its start or after a blank. In double quotes: no `"`, backslash or `$`. In
   single quotes: no `'` and no backslash. Spaces inside a path are fine in all three.
-- `$HOME` is refused, because systemd does not expand it. Write the path out. `~/` at the start works.
+- `$HOME` is refused for them, because systemd does not expand it. Write the path out. `~/` at the start works.
 - Leaving the variable out is fine, and so is `NAME=` for the port and the bridge address, which then
   take their default. A host path has no default. If a variable has several lines, the last one counts,
   and every one must have this form.

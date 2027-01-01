@@ -2,12 +2,12 @@
 # First on PATH during a rehearsal: logs each docker call, refuses the two that could reach
 # beyond it (a prune, a compose call for another project), and runs the real docker.
 set -euo pipefail
-echo "docker $*" >> "$REHEARSAL_CALLS"
+echo "docker $*" >> "$DOCKER_REHEARSAL_CALLS"
 for word in "$@"; do
   [ "$word" != prune ] || { echo "REFUSED in a rehearsal: docker $*" >&2; exit 97; }
 done
-if [ "${1:-}" = compose ] && [ "${2:-} ${3:-}" != "-p $REHEARSAL_PROJECT" ]; then
-  echo "REFUSED in a rehearsal: a compose call without -p $REHEARSAL_PROJECT" >&2
+if [ "${1:-}" = compose ] && [ "${2:-} ${3:-}" != "-p $DOCKER_REHEARSAL_PROJECT" ]; then
+  echo "REFUSED in a rehearsal: a compose call without -p $DOCKER_REHEARSAL_PROJECT" >&2
   exit 97
 fi
-exec "$REHEARSAL_DOCKER" "$@"
+exec "$DOCKER_REHEARSAL_DOCKER" "$@"

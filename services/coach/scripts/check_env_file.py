@@ -3,10 +3,15 @@
 
   Usage: check_env_file.py [<env file>]      exit 0: no such line; 1: refused; 2: bad call
 
-The deploy and coach-compose.sh read the env file through docker compose. The host watchdog
-gets the same file through systemd (EnvironmentFile= in its unit), probes the agent's port from
-that reading, and passes it to docker compose, where it beats --env-file. When the two readings
+The deploy and coach-compose.sh read the env file through docker compose. Up to v0.1.20 the host
+watchdog gets the same file through systemd (EnvironmentFile= in its unit), probes the agent's port
+from that reading, and passes it to docker compose, where it beats --env-file. When the two readings
 of a variable differ, a deploy passes and a later heal mounts another path or breaks.
+
+From the first release after v0.1.20 the watchdog has no systemd reading: compose reads every
+variable of the file for it too. The check stays, because a rollback can bring an older watchdog
+back, and because it names the line. It also gives that watchdog its readers: compose_reads for its
+own settings, and systemd_reads for the alert token when docker fails.
 
 Guarded variables: COACH_AGENT_PORT, COACH_AGENT_BRIDGE_IP and every *_HOST_PATH.
 
@@ -162,13 +167,17 @@ def systemd_reads(data: bytes, before_v254: bool = False) -> dict[str, str]:
     return env
 
 
-def compose_reads(data: bytes, names: list[str]) -> dict[str, str]:
-    """What the installed docker compose takes for `names` from an --env-file with this content."""
+def compose_reads(data: bytes, names: list[str], environ: dict[str, str] | None = None,
+                  timeout: float | None = None) -> dict[str, str]:
+    """What the installed docker compose takes for `names` from an --env-file with this content.
+
+    `environ`: the environment of the compose call, by default the one of this process.
+    """
     probe = {"services": {"env-check": {"image": "none", "environment": {
         key: ref for name in names
         for key, ref in ((f"SET_{name}", f"${{{name}+1}}"), (f"GOT_{name}", f"${{{name}-}}"))}}}}
     # The shell beats the file, so its value of a guarded variable must not reach compose.
-    env = {k: v for k, v in os.environ.items()
+    env = {k: v for k, v in (os.environ if environ is None else environ).items()
            if k not in names and not ANYWHERE.fullmatch(k) and not k.startswith("COMPOSE_")}
     # In memory: the env file holds secrets, and a copy on disk could outlive a killed run.
     fds = [os.memfd_create(name) for name in ("env", "compose")]
@@ -181,7 +190,8 @@ def compose_reads(data: bytes, names: list[str]) -> dict[str, str]:
             # `config` only reads. The project name is the one of every other compose call.
             ["docker", "compose", "-p", os.environ.get("COACH_COMPOSE_PROJECT") or "coach",
              "--project-directory", "/", "--env-file", env_path, "-f", probe_path,
-             "config", "--format", "json"], env=env, stdin=subprocess.DEVNULL, capture_output=True)
+             "config", "--format", "json"], env=env, stdin=subprocess.DEVNULL, capture_output=True,
+            timeout=timeout)
     finally:
         for fd in fds:
             os.close(fd)

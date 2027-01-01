@@ -613,7 +613,7 @@ def test_put_back_asks_on_the_moved_port(host: Host) -> None:
 
 @pytest.mark.parametrize("version", ["1.2.3", "1.2.2"])  # a new version, and current itself
 def test_failed_deploy_that_moves_the_port_restarts_the_watchdog(host: Host, version: str) -> None:
-    """The running watchdog has the environment of its last start, with the old port."""
+    """The running watchdog has the settings of its last start, with the old port."""
     host.ship("1.2.2")
     host.clear()
     host.write_env("COACH_AGENT_PORT=9901")
