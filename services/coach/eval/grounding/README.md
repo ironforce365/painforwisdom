@@ -65,16 +65,26 @@ warrants, and makes the gate enforce the split:
   principles (`doctrine/` package — `distill.py` + `build_corpus.py`), retrieved
   into a `<doctrine>` block. Grounds **conceptual/principle** claims only.
 - **Memory (`M1`, kind `memory`, tier 1):** conversation-only per-user facts
-  (mem0, `agent/memory.py`), retrieved into `<about_this_user>`. The ONLY source
-  that can ground a **fact about the user**.
+  (mem0, `agent/memory.py`), retrieved into `<about_this_user>`. Grounds a **fact
+  about the user**.
+- **Current message (`M0`, kind `user_message`, tier 1; owner decision
+  2026-12-24):** the raw text of the message being answered (`Turn.text`), a run
+  brief or voice transcript included, on `/turn` and `/turn/stream`. Grounds a
+  **fact about the user** that the user stated, never a conceptual claim.
+  `/outreach` has none: its directive is service text and quotes the coach.
 
-`decide()` runs in *typed mode* whenever a `doctrine`/`memory` source is present:
-a FACT must be entailed by a MEMORY source (else demote); a CONCEPTUAL claim may
-be entailed by doctrine. Untyped sources keep legacy behaviour. The claim
-contract (`coach_prompt_claims.md`) now cites `M1` for facts, `D1` for principles.
+`decide()` runs in *typed mode* whenever a `doctrine`/`memory`/`user_message`
+source is present: a FACT must be entailed by a MEMORY or USER_MESSAGE source
+(else demote); a CONCEPTUAL claim by a source that is present and is not
+USER_MESSAGE. Untyped sources keep legacy behaviour. The claim contract
+(`coach_prompt_claims.md`) cites `M0` for facts from the message being answered,
+`M1` for facts from memory, `D1` for principles.
+
+A turn without doctrine is a normal turn (owner decision 2026-12-24): it goes on
+without a `D1` source, does not tell the user and does not retry.
 
 **Deploy prerequisite:** build the doctrine corpus + index BEFORE enabling, else
-`<doctrine>` is empty and the coach is ungrounded:
+`<doctrine>` is empty on every turn and no general principle can be asserted:
 ```
 # 1. distill raw vault -> clean principle corpus (subscription LLM)
 COACH_VAULT_PATH=/vault COACH_DOCTRINE_CORPUS_DIR=/data/doctrine_corpus \

@@ -93,6 +93,20 @@ container off (checked with throwaway containers, docker 29.3). If the host ever
 has no docker0 bridge at that address, set `COACH_AGENT_BRIDGE_IP` in
 `.env.coach`, or the agent container will fail to bind.
 
+## What a reply is checked against
+
+With `COACH_GROUNDING_GATE` on, each claim of a reply is checked against the sources of its turn before it
+is sent (`agent/service.py:_slugs_to_sources`; details in `eval/grounding/README.md`):
+
+| Source | What it is | Can ground |
+|---|---|---|
+| `M0` | The message being answered, a run brief or a voice transcript included. Not on `/outreach`. | Facts about the user that the user stated |
+| `M1` | Memories from the user's earlier messages | Facts about the user |
+| `D1` | Doctrine retrieved for the turn | General principles, never facts about the user |
+
+A turn without doctrine, because none was found or the retrieval failed, is a normal turn: the coach
+continues the conversation, does not mention it and does not retry.
+
 ## Turn protocol: `POST /turn/stream`
 
 Same body as `POST /turn`: `{"user_id", "text", "language_code"?, "channel"?}` (`channel: "test"`
