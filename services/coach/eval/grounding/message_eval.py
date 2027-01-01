@@ -77,6 +77,12 @@ def load_cases(path: Path = _CASES) -> list[dict]:
     ]
 
 
+def _short(error: Exception) -> str:
+    """Both ends of the message: a timeout repeats the whole prompt, and says why at the end."""
+    text = f"{type(error).__name__}: {error}"
+    return text if len(text) <= 300 else f"{text[:100]} [...] {text[-180:]}"
+
+
 def _describe(verdict) -> dict | None:
     if verdict is None:
         return None
@@ -110,7 +116,7 @@ def run_case(case: dict, *, temperature: int, with_user_message: bool = True,
             out = judge_fn(claims, srcs)
         except Exception as e:  # noqa: BLE001 - any failure of the call is counted, never hidden
             counts["failed_judge"] += 1
-            errors.append(f"judge: {type(e).__name__}: {e}")
+            errors.append(f"judge: {_short(e)}")
             raise
         verdicts.update({v.claim_id: v for v in out})
         return out
@@ -123,7 +129,7 @@ def run_case(case: dict, *, temperature: int, with_user_message: bool = True,
             # The claim is already demoted; only its question is missing. Keep the
             # decisions of the run. (In the coach this sends the draft ungated.)
             counts["failed_rewrite"] += 1
-            errors.append(f"rewrite: {type(e).__name__}: {e}")
+            errors.append(f"rewrite: {_short(e)}")
             return "(rewrite failed)?"
 
     misses: list[dict] = []

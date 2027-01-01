@@ -116,6 +116,16 @@ def test_a_failed_rewrite_is_counted_apart_and_keeps_the_decision():
     assert dict(run["counts"]) == {"judged": 1, "demoted": 1, "rewrites": 1, "failed_rewrite": 1}
 
 
+def test_a_long_error_is_cut_but_keeps_its_cause():
+    def judge(claims, sources):
+        raise LLMError("call failed: " + "prompt " * 1000 + "timed out after 60.0 seconds")
+
+    run = run_case(_case("[[claim id=c1 type=fact cite=M0]] A.", {"c1": "assert"}), temperature=5,
+                   judge_fn=judge, rewrite_fn=_rewrite)
+    (error,) = run["errors"]
+    assert len(error) < 350 and "LLMError" in error and error.endswith("timed out after 60.0 seconds")
+
+
 def test_an_error_that_is_not_the_judge_stops_the_run():
     with pytest.raises(KeyError):  # no expected action for c1
         _run(_case("[[claim id=c1 type=fact cite=M0]] A.", {}), _fact("c1", ["M0"]))
