@@ -226,15 +226,11 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
   - That `--max-turns 3` counts model calls (read from Claude Code's query loop, not run), and that
     no ToolSearch block appears in agent sessions with `--tools ""` (report §3 g). If one does,
     consider `ENABLE_TOOL_SEARCH`.
-- **Owner decision open: what a coach turn does when doctrine retrieval fails** (decisions 2026-12-05).
-  Today it answers without doctrine and nobody sees it in the reply: `retrieve_doctrine_for_turn` logs the
-  exception and returns nothing, the prompt has no `<doctrine>` block, the grounding gate gets no D1 source,
-  the turn's doctrine slugs are empty (debug footer and inbox), and a failing `search_vault` tool call
-  returns an empty list to the model. Not changed by the fix; the alternative is to fail the turn or tell
-  the user. The failure is now visible as `perf step=doctrine_retrieve ... chunks=0 error=<Class>`.
-  Also not verified on prod: that the fix (sync retriever) ends the every-second-retrieval failure there;
-  proven only against a local fake embeddings endpoint. Check after the coach ship:
-  `docker logs coach-coach-agent 2>&1 | grep 'step=doctrine_retrieve' | grep -c 'error='` stays 0.
+- **Coach doctrine retrieval no longer fails every second time (sync retriever fix, decisions 2026-12-05).**
+  Not verified on prod; proven only against a local fake embeddings endpoint. Check after the coach ship:
+  `docker logs coach-coach-agent 2>&1 | grep 'step=doctrine_retrieve' | grep -c 'error='` stays 0. Look in
+  the log, not at replies: a turn whose retrieval failed goes on without a doctrine and does not tell the
+  user (owner decision O2, decisions 2026-12-24).
 - **/turn/stream stage lines and thinking text on prod (decisions 2026-12-05, task t-7b9091da, PR #209).**
   Merged, not shipped; unverified on prod until the next coach ship. Proven only with fakes, in tests and
   against a local uvicorn server. Before PR #209, prod sent no thinking line at all (2026-12-06; the CLI omits

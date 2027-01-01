@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from eval.grounding.score_calibration import (
     judge_action,
     load_labels_json,
@@ -7,6 +9,7 @@ from eval.grounding.score_calibration import (
     score,
 )
 from eval.grounding.types import Action, ClaimType, Verdict
+from eval.llm import LLMError
 
 
 def test_load_labels_json_extracts_valid_verdicts(tmp_path):
@@ -69,3 +72,33 @@ def test_score_computes_agreement():
     assert by_n[1]["match"] is True
     assert by_n[2]["judge"] == "state_as_read" and by_n[2]["human"] == "demote" and by_n[2]["match"] is False
     assert report["labeled"] == 2 and report["agree"] == 1 and report["agreement"] == 0.5
+
+
+@pytest.mark.parametrize("bad_reply", [
+    "no json here",
+    '{"verdicts": [{"claim_id": "c1", "rationale": "a "stray" quote"}]}',
+    '{"verdicts": []}',
+    '{"verdicts": [{"claim_id": "c1"}]}',
+])
+def test_score_counts_an_unparsable_reply_apart_and_goes_on(monkeypatch, bad_reply):
+    good = '{"verdicts": [{"claim_id": "c2", "derived_type": "fact", "grounded": true}]}'
+    replies = iter([bad_reply, good])
+    monkeypatch.setattr("eval.grounding.judge.call_llm", lambda **kw: next(replies))
+    cases = [
+        {"n": 1, "type": "fact", "conf": None, "claim": "x", "source_full": "s", "entry": "e"},
+        {"n": 2, "type": "fact", "conf": None, "claim": "y", "source_full": "s", "entry": "e"},
+    ]
+    report = score(cases, {1: "assert", 2: "assert"}, temperature=5)
+    assert report["unparsable"] == 1
+    assert [(r["n"], r["judge"], r["match"]) for r in report["rows"]] == [
+        (1, "unparsable", None), (2, "assert", True)]
+    assert report["labeled"] == 1 and report["agree"] == 1 and report["agreement"] == 1.0
+
+
+def test_score_still_stops_when_the_call_itself_fails():
+    def judge_fn(claims, sources):
+        raise LLMError("claude CLI exit 1")
+
+    case = {"n": 1, "type": "fact", "conf": None, "claim": "x", "source_full": "s", "entry": "e"}
+    with pytest.raises(LLMError):
+        score([case], {}, temperature=5, judge_fn=judge_fn)

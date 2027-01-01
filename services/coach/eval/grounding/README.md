@@ -22,6 +22,7 @@ Plan: `docs/superpowers/plans/2026-06-05-grounding-gate-precision-eval.md`
 | `corpus.py` | Regression corpus (jsonl + md): catches, corrections, validations. |
 | `gate.py` | Orchestrates segment → judge → decide → rewrite → log → reassemble; opens pending validations. |
 | `harness.py` | Offline precision harness over `cases/*.json`. |
+| `message_eval.py` | Evaluation of the message being answered as a source (kind `user_message`), over `message_cases.json`. |
 | `integration.py` | `maybe_gate(...)` + `detect_validation_signals(...)` adapters for the coach send-path (flag-gated). |
 | `cases/` | Synthetic self-labeling fixtures (planted allow/deny lists). |
 | `validations.py` | Pending-validation store (Stream 2): the coach's open questions/reads per thread. |
@@ -64,16 +65,26 @@ warrants, and makes the gate enforce the split:
   principles (`doctrine/` package — `distill.py` + `build_corpus.py`), retrieved
   into a `<doctrine>` block. Grounds **conceptual/principle** claims only.
 - **Memory (`M1`, kind `memory`, tier 1):** conversation-only per-user facts
-  (mem0, `agent/memory.py`), retrieved into `<about_this_user>`. The ONLY source
-  that can ground a **fact about the user**.
+  (mem0, `agent/memory.py`), retrieved into `<about_this_user>`. Grounds a **fact
+  about the user**.
+- **Current message (`M0`, kind `user_message`, tier 1; owner decision
+  2026-12-24):** the raw text of the message being answered (`Turn.text`), a run
+  brief or voice transcript included, on `/turn` and `/turn/stream`. Grounds a
+  **fact about the user** that the user stated, never a conceptual claim.
+  `/outreach` has none: its directive is service text and quotes the coach.
 
-`decide()` runs in *typed mode* whenever a `doctrine`/`memory` source is present:
-a FACT must be entailed by a MEMORY source (else demote); a CONCEPTUAL claim may
-be entailed by doctrine. Untyped sources keep legacy behaviour. The claim
-contract (`coach_prompt_claims.md`) now cites `M1` for facts, `D1` for principles.
+`decide()` runs in *typed mode* whenever a `doctrine`/`memory`/`user_message`
+source is present: a FACT must be entailed by a MEMORY or USER_MESSAGE source
+(else demote); a CONCEPTUAL claim by a source that is present and is not
+USER_MESSAGE. Untyped sources keep legacy behaviour. The claim contract
+(`coach_prompt_claims.md`) cites `M0` for facts from the message being answered,
+`M1` for facts from memory, `D1` for principles.
+
+A turn without doctrine is a normal turn (owner decision 2026-12-24): it goes on
+without a `D1` source, does not tell the user and does not retry.
 
 **Deploy prerequisite:** build the doctrine corpus + index BEFORE enabling, else
-`<doctrine>` is empty and the coach is ungrounded:
+`<doctrine>` is empty on every turn and no general principle can be asserted:
 ```
 # 1. distill raw vault -> clean principle corpus (subscription LLM)
 COACH_VAULT_PATH=/vault COACH_DOCTRINE_CORPUS_DIR=/data/doctrine_corpus \
@@ -92,6 +103,31 @@ PYTHONPATH=services/coach python3 -m eval.grounding.harness --temperature 6
 ```
 
 Latest calibration: `CALIBRATION.md` (8/8, f000 demotes "punishing yourself").
+
+## Evaluate the user's message as a source (real subscription judge)
+
+```bash
+PYTHONPATH=services/coach python3 -m eval.grounding.message_eval --repeat 3
+```
+
+Runs the synthetic cases of `message_cases.json` (11 types, section 5 of
+`docs/superpowers/specs/2026-12-24-coach-current-message-source.md`) through
+`run_gate`. It prints counts per case and in total, every miss with the verdict the
+judge gave, and every failed call. Options:
+
+- `--without-user-message` drops the `user_message` sources: what the judge got
+  before the gate accepted them.
+- `--repeat 3`, `--temperature 5` (the expected actions are for 5), `--workers 3`
+  (judge calls at the same time, one CLI process each).
+
+Good to know:
+
+- The bar: no false accept in any case, no false demotion in cases 09 to 11.
+- A failed judge call is counted apart, never as accepted.
+- An expected action is the rule of the spec. Do not change one to make a run pass.
+- To compare with an older gate, export its commit with `git archive` into an empty
+  directory, copy `message_eval.py` and `message_cases.json` in, and run there with
+  `--without-user-message`. They need nothing newer than `e301d01`.
 
 ## Run the tests (offline, monkeypatched LLM)
 
