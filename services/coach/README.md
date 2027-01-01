@@ -115,8 +115,10 @@ and a fact counts whichever of the user's messages states it.
 
 Earlier messages (owner decision 2027-01-01) are kept only with the gate on, and only in the memory of the
 process (`agent/service.py:_user_messages`), for as long as the session the coach resumes: `/reset` and a
-restart drop both. A message is kept when its turn stored its session, so a failed or timed-out turn leaves
-nothing. Per user at most 21 messages of at most 6,000 bytes each (126,000 bytes). Never kept: coach
+restart drop both. A message is kept once its turn is known not to have failed, so a turn that ends in the
+canned failure reply leaves nothing. A turn that reports another session id than the one it resumed drops the
+older messages. A session the CLI no longer finds is not dropped: every turn fails until a `/reset` or a
+restart. Per user at most 21 messages of at most 6,000 bytes each (126,000 bytes). Never kept: coach
 replies, the outreach directive, the composed prompt.
 
 A turn without doctrine, because none was found or the retrieval failed, is a normal turn: the coach

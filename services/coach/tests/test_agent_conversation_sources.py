@@ -85,6 +85,9 @@ class _Coach:
         self.doctrine = _Retriever()
         self.draft = ""            # str, or a function of the query
         self.fail = False          # the agent breaks after its first message
+        self.out_of_turns = False  # the CLI stops the loop at its max_turns
+        self.lost = False          # the CLI does not find the session to resume
+        self.renamed = False       # the CLI answers in another session than the resumed one
         self.started = None        # set, and the answer held back, when not None
         self.queries: list[str] = []
         self.resumed: list[tuple[str | None, bool]] = []
@@ -124,7 +127,9 @@ def coach(monkeypatch, tmp_path):
 
         async def receive_response(self):
             sid = self._options.resume
-            if sid is None or self._options.fork_session:
+            if sid and c.lost:  # as the real CLI does (tried with claude-agent-sdk 0.2.202)
+                raise RuntimeError(f"No conversation found with session ID: {sid}")
+            if sid is None or self._options.fork_session or c.renamed:
                 c.sessions += 1
                 sid = f"sid-{c.sessions}"
             draft = c.draft(c.queries[-1]) if callable(c.draft) else c.draft
@@ -134,7 +139,7 @@ def coach(monkeypatch, tmp_path):
                 await asyncio.sleep(30)
             if c.fail:
                 raise RuntimeError("the agent broke")
-            yield ResultMessage(subtype="success", duration_ms=0, duration_api_ms=0, is_error=False,
+            yield ResultMessage(subtype="error_max_turns" if c.out_of_turns else "success", duration_ms=0, duration_api_ms=0, is_error=False,
                                 num_turns=1, session_id=sid)
 
     monkeypatch.setattr("claude_agent_sdk.ClaudeSDKClient", Client)
@@ -234,6 +239,30 @@ def test_a_failed_turn_leaves_nothing(coach, endpoint, earlier):
     assert [text for _, text in coach.user_sources()] == [*earlier, "Was my heart rate too high?"]
 
 
+@pytest.mark.parametrize("endpoint", ENDPOINTS)
+@pytest.mark.parametrize("earlier", [[], ["Ran 8 km on Monday."]], ids=["first", "later"])
+@pytest.mark.parametrize("draft, out_of_turns", [("API Error: Unable to connect to API", False), ("", True)],
+                         ids=["api_error", "max_turns_no_text"])
+def test_a_turn_that_fails_after_the_agent_ended_normally_leaves_nothing(
+        coach, endpoint, earlier, draft, out_of_turns):
+    for text in earlier:
+        ask(coach, endpoint, text, "Good.")
+    coach.out_of_turns = out_of_turns
+    assert ask(coach, endpoint, BRIEF, draft) in (svc.conn_trouble_reply(None), "")
+    assert svc._earlier_messages("runner") == tuple(earlier)
+    coach.out_of_turns = False
+    # Sent again, as the canned reply asks: listed once, as the current message.
+    assert ask(coach, endpoint, BRIEF, fact(FACT)) == FACT
+    assert [text for _, text in coach.user_sources()] == [*earlier, BRIEF]
+
+
+@pytest.mark.parametrize("endpoint", ENDPOINTS)
+def test_a_max_turns_stop_with_text_is_a_turn_and_is_kept(coach, endpoint):
+    coach.out_of_turns = True
+    assert ask(coach, endpoint, BRIEF, fact(FACT)) == FACT
+    assert svc._earlier_messages("runner") == (BRIEF,)
+
+
 def test_a_turn_over_its_budget_leaves_nothing(coach, monkeypatch):
     monkeypatch.setenv("COACH_STREAM_BUDGET_S", "0.2")
 
@@ -247,12 +276,28 @@ def test_a_turn_over_its_budget_leaves_nothing(coach, monkeypatch):
     assert svc._earlier_messages("runner") == () and not svc._user_messages
 
 
-def test_a_session_that_is_gone_takes_its_messages_with_it(coach):
-    ask(coach, "/turn", BRIEF, "How did it feel?")
-    svc._sessions.reset("runner")  # however it was dropped
-    assert svc._earlier_messages("runner") == ()
-    ask(coach, "/turn", "New start.", "Hi.")
-    ask(coach, "/turn", "Next.", fact(FACT))
+@pytest.mark.parametrize("endpoint", ENDPOINTS)
+def test_a_session_the_cli_lost_keeps_failing_until_a_reset(coach, endpoint):
+    """Nothing drops a lost session: its id and its messages stay, and no answer is
+    given on them. The reset drops both."""
+    ask(coach, endpoint, BRIEF, "How did it feel?")
+    coach.lost, coach.draft = True, fact(FACT)
+    judged = len(coach.judge.calls)
+    for text in ("Was it too hot?", "Was it too hot?"):
+        post(endpoint, user_id="runner", text=text, channel="test")
+    assert svc._sessions.get("runner") == "sid-1" and svc._earlier_messages("runner") == (BRIEF,)
+    assert len(coach.judge.calls) == judged
+    post("/reset", user_id="runner")
+    assert ask(coach, endpoint, "Was it too hot?", fact(FACT)) == QUESTION
+
+
+@pytest.mark.parametrize("endpoint", ENDPOINTS)
+def test_messages_do_not_carry_over_to_another_session(coach, endpoint):
+    ask(coach, endpoint, BRIEF, "How did it feel?")
+    coach.renamed = True
+    ask(coach, endpoint, "New start.", "Hi.")
+    coach.renamed = False
+    assert ask(coach, endpoint, "Next.", fact(FACT)) == QUESTION
     assert [text for _, text in coach.user_sources()] == ["New start.", "Next."]
 
 

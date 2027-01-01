@@ -194,21 +194,28 @@ _sessions = SessionMap()
 # grounding sources for facts about them (owner decision 2027-01-01). In this
 # process's memory only, like `_sessions`, and only with the gate on. The CLI's session
 # file is no substitute: it holds the composed prompts and the coach's words.
-# `_store_session` is the only writer. Bounded per user: each message is cut to what
+# `_keep_message` is the only one that adds. Bounded per user: each message is cut to what
 # the judge can get of it, and one more than the judge can get is kept, so that its
 # omission note stays true.
 _user_messages: dict[str, collections.deque[str]] = {}
 
 
-def _store_session(user_id: str, sid: str, text: str) -> None:
-    """The run that carried ``text`` is now part of the session the user's next turn
-    resumes. A run that failed or was abandoned never gets here. An outreach's ``text``
-    is service text: it stores the session (its fork holds the user's earlier messages
-    too) and keeps nothing."""
-    if _sessions.get(user_id) is None:  # a new session: nothing of an older one
+def _store_session(user_id: str, sid: str) -> None:
+    """``sid`` is the session the user's next turn resumes. A turn keeps the id it
+    resumed, so another id is another session and nothing of the older one is kept.
+    Only an outreach changes the id of the same conversation: its fork holds the
+    user's earlier messages too."""
+    before = _sessions.get(user_id)
+    if before is None or (before != sid and not _outreach_fork.get()):
         _user_messages.pop(user_id, None)
     _sessions.set(user_id, sid)
-    if gate_enabled() and text.strip() and not _outreach_fork.get():
+
+
+def _keep_message(user_id: str, text: str) -> None:
+    """Called by a turn once it is known not to have failed. The agent function cannot
+    know: a CLI API error and a max_turns stop without text end it normally, with the
+    session stored."""
+    if gate_enabled() and text.strip() and _sessions.get(user_id) is not None:
         kept = _user_messages.setdefault(
             user_id, collections.deque(maxlen=EARLIER_MESSAGES_MAX + 1))
         kept.append(cut_earlier_message(text))
@@ -221,7 +228,7 @@ def _drop_session(user_id: str) -> None:
 
 def _earlier_messages(user_id: str) -> tuple[str, ...]:
     """What the user wrote in the session their turn is about to resume. Read before
-    the agent runs: the turn's own message is added when its session is stored."""
+    the agent runs: the turn's own message is added after it (`_keep_message`)."""
     if _sessions.get(user_id) is None:
         return ()
     return tuple(_user_messages.get(user_id, ()))
@@ -1408,7 +1415,7 @@ async def _chat_with_agent(user_id: str, text: str) -> Tuple[str, list[str]]:
                 _sniff_session(client.receive_response(), captured), stats
             )
     if captured.get("sid"):
-        _store_session(user_id, captured["sid"], text)
+        _store_session(user_id, captured["sid"])
     # Inbox records the deterministic pre-retrieval plus any slugs the model
     # pulled itself via search_vault, deduped.
     return reply, _merge_sources(pre_slugs, tool_slugs)
@@ -1450,7 +1457,7 @@ async def _stream_agent(user_id: str, text: str) -> AsyncIterator:
         ):
             yield item
     if captured.get("sid"):
-        _store_session(user_id, captured["sid"], text)
+        _store_session(user_id, captured["sid"])
     perf_count("agent_roundtrips", counter.get("roundtrips", 0))
 
 
@@ -1587,6 +1594,7 @@ async def _turn_locked(t: Turn, deadline: float) -> Tuple[Reply, asyncio.Task | 
                 # The text produced so far is the answer; it goes on as usual.
                 log.warning("agent hit max_turns (%d); answering with the text so far",
                             _agent_max_turns())
+            _keep_message(t.user_id, t.text)
             # Join validation-detect before the gate: both touch the pending
             # validations store for this thread, so they must not write it
             # concurrently. Generation dominates, so this await is effectively free.
@@ -1821,6 +1829,7 @@ async def turn_stream(t: Turn) -> StreamingResponse:
                 # no inbox entry — an error turn is not a coaching turn.
                 _fail(ch, failure)
                 return
+            _keep_message(t.user_id, t.text)
 
             # Rationale done → flush any held-back tail before the answer arrives.
             if rationale_on:
