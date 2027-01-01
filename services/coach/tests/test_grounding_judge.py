@@ -89,9 +89,11 @@ def test_prompt_asks_questions_only_for_claims_that_may_be_demoted(monkeypatch):
     _, seen = _judge(monkeypatch, _VERDICT_JSON)
     system = seen["system"]
     assert "QUESTIONS:" in system and "EVERY claim" not in system
-    # a question only for not grounded / contradicted / interpretation claims
-    assert "ONLY for each claim you set grounded=false, contradicts=true, or derived_type interpretation" in system
-    assert "Write NO line for a grounded fact or grounded conceptual claim" in system
+    # a question only for not grounded / contradicted / interpretation claims, and for the
+    # one grounded case decide() may demote
+    assert ("ONLY for each claim you set grounded=false, contradicts=true, or derived_type interpretation, "
+            "or labelled conceptual that you call a fact") in system
+    assert "Write NO line for any other grounded fact or conceptual claim" in system
     # addressed to the user, their language, nothing about the judging
     assert "Address it to the user, in the language of the claim" in system
     assert "Never mention sources, source ids, claims or this judging" in system

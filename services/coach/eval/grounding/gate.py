@@ -9,9 +9,15 @@ call (``Verdict.question``) when every claim id of the draft is safe
 verdict and the question is usable; only otherwise is ``rewrite_fn`` called (one
 more sequential ``claude -p`` per claim). A claim with no verdict at all keeps
 the old fail-safe: demote via ``rewrite_fn``.
+
+A demoted claim is never sent as the coach wrote it. When its rewrite raises, times
+out or gives no words, its line is left out and the rest stays gated
+(``Decision.question`` is then None). After a rewrite that raised, no other is tried in
+that turn: each may take the full timeout while the user waits.
 """
 from __future__ import annotations
 
+import logging
 import re
 from typing import Callable, Optional
 
@@ -25,6 +31,21 @@ from .rewriter import demote_to_question
 from .segmenter import segment, strip_claim_tags
 from .types import Action, ClaimType, Decision, GateResult, Source
 from .validations import PendingValidations
+
+_LOG = logging.getLogger(__name__)
+
+# What the user gets when every line of the reply was left out. It states nothing. In the
+# two languages of the pilot, as agent.failures; the draft is in the user's language.
+NOTHING_LEFT = "Tell me a bit more about that, in your own words."
+NOTHING_LEFT_ES = "Cuéntame un poco más sobre eso, con tus palabras."
+_ES_WORDS_RE = re.compile(r"\b(?:que|de|el|la|los|las|en|un|una|tu|te|es|por|con|para|y)\b", re.IGNORECASE)
+_EN_WORDS_RE = re.compile(r"\b(?:the|you|your|and|of|to|is|in|that|a|was|it|on|for)\b", re.IGNORECASE)
+
+
+def _nothing_left(draft: str) -> str:
+    spanish = len(_ES_WORDS_RE.findall(draft)) > len(_EN_WORDS_RE.findall(draft))
+    return NOTHING_LEFT_ES if spanish else NOTHING_LEFT
+
 
 # The rewriter's output has no length check in code; its prompt asks for "ONE
 # short, open question". A judge question is held to an explicit cap instead:
@@ -161,15 +182,20 @@ def usable_question(q: object, *, source_ids=(), claim_ids=()) -> Optional[str]:
     return q
 
 
-def _asked_for_question(v) -> bool:
+def _asked_for_question(v, label) -> bool:
     """The judge prompt's own rule: a question line only for a claim it set not
-    grounded, contradicted, or interpretation. A line written anyway for a
-    grounded fact or grounded conceptual claim is off that protocol and is never
-    shown; if decide demotes the claim (typed mode), the rewriter writes it."""
-    return (not v.grounded) or v.contradicts or v.derived_type is ClaimType.INTERPRETATION
+    grounded, contradicted, or interpretation, or that the coach labelled conceptual
+    and it calls a fact (decide may demote that one although it is grounded). A line
+    written anyway for another grounded fact or grounded conceptual claim is off that
+    protocol and is never shown; if decide demotes the claim (typed mode), the
+    rewriter writes it."""
+    return (
+        (not v.grounded) or v.contradicts or v.derived_type is ClaimType.INTERPRETATION
+        or (label is ClaimType.CONCEPTUAL and v.derived_type is ClaimType.FACT)
+    )
 
 
-def _judge_question(v, *, ids_safe, claim_ids, source_ids) -> Optional[str]:
+def _judge_question(v, *, label, ids_safe, claim_ids, source_ids) -> Optional[str]:
     """The judge's question for a demoted claim, or None (-> rewriter).
 
     None when the draft's ids are not all safe (``ids_safe`` is
@@ -178,7 +204,7 @@ def _judge_question(v, *, ids_safe, claim_ids, source_ids) -> Optional[str]:
     """
     if not ids_safe:
         return None
-    if not _asked_for_question(v):
+    if not _asked_for_question(v, label):
         return None
     return usable_question(getattr(v, "question", None),
                            source_ids=source_ids, claim_ids=claim_ids)
@@ -200,7 +226,7 @@ def run_gate(
     claims, passthrough = segment(draft)
     # Counts for the enclosing gate_judge perf line (numbers only). Annotated in
     # finally so a failing gate still reports how far it got.
-    counts = {"claims": len(claims), "demoted": 0, "rewrites": 0}
+    counts = {"claims": len(claims), "demoted": 0, "rewrites": 0, "removed": 0}
     try:
         return _run(
             claims, passthrough, sources, counts,
@@ -216,9 +242,23 @@ def _run(
     claims, passthrough, sources, counts, *, temperature, judge_fn, rewrite_fn,
     corpus, validations, ts, thread_id, user_id,
 ) -> GateResult:
-    def rewrite(c):
-        counts["rewrites"] += 1
-        return rewrite_fn(c, sources)
+    rewriter_broken = False
+
+    def rewrite(c) -> Optional[str]:
+        """The question for a demoted claim, or None: its line is then left out."""
+        nonlocal rewriter_broken
+        q = None
+        if not rewriter_broken:
+            counts["rewrites"] += 1
+            try:
+                q = rewrite_fn(c, sources)
+            except Exception as e:  # noqa: BLE001 - the claim must not go out instead
+                rewriter_broken = True
+                _LOG.warning("rewrite failed (%s); leaving demoted claims out", type(e).__name__)
+        if isinstance(q, str) and _word_count(q):
+            return q
+        counts["removed"] += 1
+        return None
 
     verdicts = {v.claim_id: v for v in judge_fn(claims, sources)}
     # Claim ids come from the coach model. A judge question is keyed by id: when
@@ -243,7 +283,8 @@ def _run(
             # Fail-safe: no verdict -> demote (always via the rewriter).
             counts["demoted"] += 1
             q = rewrite(c)
-            out_lines.append(q)
+            if q:
+                out_lines.append(q)
             decisions.append(Decision(c.id, Action.DEMOTE, q))
             continue
         d = decide(v, confidence=c.confidence, temperature=temperature, source_kinds=source_kinds,
@@ -268,11 +309,12 @@ def _run(
                 })
         else:  # DEMOTE
             counts["demoted"] += 1
-            judge_q = _judge_question(v, ids_safe=ids_safe, claim_ids=claim_ids,
+            judge_q = _judge_question(v, label=c.type, ids_safe=ids_safe, claim_ids=claim_ids,
                                       source_ids=source_ids)
             q = judge_q or rewrite(c)
             d.question = q
-            out_lines.append(q)
+            if q:
+                out_lines.append(q)
             if corpus is not None:
                 corpus.append(
                     {
@@ -281,14 +323,14 @@ def _run(
                         "claim_text": c.text,
                         "type": v.derived_type.value,
                         "cited_sources": c.cites,
-                        "demoted_question": q,
+                        "demoted_question": q or "",
                         "judge_rationale": v.rationale,
                         "thread_id": thread_id,
                         "user_id": user_id,
                     }
                 )
                 logged.append(c.id)
-            if validations is not None:
+            if validations is not None and q:  # the user can only answer what they were asked
                 validations.open({
                     "ts": ts,
                     "thread_id": thread_id,
@@ -308,4 +350,6 @@ def _run(
     # through normalization (malformed marker, unexpected shape). Claim/question
     # text is already clean, so on well-formed output this is a no-op.
     message = strip_claim_tags("\n".join(out_lines))
+    if counts["removed"] and not _word_count(message):
+        message = _nothing_left(" ".join([c.text for c in claims] + [passthrough]))
     return GateResult(message=message, decisions=decisions, logged_ids=logged)

@@ -174,7 +174,7 @@ def test_gate_line_failopen_0_when_the_gate_runs(monkeypatch):
     out, line = _gate_judge_line(monkeypatch, lambda c, s: [
         Verdict("c1", ClaimType.FACT, grounded=False, contradicts=False, rationale="")])
     assert out == "Is that how it felt?"
-    assert line.endswith(" claims=1 demoted=1 rewrites=1 failopen=0")
+    assert line.endswith(" claims=1 demoted=1 rewrites=1 removed=0 failopen=0")
 
 
 def test_gate_line_failopen_1_when_the_gate_fails_open(monkeypatch):
@@ -183,7 +183,7 @@ def test_gate_line_failopen_1_when_the_gate_fails_open(monkeypatch):
 
     out, line = _gate_judge_line(monkeypatch, boom)
     assert out == "You ran fast."                       # ungated, tags stripped, as before
-    assert line.endswith(" claims=1 demoted=0 rewrites=0 failopen=1")
+    assert line.endswith(" claims=1 demoted=0 rewrites=0 removed=0 failopen=1")
 
 
 def test_gate_off_line_has_no_gate_fields(monkeypatch):

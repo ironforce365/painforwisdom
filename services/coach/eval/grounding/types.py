@@ -73,7 +73,7 @@ class Verdict:
 class Decision:
     claim_id: str
     action: Action
-    question: Optional[str] = None  # filled when action == DEMOTE
+    question: Optional[str] = None  # DEMOTE: the line sent instead; None = the claim is left out
 
 
 @dataclass

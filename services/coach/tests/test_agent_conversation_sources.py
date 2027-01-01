@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import subprocess
 from types import SimpleNamespace
 
 import httpx
@@ -26,6 +27,9 @@ import agent.retrieval as retrieval  # noqa: E402
 import agent.service as svc  # noqa: E402
 import eval.grounding.integration as integ  # noqa: E402
 import eval.grounding.judge as judge  # noqa: E402
+import eval.grounding.rewriter as rewriter  # noqa: E402
+from eval import llm  # noqa: E402
+from eval.grounding.gate import NOTHING_LEFT  # noqa: E402
 
 QUESTION = "Could you tell me more about that?"
 ENDPOINTS = ["/turn", "/turn/stream"]
@@ -52,6 +56,7 @@ class _Judge:
 
     def __init__(self):
         self.calls: list[dict[str, tuple[str, str]]] = []  # {id: (kind, text)} each
+        self.calls_all_facts = False  # whatever the label says, as for "Heat costs 10 percent"
 
     def __call__(self, *, user: str, **_kw) -> str:
         block, rest = user.split("SOURCES:\n", 1)[1].split("\n\nCLAIMS:\n", 1)
@@ -66,7 +71,7 @@ class _Judge:
                   and ("user_message" in kind or sid in cites.split(","))]
             if label == "conceptual":
                 by += [c for c in cites.split(",") if c not in listed]
-            verdicts.append({"claim_id": cid, "derived_type": label, "grounded": bool(by),
+            verdicts.append({"claim_id": cid, "derived_type": "fact" if self.calls_all_facts else label, "grounded": bool(by),
                              "grounded_by": by, "contradicts": False, "rationale": ""})
         return json.dumps({"verdicts": verdicts})
 
@@ -317,6 +322,28 @@ def test_nothing_is_kept_with_the_gate_off(coach, monkeypatch):
     ask(coach, "/turn/stream", BRIEF, "How did it feel?")
     assert svc._sessions.get("runner") and not svc._user_messages
     assert svc._slugs_to_sources([], "now", ["before"]) == []
+
+
+# ---- a rewrite that fails ------------------------------------------------------
+
+
+@pytest.mark.parametrize("endpoint", ENDPOINTS)
+@pytest.mark.parametrize("how", ["raises", "times_out", "returns_nothing"])
+def test_a_failed_rewrite_releases_no_demoted_claim(coach, monkeypatch, endpoint, how):
+    """The user said the general thing, the judge calls it their fact, the double rule
+    demotes it, and its rewrite fails. Everything else stays gated."""
+    def model_call(cmd, **kw):
+        if how == "times_out":
+            raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+        return SimpleNamespace(returncode=int(how == "raises"), stderr="", stdout='{"result": ""}')
+
+    monkeypatch.setattr(llm.subprocess, "run", model_call)
+    monkeypatch.setattr(integ, "demote_to_question", rewriter.demote_to_question)
+    ask(coach, endpoint, BRIEF, "How did it feel?")
+    coach.judge.calls_all_facts = True
+    draft = "\n".join([fact(FACT), general(GENERAL, "M0", "c2"), fact(UNSTATED, "c3"), "Keep it easy."])
+    assert ask(coach, endpoint, "What about hot days?", draft) == f"{FACT}\nKeep it easy."
+    assert ask(coach, endpoint, "And then?", general(GENERAL, "M0")) == NOTHING_LEFT
 
 
 # ---- outreach ------------------------------------------------------------------
