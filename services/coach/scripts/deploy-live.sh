@@ -15,10 +15,11 @@
 #   4. Build the release folder under a temporary name and rename it.
 #   5. Preflight: env file (compose and systemd must read the port, the bridge address and
 #      the host paths the same, check_env_file.py), API token, bridge address, bind mounts
-#      (absolute, and the vault, corpus and allowlist exist), agent port (one, and free or
-#      held by the current agent, check_agent_port.py), the four volumes. --init allows
-#      missing volumes (new installation only), nothing else. Preflight prints names of
-#      variables, never values: errors of docker compose can quote the env file.
+#      (absolute, and the vault, corpus and allowlist exist), host ports (one for the agent,
+#      and every published one free or held by the current container of its service,
+#      check_agent_port.py), the four volumes. --init allows missing volumes (new
+#      installation only), nothing else. Preflight prints names of variables, never values:
+#      errors of docker compose can quote the env file.
 #   6. up -d --no-build; /health must answer this version; 10 s later every service must
 #      be running.
 #   7. Move `current`, append to `history`, install the watchdog, clean up.
@@ -199,8 +200,8 @@ check_host_path() {  # <variable> <-d|-f> <kind> <path compose will mount>
 # Sets HEALTH_URL. The config holds secrets: it only goes through pipes.
 check_resolved() {
   local config out resolved port
-  # Every profile, so that no service that publishes a port is missed.
-  config="$(compose "$FOLDER" --profile '*' config --format json 2>/dev/null)" \
+  # The same profiles as `up` below: a service it does not start cannot be in the way.
+  config="$(compose "$FOLDER" config --format json 2>/dev/null)" \
     && out="$(printf '%s' "$config" | python3 -I -c "$RESOLVED_PY" 2>/dev/null)" \
     || die "cannot read the ports and bind mounts of the release with $ENV_FILE"
   mapfile -t resolved <<<"$out"

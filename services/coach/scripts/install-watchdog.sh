@@ -7,7 +7,8 @@
 # release: a running process keeps the old release's code.
 #
 # Env: COACH_RELEASES_DIR (default ~/.coach-releases), COACH_ENV_FILE (default
-# .env.coach in the live checkout). The unit itself names the default paths.
+# .env.coach in the live checkout), for the checks here only. The installed unit does not
+# get them: it names the default release folder, and runner.py the default env file.
 set -euo pipefail
 
 UNIT_NAME="painforwisdom-coach-watchdog.service"
