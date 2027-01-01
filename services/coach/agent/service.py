@@ -78,24 +78,33 @@ try:
         gate_enabled,
         maybe_gate,
     )
-    from eval.grounding.types import KIND_DOCTRINE, KIND_MEMORY
+    from eval.grounding.types import KIND_DOCTRINE, KIND_MEMORY, KIND_USER_MESSAGE
     from eval.grounding.types import Source as _GroundingSource
 
-    def _slugs_to_sources(slugs: list[str]) -> list["_GroundingSource"]:
+    def _slugs_to_sources(slugs: list[str], user_text: str = "") -> list["_GroundingSource"]:
         # Doctrine/memory world (Stream 3): a doctrine source (D1, tier 2) and a
-        # user-memory source (M1, tier 1) built from the text stashed this turn.
-        # The gate then enforces: a FACT about the user needs M1 (memory) — a
-        # doctrine source can never warrant biography.
+        # user-memory source (M1, tier 1) built from the text stashed this turn,
+        # plus the message being answered (M0, tier 1; owner decision O1,
+        # 2026-12-24). The gate then enforces: a FACT about the user needs M1 or
+        # M0 — a doctrine source can never warrant biography.
+        #
+        # ``user_text`` is the user's own words, raw: the judge formatting cuts
+        # and escapes them. It is a parameter so that only the user's turns pass
+        # it: /outreach also runs through _compose_turn_prompt, with a directive
+        # the service wrote, and must never turn that into a source.
         dt = _turn_doctrine_text.get()
         mt = _turn_memory_text.get()
-        if dt or mt:
+        ut = user_text if gate_enabled() and user_text.strip() else ""
+        if dt or mt or ut:
             out: list["_GroundingSource"] = []
             if dt:
                 out.append(_GroundingSource(id="D1", tier=2, kind=KIND_DOCTRINE, text=dt))
             if mt:
                 out.append(_GroundingSource(id="M1", tier=1, kind=KIND_MEMORY, text=mt))
+            if ut:
+                out.append(_GroundingSource(id="M0", tier=1, kind=KIND_USER_MESSAGE, text=ut))
             return out
-        # Legacy (flag-off / no doctrine+memory captured): single S1 from vault
+        # Legacy (flag-off / nothing above captured): single S1 from vault
         # chunk text, or text-less per-slug sources for fakes / no retrieval.
         texts = _turn_slug_text.get()
         joined = "\n\n".join(texts[s] for s in slugs if s in texts)
@@ -113,7 +122,7 @@ except Exception:  # noqa: BLE001 - never let eval-package issues break the serv
     def detect_validation_signals(user_text: str, **_kw) -> list:
         return []
 
-    def _slugs_to_sources(slugs: list[str]) -> list:
+    def _slugs_to_sources(slugs: list[str], user_text: str = "") -> list:
         return []
 
 
@@ -1078,9 +1087,12 @@ async def _compose_turn_prompt(user_id: str, text: str) -> Tuple[str, list[str]]
     parts = [f"<user_id>{user_id}</user_id>"]
     if gate_enabled():
         # Doctrine + memory world: ground teaching on distilled doctrine (D1) and
-        # facts about the user ONLY on conversation-derived memory (M1). The raw
-        # vault is never retrieved at coach-time here — it is only distillation
-        # input. Slugs (doctrine principles) still feed the inbox + debug canary.
+        # facts about the user ONLY on conversation-derived memory (M1) or the
+        # message being answered (M0, see _slugs_to_sources). The raw vault is
+        # never retrieved at coach-time here — it is only distillation input.
+        # Slugs (doctrine principles) still feed the inbox + debug canary.
+        # No doctrine, found or failed, is a normal turn: no block, no retry
+        # (owner decision O2, 2026-12-24).
         (doctrine_block, slugs, doctrine_text), (memory_block, memory_text) = await asyncio.gather(
             asyncio.to_thread(_retrieve_doctrine_timed, text),
             asyncio.to_thread(_read_memory_timed, user_id, text),
@@ -1523,7 +1535,7 @@ async def _turn_locked(t: Turn, deadline: float) -> Tuple[Reply, asyncio.Task | 
             with perf_step("gate_judge"):
                 reply_text = await _gate_and_guard(
                     reply_text,
-                    sources=_slugs_to_sources(sources),
+                    sources=_slugs_to_sources(sources, t.text),
                     user_id=t.user_id,
                     thread_id=thread_id,
                     language_code=t.language_code,
@@ -1775,7 +1787,7 @@ async def turn_stream(t: Turn) -> StreamingResponse:
                 with perf_step("gate_judge"):
                     final_text = await _gate_and_guard(
                         final_text,
-                        sources=_slugs_to_sources(merged),
+                        sources=_slugs_to_sources(merged, t.text),
                         user_id=t.user_id,
                         thread_id=thread_id,
                         language_code=t.language_code,
@@ -1949,6 +1961,7 @@ async def _outreach_locked(req: OutreachRequest) -> Reply:
             raise HTTPException(status_code=503, detail="api unreachable; outreach skipped")
         reply_text = await _gate_and_guard(
             reply_text,
+            # No user_text: the directive is service text and quotes the coach.
             sources=_slugs_to_sources(sources),
             user_id=req.user_id,
             thread_id=_grounding_thread(req.user_id),
