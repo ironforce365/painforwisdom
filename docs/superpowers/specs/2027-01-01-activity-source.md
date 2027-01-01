@@ -175,7 +175,9 @@ activity, track (activity or window), window stats, media download, thumbnail.
 ### 2.5 Done when
 Unit tests cover every rule above from the contract fixtures; integration tests run the client
 against the fake server for paging, 304, 401, 403, 404, 429 with `Retry-After`, a resumed download
-and a stopped server. A test asserts that the token is absent from every error and log line.
+and a stopped server. A test asserts that the token is absent from every error and log line, and one
+that a redirect sends nothing to its target. Tests clear `NAVIGATION_API_*` and point the state root at
+`tmp_path`, so a developer's env file is never read. Server tests are marked integration.
 
 ## 3. Stages use every input and record their decision
 
@@ -206,7 +208,8 @@ this section gives them the helpers and does not edit them. It needs no contract
   under about 40 words. The appended prompt names both rules and replaces them: his words in any
   `said` or `wrote` input count, and `measured` figures may be stated as figures.
 - A run without an activity builds byte-identical system and user messages. Prove it with a test that
-  compares both for each stage of this section against strings captured before the change.
+  compares both for each stage of this section against fixtures committed
+  first, in their own commit, before any stage is edited.
 - `tests/test_agent_prompts.py` guards the list of prompt files: extend it.
 
 ### 3.3 The decision block
@@ -275,11 +278,13 @@ Add `activity_inputs` between `transcribe` and `extract`, with the retry policy,
 node must exist in every graph. `ui/runs.py:node_states` shows the node as `skipped` for finished runs
 recorded before this feature. `pipeline/v2/orchestrator.py` keeps its topology and gets one comment;
 if a test compares both topologies, teach the test the one exception. This section owns the
-browser-suite updates that the extra node causes.
+test updates that the extra node causes: `tests/test_ui_runs.py` (exact node set and states) and the
+browser suite's `graph.spec.js`, `api.spec.js` and `dag.spec.js`. `run.json` has no `activity` key in a run
+without one, and the run-list rows do not change.
 
 ### 4.3 What the node does
 1. Fetch the activity. If its etag differs from the one a previous attempt stored, pull again.
-   Selected segments that no longer exist are an error that names them.
+   Selected segments that no longer exist are an error that gives their number, not their names.
 2. Fetch stats per window and the track per activity. Store under `<run_dir>/activity/`:
    `activity.json`, `track.json`, `media/M<n>.mp4|jpg`, `speech/C<n>.txt`, `inputs.json`. A file that is
    already complete is not downloaded again on retry. Never use `processed/<run>/source/`: the console
@@ -291,7 +296,8 @@ browser-suite updates that the extra node causes.
 6. Map the owner's video (2.4), with `video_meta` or `ffprobe` for `creation_time` and the duration.
 7. Write `inputs.json`. Return `activity_inputs_path` and, without a video, `video_date`.
 
-Print counts only, never a title, label, id or coordinate: `stdout.log` gets pasted into issues.
+Print counts only, never a title, label, id or coordinate: `stdout.log` gets pasted into issues. The same
+holds for exception messages, which go to `stdout.log` and Telegram.
 
 ### 4.4 Clip speech
 Extract the Whisper call and its CUDA fallback from `node_transcribe` into
@@ -311,14 +317,16 @@ For clips:
 `call_llm(..., images: Optional[list[bytes]] = None)` adds image blocks to the user message. Without
 images the request is unchanged; with a bound v2 backend and images it raises. Photos go out re-encoded
 as JPEG with the long edge at most 1568 px, which also drops EXIF. Up to 10 per call, all photos
-covered. The prompt asks for what is visible in one or two sentences each, and forbids naming a place,
+covered. `tests/test_agent_prompts.py` checks every prompt file, so add `photo-describer.md` there. The prompt asks for what is visible in one or two sentences each, and forbids naming a place,
 identifying a person, and guessing feelings. A failed or unparsable answer gives that photo `missing`.
 Usage is logged like any LLM stage.
 
 ### 4.6 Done when
 Integration tests against the fake server with a stubbed Whisper and LLM: whole activity; two
 segments; custom window; with a mapped video; with an unmapped video; with a silent video; a retry after a stopped server
-downloads only what is missing; a missing token fails with the plain sentence. A real-graph test (see
+downloads only what is missing; a missing token fails with the plain sentence;
+`--dir` with `--activity` is refused; the photos sent to the model have no EXIF; captured output and
+errors hold no title, label, id or coordinate. A real-graph test (see
 `tests/test_real_graph_hitl.py`) reaches the summarizer from an activity alone, and a
 checkpoint saved by the graph without this node still resumes. The existing suites pass.
 
@@ -379,7 +387,9 @@ or was not chosen. `wordpress_draft` writes its packages with mode `manual` unle
 ### 5.5 Done when
 Unit tests for the candidate and choice rules; integration tests with ffmpeg on synthetic clips for
 remux, cut, join, no audio, rotation, and no location tag in the output (`ffprobe`). The picture tests
-cover photos only, clips only and both. Runs without an activity produce the same packages as before.
+cover photos only, clips only and both. Runs without an activity produce the same packages and messages as
+before, against fixtures committed first. With both targets set to `auto`, an activity run never calls
+`run_target`. A skipped Short leaves no package.
 
 ## 6. Console: browse, select and start
 
@@ -401,7 +411,9 @@ Files: new `pipeline/ui/routes_activities.py`, `static/js/activities.js`, `stati
 
 Service errors map to 502 with the client's sentence, `RateLimited` to 503 with `Retry-After`,
 `NotFound` to 404, a bad selection to 400. The browser never sees the token or the service's URL. The
-routes are plain `def`, so a slow service does not block the event loop.
+routes are plain `def`, so a slow service does not block the event loop. Where `ffprobe` is missing (the
+CI browser job) the video's length is unknown: the preview gives each window's start on the video and
+says the length is not known.
 
 ### 6.2 Launch and restart
 The launcher writes `selection.json` into the new run's `activity/` folder before spawning with
@@ -412,7 +424,8 @@ file needs only its `selection.json`. `list_runs` names an activity input by its
 accepts `--activity`, writes the record in 1.3 and a small synthetic `inputs.json`.
 
 ### 6.3 Screens
-- Header or dashboard link to `#/activities`. List: date filter, "Load more", Refresh. Each row: date,
+- Header or dashboard link to `#/activities`. List: date filter, "Load more", Refresh, and the time of the last
+  check (the client answers from its cache for 60 s). Each row: date,
   title, distance, moving time, climb, counts, and whether the page is public. Nothing polls.
 - Not configured: one card naming the two variables and `OPERATIONS.md` section 9. An error shows its
   sentence and a Retry button. Everything else in the console works in both cases.
@@ -425,13 +438,19 @@ accepts `--activity`, writes the record in 1.3 and a small synthetic `inputs.jso
   reason. "Add a run video" lists the inbox videos and transcripts and shows the mapping. From the
   other side, the Start popup gets "Add an activity", which opens the list and returns to the same
   input with the selection attached.
-- New decision-tree ids for: not configured, service error, browse and filter, select whole,
+- New decision-tree ids (first letter S, R, A, E, F, D, P or N, which the test's pattern requires) for: not configured, service error, browse and filter, select whole,
   select segments, custom window, video with activity, video that does not map. Each id needs a tag at
   every level it declares (`tests/test_decision_tree.py`).
 
 ### 6.4 Done when
 Browser tests drive every screen and state above against the fake navigation server, started as a
-second Playwright `webServer`; the 100% gate passes; no request leaves 127.0.0.1 (assert it). The PR
+second Playwright `webServer`; the 100% gate passes; no browser request leaves 127.0.0.1 (assert it).
+The server process has one environment, so drive "not configured" by mocking the route in the browser
+and prove the real answer in Python. Use a different activity or date for each error case, because the
+cache can hide a change. Allow aborted loads of `/media/` in `e2e/tests/fixtures.js`, as for `/asset/`.
+Add runs with the suite's `addRun()`, not under `tests/fixtures/ui/processed`. Python tests: restart of an
+activity run with and without a video, deleting one removes its media, the exact argv of a launch
+without an activity is unchanged, and neither token nor service URL is in any answer. The PR
 has screenshots of the list, the detail with segments ticked, a custom window, not configured, an
 error, and a video with its mapping.
 
@@ -440,7 +459,8 @@ error, and a video with its mapping.
 Files: new `pipeline/activity/privacy.py`, `static/js/output/inputs.js`,
 `e2e/tests/run-inputs.spec.js`; changed `ui/publish.py` (`readiness`, `confirm`), `ui/routes_publish.py`, `ui/routes_runs.py`,
 `publish/__init__.py:run_target`, `static/js/output/{model,view,publish}.js`, `runheader.js`,
-`api.js`, `fake_runner.py` (decision records); tests.
+`api.js`, `fake_runner.py` (decision records), `decision_tree.json` and the tree in spec 2026-11-05
+section 2; tests.
 
 ### 7.1 Where the inputs came from
 `GET /api/runs/{id}/inputs` gives `{"source": {...}, "inputs": [...], "media": [...], "decisions": [...]}`.
@@ -471,7 +491,9 @@ run a warning missing from that list is refused again. Other runs keep the boole
 enforces the blocks as well, so the command line cannot pass them.
 
 ### 7.3 Done when
-Python tests for each rule, including a term added by an edit after the form loaded. Browser tests for
+Python tests for each rule, including a term added by an edit after the form loaded,
+and that a blocked link is refused through the route and through `run_target`. Existing readiness tests
+pass unedited. Browser tests for
 the section, the header in all four cases, a skipped output, and confirming a privacy warning,
 each with a decision-tree id. The gate passes; screenshots of each.
 
