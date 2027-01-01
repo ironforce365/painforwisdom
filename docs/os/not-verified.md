@@ -436,10 +436,13 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
   cluster lead accepted it, not the owner: a follow-up now costs about what a first turn costs.
   - Known miss: on the fixed drafts (`message_eval --cases conversation_cases.json`, 129 claims) no false accept and 1
     false demotion: "can train" four days a week was read as a plan and not as a fact.
-  - Open: whether the judge became stricter on general claims. 7 of 47 were demoted on the new side and 1 of 49 before
-    (p = 0.03, looked at after the fact). None cited an id that was not offered. By the author's reading 3 were rightly
-    demoted and 4 added a little to the principle; nearly the same sentence as one of the four was asserted in another
-    run. The cause is not known: chance, or the paragraph on earlier messages. Such a claim becomes a question.
+  - Open: why more of the coach's own general claims were demoted, 7 of 47 on the new side and 1 of 49 before (p = 0.03,
+    looked at after the fact). None cited an id that was not offered. By the author's reading 3 were rightly demoted and 4
+    added a little to the principle. The judge's paragraph on earlier messages is not the cause: all 100 general claims of
+    both sides were judged again, five times with it and five times without, and 40 of 500 and 45 of 498 were demoted. The
+    difference is in the drafts: with the same judge 27 of 245 of the new side and 13 of 255 of the old one. Whether the
+    coach writes looser general claims because of the new claim contract, or by chance, is not known. Such a claim becomes
+    a question. Look for it in the same 20 turns.
   - Not run: production, real memories and doctrine, conversations longer than three turns, more than one long brief.
   - Check after the ship, in a conversation where a run brief is sent and then asked about. The log does not say which
     turn is a follow-up, so note the time of the question. The reply uses the figures of the brief and does not ask for
