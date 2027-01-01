@@ -407,6 +407,48 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
     ship, on the first ten turns with doctrine: `docker logs coach-coach-agent 2>&1 | grep 'step=gate_judge' | tail`
     shows `failopen=0` and `demoted=` at or near 0, and `grep 'step=llm_subprocess' | grep 'kind=judge'` shows `ms=`
     under 60000 and no `error=`.
+- **Earlier user messages as a source, and doctrine ids from the text (decisions 2027-01-01, task t-a3ceb4db): needs a
+  coach ship.** Measured on the host on 2027-01-01 with `conversation_eval`, five repeats per side, alternating with the
+  code before (`bea79a4`). Turns 2 and 3; the first four rows are test claims the tool adds to the draft:
+
+  | | before | new |
+  |---|---|---|
+  | a fact of an earlier turn asserted | 0 of 25 | 23 of 23 |
+  | a principle at another rank, cited by its id of turn 1, asserted | 2 of 15 | 14 of 14 |
+  | a fact never stated demoted | 15 of 15 | 14 of 14 |
+  | a general claim on the user's words only demoted | 5 of 5 | 5 of 5 |
+  | the coach's own general claims asserted, run with the test claims | 25 of 25 | **21 of 25** |
+  | the coach's own general claims asserted, run without them | 23 of 24 | **19 of 22** |
+
+  The new side counts 23 and not 25 facts because one turn is missing: its judge call was cut at 60 s, so its four test
+  claims were never judged and **that reply went out unchecked**.
+
+  **The judge takes longer on follow-up turns**, and every call cut at 60 s sends the reply out unchecked. 25 calls per side:
+
+  | | before | new |
+  |---|---|---|
+  | only the coach's claims: median of turn 2 / turn 3 | 9.7 / 8.4 s | 17.9 / 18.6 s |
+  | only the coach's claims: longest / over 45 s / timeouts | 40.6 s / 0 / 0 | 32.3 s / 0 / 0 |
+  | with the test claims: median of turn 2 / turn 3 | 18.3 / 19.5 s | 24.9 / 35.5 s |
+  | with the test claims: longest / over 45 s / timeouts | 43.0 s / 0 / 0 | 60.2 s / 2 / 1 |
+
+  The rise is thinking of the judge, which now has figures to check; before, it had no source and demoted at once. The
+  cluster lead accepted it, not the owner: a follow-up now costs about what a first turn costs.
+  - Known miss: on the fixed drafts (`message_eval --cases conversation_cases.json`, 129 claims) no false accept and 1
+    false demotion: "can train" four days a week was read as a plan and not as a fact.
+  - Open: whether the judge became stricter on general claims. 7 of 47 were demoted on the new side and 1 of 49 before
+    (p = 0.03, looked at after the fact). None cited an id that was not offered. By the author's reading 3 were rightly
+    demoted and 4 added a little to the principle; nearly the same sentence as one of the four was asserted in another
+    run. The cause is not known: chance, or the paragraph on earlier messages. Such a claim becomes a question.
+  - Not run: production, real memories and doctrine, conversations longer than three turns, more than one long brief.
+  - Check after the ship, in a conversation where a run brief is sent and then asked about. The log does not say which
+    turn is a follow-up, so note the time of the question. The reply uses the figures of the brief and does not ask for
+    them back.
+  - Check the first 20 follow-up turns: `docker logs coach-coach-agent 2>&1 | grep 'step=gate_judge'` for `failopen=`, and
+    `grep 'step=llm_subprocess' | grep 'kind=judge'` for `ms=`. **Act when one of them has `failopen=1` with
+    `error=TimeoutExpired`, or when two have `ms=` over 45000.** A shorter paragraph on earlier messages was tried and
+    was not clearly faster (decisions 2027-01-01), so look at the effort setting of the judge or the budget of the
+    earlier messages first.
 - **A turn without doctrine (O2, decisions 2026-12-24): needs a coach ship.** Tested only with a fake agent, never
   with the real model (`turn_timing` always supplies two principles). Check after the ship: find a turn with
   `docker logs coach-coach-agent 2>&1 | grep 'step=doctrine_retrieve' | grep 'chunks=0'`; its reply answers
