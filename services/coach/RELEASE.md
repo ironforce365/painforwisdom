@@ -144,8 +144,9 @@ services/coach/scripts/deploy-live.sh vX.Y.Z
    uses that and needs no network.
 3. Copies the release files out of the coach image into the release folder.
 4. Checks the env file ([its lines](#lines-of-the-env-file)), the API token, the bridge address, the
-   bind mounts (absolute paths, and the vault, corpus and allowlist exist), the agent port (one, and
-   free or held by the running agent) and the four volumes. A refusal names the variable, never its value.
+   bind mounts (absolute paths, and the vault, corpus and allowlist exist), the host ports (one for the
+   agent, and every port a started service publishes is free or held by the running container of that
+   service) and the four volumes. A refusal names the variable, never its value.
 5. Starts the release and waits until `/health` answers this version. 10 s later every service must
    be running.
 6. Moves `current`, adds to `history`, installs the watchdog and removes old versions.
@@ -158,7 +159,7 @@ services/coach/scripts/deploy-live.sh vX.Y.Z
 | `docker compose cannot read ...` or `systemd cannot read ...` (the env file) | what ran before | Correct that line. If it is the last one, look for a quote left open above it. |
 | `a *_HOST_PATH in ... is a relative path` or `<NAME>_HOST_PATH does not name an existing directory` (or `regular file`) | what ran before | Correct that path in the env file, or restore what is missing there, and deploy again. Docker would have mounted an empty directory: an empty vault or allowlist. `--init` does not allow it either. |
 | `cannot tell the one host port of coach-agent` | what ran before | Set `COACH_AGENT_PORT` to one port number, or remove it, and deploy again. |
-| `COACH_AGENT_PORT is also the port of the service ...`, `the port in COACH_AGENT_PORT is already published by the container ...` or `something other than the current coach-agent already listens on the port in COACH_AGENT_PORT` | what ran before | Set `COACH_AGENT_PORT` to a free port, or stop what holds it (`sudo ss -ltnp` shows it), and deploy again. |
+| `<NAME> is also the port of the service ...`, `the port in <NAME> is already published by the container ...` or `something other than the current <service> already listens on the port in <NAME>`, where `<NAME>` is `COACH_AGENT_PORT` or `COACH_MONITOR_PORT` | what ran before | Set that variable to a free port, or stop what holds it (`sudo ss -ltnp` shows it), and deploy again. Two services cannot swap their ports in one deploy. |
 | `vX.Y.Z was not deployed. vA.B.C runs again.` | the previous version | Read the `coach-agent` log lines it printed. Ship a fix. |
 | `... did not come back healthy. THE COACH MAY BE DOWN.` | possibly nothing | `coach-compose.sh ps` and `logs`, then deploy a version that worked. If both versions failed for the same reason, such as a port already in use, a mount that fails or a missing setting, the env file or the host is at fault: every version reads that file, so another version does not help. Correct it, then deploy the version that ran before. |
 | `vX.Y.Z is the current release and it does not run correctly` | the broken version | `deploy-live.sh --rollback` |
