@@ -1,3 +1,7 @@
+import subprocess
+
+import pytest
+
 import eval.grounding.integration as integ
 from eval.grounding.types import ClaimType, Verdict
 
@@ -184,6 +188,38 @@ def test_gate_line_failopen_1_when_the_gate_fails_open(monkeypatch):
     out, line = _gate_judge_line(monkeypatch, boom)
     assert out == "You ran fast."                       # ungated, tags stripped, as before
     assert line.endswith(" claims=1 demoted=0 rewrites=0 removed=0 failopen=1")
+
+
+def _cli(**result):
+    import types
+    return lambda *a, **kw: types.SimpleNamespace(**({"returncode": 0, "stdout": "{}", "stderr": ""} | result))
+
+
+def _raise(exc):
+    def run(*_a, **_kw):
+        raise exc
+    return run
+
+
+@pytest.mark.parametrize("run, why", [
+    (_raise(subprocess.TimeoutExpired("claude", 60)), "timeout"),
+    (_raise(FileNotFoundError("claude")), "cli_start"),
+    (_raise(OSError(7, "Argument list too long")), "cli_start"),
+    # Seen with the real CLI on an API error: exit 1, the reason only on its stdout.
+    (_cli(returncode=1, stdout='{"is_error": true, "api_error_status": 429}'), "cli_exit"),
+    (_cli(stdout='{"is_error": true, "api_error_status": 429}'), "api_error"),
+    (_cli(stdout="Segmentation fault"), "cli_output"),
+    (_cli(stdout='{"result": "I cannot do that."}'), "bad_verdicts"),
+    (_cli(stdout='{"result": "{\\"verdicts\\": [{\\"claim_id\\": \\"c1\\"}]}"}'), "bad_verdicts"),
+])
+def test_the_gate_line_says_why_the_judge_gave_no_verdicts(monkeypatch, run, why):
+    from eval import llm
+    from eval.grounding.judge import judge_claims
+
+    monkeypatch.setattr(llm.subprocess, "run", run)
+    _, line = _gate_judge_line(monkeypatch, judge_claims)
+    assert f" judge_{why}=1 " in line and line.endswith(" failopen=1")
+    assert line.count(" judge_") == 1
 
 
 def test_gate_off_line_has_no_gate_fields(monkeypatch):

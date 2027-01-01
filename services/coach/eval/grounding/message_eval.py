@@ -17,6 +17,8 @@ import argparse
 import json
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import fields
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from eval.grounding.gate import run_gate
@@ -67,6 +69,19 @@ def _text(value) -> str:
     return "\n".join(lines)
 
 
+NOW = datetime(2027, 1, 7, 18, 30, tzinfo=timezone.utc)  # a Thursday
+
+
+def _source(s: dict) -> Source:
+    """``age_hours`` (default 0) is how long before the message being answered an earlier
+    one was sent. Code from before messages had a time gets none."""
+    s = {**s, "text": _text(s["text"])}
+    age = timedelta(hours=s.pop("age_hours", 0))
+    if s["kind"] in (USER_MESSAGE, EARLIER_MESSAGE) and "sent_at" in {f.name for f in fields(Source)}:
+        s["sent_at"] = NOW - age
+    return Source(**s)
+
+
 def load_cases(path: Path = _CASES) -> list[dict]:
     """The cases with their texts expanded and their sources built."""
     cases = json.loads(Path(path).read_text(encoding="utf-8"))["cases"]
@@ -74,7 +89,7 @@ def load_cases(path: Path = _CASES) -> list[dict]:
         {
             **case,
             "draft": _text(case["draft"]),
-            "sources": [Source(**{**s, "text": _text(s["text"])}) for s in case["sources"]],
+            "sources": [_source(s) for s in case["sources"]],
         }
         for case in cases
     ]
@@ -131,7 +146,7 @@ def run_case(case: dict, *, temperature: int, drop: frozenset[str] = frozenset()
             return rewrite_fn(claim, srcs)
         except Exception as e:  # noqa: BLE001
             # The claim is already demoted; only its question is missing. Keep the
-            # decisions of the run. (In the coach this sends the draft ungated.)
+            # decisions of the run. (In the coach the claim is left out.)
             counts["failed_rewrite"] += 1
             errors.append(f"rewrite: {_short(e)}")
             return "(rewrite failed)?"

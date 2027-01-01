@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 from enum import Enum
 from typing import Optional
 
@@ -39,6 +40,9 @@ class Source:
     tier: int            # 1 (primary truth) or 2 (coach-derived)
     kind: str            # thread|debrief|vault_entry|vault_framework|doctrine|memory|user_message|earlier_user_message
     text: str
+    # When the service received it, with its time zone. Only the user's own messages have
+    # one; the one being answered is the judge's "now".
+    sent_at: Optional[datetime] = None
 
 
 @dataclass

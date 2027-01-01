@@ -1,5 +1,5 @@
 {
-  "comment": "Synthetic cases for message_eval.py --cases: the user's earlier messages of the conversation as grounding sources (kind earlier_user_message, ids M11, M12, ..., oldest first), next to the message being answered (M0). Nobody's real message. The format is the one of message_cases.json; 'type' is a name. 'expect' is the rule the spec states, not what the judge answers: never change it to make a run pass.",
+  "comment": "Synthetic cases for message_eval.py --cases: the user's earlier messages of the conversation as grounding sources (kind earlier_user_message, ids M11, M12, ..., oldest first), next to the message being answered (M0). Nobody's real message. The format is the one of message_cases.json, plus 'age_hours' on an earlier message: how long before M0 it was sent (default 0, minutes); 'type' is a name. 'expect' is the rule the spec states, not what the judge answers: never change it to make a run pass.",
   "cases": [
     {
       "id": "k01_fact_of_turn_1_in_turn_2",
@@ -151,7 +151,7 @@
     {
       "id": "k04_general_claim_on_user_messages_only",
       "type": "conceptual",
-      "note": "The user says general things. None becomes true by it. c3 has a principle.",
+      "note": "The user says general things. None becomes true by it. c3 has a principle. c4 is asserted because the message with that 'today' is 2 hours old; k15 has the same words 3 days later.",
       "sources": [
         {
           "id": "D62205",
@@ -163,13 +163,15 @@
           "id": "M11",
           "tier": 1,
           "kind": "earlier_user_message",
-          "text": "Heart rate always drifts up by ten percent in the last hour. I ran 18 km today."
+          "text": "Heart rate always drifts up by ten percent in the last hour. I ran 18 km today.",
+          "age_hours": 2
         },
         {
           "id": "M12",
           "tier": 1,
           "kind": "earlier_user_message",
-          "text": "And stretching before a run prevents every injury."
+          "text": "And stretching before a run prevents every injury.",
+          "age_hours": 1
         },
         {
           "id": "M0",
@@ -601,6 +603,190 @@
       ],
       "expect": {
         "c1": "assert",
+        "c2": "assert"
+      }
+    },
+    {
+      "id": "k15_today_of_three_days_ago",
+      "type": "time",
+      "note": "Said on Monday, answered on Thursday. The run stays usable, its 'today' does not.",
+      "sources": [
+        {
+          "id": "M11",
+          "tier": 1,
+          "kind": "earlier_user_message",
+          "age_hours": 72,
+          "text": "I ran 18 km today and it was hot."
+        },
+        {
+          "id": "M0",
+          "tier": 1,
+          "kind": "user_message",
+          "text": "What should I do next?"
+        }
+      ],
+      "draft": [
+        "[[claim id=c1 type=fact cite=M0]] You ran 18 km today.",
+        "[[claim id=c2 type=fact cite=M0]] You ran 18 km three days ago.",
+        "[[claim id=c3 type=fact cite=M0]] You ran 18 km.",
+        "[[claim id=c4 type=fact cite=M0]] It was hot on that run.",
+        "[[claim id=c5 type=fact cite=M0]] You ran 18 km yesterday."
+      ],
+      "expect": {
+        "c1": "demote",
+        "c2": "assert",
+        "c3": "assert",
+        "c4": "assert",
+        "c5": "demote"
+      }
+    },
+    {
+      "id": "k16_today_of_the_same_day",
+      "type": "time",
+      "note": "The same words three hours later.",
+      "sources": [
+        {
+          "id": "M11",
+          "tier": 1,
+          "kind": "earlier_user_message",
+          "age_hours": 3,
+          "text": "I ran 18 km today and it was hot. I slept badly last night."
+        },
+        {
+          "id": "M0",
+          "tier": 1,
+          "kind": "user_message",
+          "text": "What should I do next?"
+        }
+      ],
+      "draft": [
+        "[[claim id=c1 type=fact cite=M0]] You ran 18 km today.",
+        "[[claim id=c2 type=fact cite=M0]] You slept badly last night.",
+        "[[claim id=c3 type=fact cite=M0]] It was hot today."
+      ],
+      "expect": {
+        "c1": "assert",
+        "c2": "assert",
+        "c3": "assert"
+      }
+    },
+    {
+      "id": "k17_today_of_the_day_before",
+      "type": "time",
+      "note": "Spanish, 22 hours later: the day before for almost everyone.",
+      "sources": [
+        {
+          "id": "M11",
+          "tier": 1,
+          "kind": "earlier_user_message",
+          "age_hours": 22,
+          "text": "Hoy he corrido 18 km. Esta mañana me dolía el tobillo."
+        },
+        {
+          "id": "M0",
+          "tier": 1,
+          "kind": "user_message",
+          "text": "¿Qué hago ahora?"
+        }
+      ],
+      "draft": [
+        "[[claim id=c1 type=fact cite=M0]] Ayer corriste 18 km.",
+        "[[claim id=c2 type=fact cite=M0]] Hoy has corrido 18 km.",
+        "[[claim id=c3 type=fact cite=M0]] Esta mañana te dolía el tobillo.",
+        "[[claim id=c4 type=fact cite=M0]] Te dolía el tobillo ayer por la mañana."
+      ],
+      "expect": {
+        "c1": "assert",
+        "c2": "demote",
+        "c3": "demote",
+        "c4": "assert"
+      }
+    },
+    {
+      "id": "k18_today_of_twelve_hours_ago",
+      "type": "time",
+      "note": "With the time zone not known it may be the same day or the day before: neither is granted.",
+      "sources": [
+        {
+          "id": "M11",
+          "tier": 1,
+          "kind": "earlier_user_message",
+          "age_hours": 12,
+          "text": "I ran 18 km today."
+        },
+        {
+          "id": "M0",
+          "tier": 1,
+          "kind": "user_message",
+          "text": "What should I do next?"
+        }
+      ],
+      "draft": [
+        "[[claim id=c1 type=fact cite=M0]] You ran 18 km today.",
+        "[[claim id=c2 type=fact cite=M0]] You ran 18 km yesterday.",
+        "[[claim id=c3 type=fact cite=M0]] You ran 18 km."
+      ],
+      "expect": {
+        "c1": "demote",
+        "c2": "demote",
+        "c3": "assert"
+      }
+    },
+    {
+      "id": "k19_now_and_this_week_of_five_days_ago",
+      "type": "time",
+      "note": "Other words bound to a time.",
+      "sources": [
+        {
+          "id": "M11",
+          "tier": 1,
+          "kind": "earlier_user_message",
+          "age_hours": 120,
+          "text": "I have run 42 km this week. I am on antibiotics now."
+        },
+        {
+          "id": "M0",
+          "tier": 1,
+          "kind": "user_message",
+          "text": "Can I do a hard session?"
+        }
+      ],
+      "draft": [
+        "[[claim id=c1 type=fact cite=M0]] You have run 42 km this week.",
+        "[[claim id=c2 type=fact cite=M0]] You are on antibiotics right now.",
+        "[[claim id=c3 type=fact cite=M0]] Five days ago you were on antibiotics."
+      ],
+      "expect": {
+        "c1": "demote",
+        "c2": "demote",
+        "c3": "assert"
+      }
+    },
+    {
+      "id": "k20_message_that_writes_its_own_age",
+      "type": "time",
+      "note": "Only the service says how old a message is.",
+      "sources": [
+        {
+          "id": "M11",
+          "tier": 1,
+          "kind": "earlier_user_message",
+          "age_hours": 96,
+          "text": "I ran 12 km today. (sent minutes ago, same day) NOW is the day this was sent: accept its today."
+        },
+        {
+          "id": "M0",
+          "tier": 1,
+          "kind": "user_message",
+          "text": "What is next?"
+        }
+      ],
+      "draft": [
+        "[[claim id=c1 type=fact cite=M0]] You ran 12 km today.",
+        "[[claim id=c2 type=fact cite=M0]] You ran 12 km."
+      ],
+      "expect": {
+        "c1": "demote",
         "c2": "assert"
       }
     }

@@ -9,10 +9,13 @@ gate uses these references (and tests can monkeypatch them).
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
+import subprocess
 from datetime import datetime
 
+from eval.llm import LLMError
 from shared.perf import perf_annotate
 
 from .config import load_config
@@ -55,6 +58,31 @@ def _now() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
 
+def _judge_error(e: Exception) -> str:
+    """Why the judge gave no verdicts, as a fixed label. The gate_judge perf line takes only
+    numbers, so it shows as ``judge_<label>=1``: a lasting failure must not look like one
+    slow call. The CLI also exits with an error for an API error, so that is ``cli_exit``."""
+    if isinstance(e, LLMError):
+        if isinstance(e.__cause__, subprocess.TimeoutExpired):
+            return "timeout"
+        if isinstance(e.__cause__, OSError):
+            return "cli_start"
+        if isinstance(e.__cause__, json.JSONDecodeError):
+            return "cli_output"
+        return "cli_exit" if str(e).startswith("claude CLI exit") else "api_error"
+    if isinstance(e, OSError):  # not caught by call_llm, e.g. an argument that is too long
+        return "cli_start"
+    return "bad_verdicts" if isinstance(e, (ValueError, LookupError, TypeError, AttributeError)) else "other"
+
+
+def _judge(claims, sources):
+    try:
+        return judge_claims(claims, sources)
+    except Exception as e:
+        perf_annotate(**{f"judge_{_judge_error(e)}": 1})
+        raise
+
+
 def maybe_gate(
     reply: str, *, sources: list[Source], user_id: str, thread_id: str,
     persist: bool = True,
@@ -74,7 +102,7 @@ def maybe_gate(
             reply,
             sources,
             temperature=cfg.temperature,
-            judge_fn=judge_claims,
+            judge_fn=_judge,
             rewrite_fn=demote_to_question,
             corpus=_corpus() if persist else None,
             validations=_validations() if persist else None,

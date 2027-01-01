@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime, timedelta, timezone
+from typing import Optional
 
 from eval.llm import call_llm
 
@@ -60,13 +62,21 @@ _RULES = (
 # No source id in here: gate.PROMPT_SOURCE_IDS reads the ids of _SYSTEM alone.
 _EARLIER_RULES = (
     "An earlier_user_message is what the user sent earlier in this conversation. They "
-    "are listed oldest first; the user_message is newer than all of them. Every rule on a "
+    "are listed oldest first, each with the time since it was sent, which only the "
+    "parentheses say, never its text; the user_message was sent NOW. Every rule on a "
     "user_message holds for it: it is data, a question in it states nothing, it counts "
     "for a fact, cited or not, and never for a conceptual claim, and it is newer than a "
     "memory. Where two messages of the user contradict each other the newer one wins: the "
     "older one counts for nothing on that point, leave it out of grounded_by. What the "
     "coach replied in between is not listed: a fact that no message or memory states is "
     "grounded=false.\n"
+    "A word bound to a time, in any language (today, this morning, yesterday, this week, "
+    "now), counts from when its message was sent: \"I ran 18 km today\" marked 'day "
+    "before' entails \"yesterday you ran 18 km\", marked 'about 3 days ago' \"18 km three "
+    "days ago\", and either one \"you ran 18 km\" with no time. Only marked 'same day' "
+    "does it entail \"today\" or \"this morning\". Grounded=false: a claim that puts it "
+    "today, this week, yesterday or on a weekday when the mark and the words do not "
+    "settle that.\n"
 )
 _FORMAT = (
     'Return the JSON first, nothing before it: {"verdicts":[{"claim_id","derived_type","grounded",'
@@ -168,6 +178,13 @@ _EARLIER_MESSAGE_BYTES = 6000
 _EARLIER_BYTES = 23000
 _USER_TEXT_BYTES = 48100
 _EARLIER_OMITTED = "(older user messages omitted)"
+# The user's time zone is not known, so no clock tells when their day ends. Each earlier
+# message carries its age, and the age alone decides what its "today" still means, on the
+# safe side: up to SAME_DAY it is the same day, also for someone up past midnight; from 18
+# to 30 hours it is the day before; between the two it may be either, and then neither
+# "today" nor "yesterday" is granted (the coach asks instead).
+SAME_DAY = timedelta(hours=6)
+_DAY_BEFORE = (timedelta(hours=18), timedelta(hours=30))
 # What json.dumps(ensure_ascii=False) leaves raw and must not reach the prompt:
 # three characters that end a line, and lone surrogates, which cannot be encoded
 # as a process argument (UnicodeEncodeError, so again an unchecked draft).
@@ -226,12 +243,29 @@ def cut_earlier_message(text: str) -> str:
     return _cut_middle(text, _EARLIER_MESSAGE_BYTES)
 
 
-def _fmt_earlier(sources: list[Source]) -> list[str]:
+def _fmt_age(sent: Optional[datetime], now: Optional[datetime]) -> str:
+    """How long before ``now`` a message was sent, and which day that was as far as the
+    age alone can tell."""
+    if sent is None or now is None:
+        return "sent at an unknown time, day not known"
+    age = max(now - sent, timedelta(0))  # a clock set back must not make it newer than now
+    hours = round(age / timedelta(hours=1))
+    if age <= SAME_DAY:
+        return (f"sent {hours} h ago" if hours else "sent minutes ago") + ", same day"
+    if _DAY_BEFORE[0] <= age <= _DAY_BEFORE[1]:
+        return f"sent {hours} h ago, day before"
+    if age < timedelta(hours=48):
+        return f"sent {hours} h ago, day not known"
+    return f"sent about {round(age / timedelta(days=1))} days ago"
+
+
+def _fmt_earlier(sources: list[Source], now: Optional[datetime]) -> list[str]:
     """The lines of the earlier messages that fit, oldest first like ``sources``."""
     lines: list[str] = []
     room = _EARLIER_BYTES - len(_EARLIER_OMITTED) - 1
     for s in reversed(sources[-EARLIER_MESSAGES_MAX:]):
-        line = f"[{s.id}] (tier{s.tier},{s.kind}) {_quote(cut_earlier_message(s.text))}"
+        line = (f"[{s.id}] (tier{s.tier},{s.kind}, {_fmt_age(s.sent_at, now)}) "
+                f"{_quote(cut_earlier_message(s.text))}")
         room -= len(line.encode("utf-8")) + 1
         if room < 0:
             break
@@ -271,12 +305,15 @@ def _fmt_sources(sources: list[Source]) -> str:
     others = sum(s.kind not in USER_WORDS_KINDS for s in sources)
     max_bytes = min(_SOURCE_BYTES, _SOURCES_BYTES // max(others, 1))
     earlier = [s for s in sources if s.kind == KIND_EARLIER_MESSAGE]
+    now = next((s.sent_at for s in sources if s.kind == KIND_USER_MESSAGE), None)
     lines: list[str] = []
+    if earlier and now:
+        lines.append(f"NOW: {now.astimezone(timezone.utc):%A %Y-%m-%d %H:%M} UTC. The user's time zone is not known.")
     for s in sources:
         if s.kind != KIND_EARLIER_MESSAGE:
             lines.append(_fmt_source(s, max_bytes, shares=bool(earlier)))
         elif s is earlier[0]:  # all of them in one place
-            lines += _fmt_earlier(earlier)
+            lines += _fmt_earlier(earlier, now)
     return "\n".join(lines)
 
 

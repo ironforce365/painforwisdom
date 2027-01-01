@@ -276,12 +276,12 @@ def ask(agent: Agent, user_id: str, text: str = MESSAGE) -> tuple[dict, float]:
 
 def parse_perf(log_text: str) -> dict:
     """The figures of one turn from the coach.perf lines of its log."""
-    out: dict = {"judge_calls": [], "prompt_chars": [], "output_tokens": [],
+    out: dict = {"judge_calls": [], "rewrite_calls": [], "prompt_chars": [], "output_tokens": [],
                  "thinking_tokens": [], "guard": "", "gate_lines": 0}
     for step, rest in re.findall(r"\bperf step=(\S+)(.*)", log_text):
         f = dict(re.findall(r"(\w+)=(\S+)", rest))
-        if step == "llm_subprocess" and f.get("kind") == "judge":
-            out["judge_calls"].append({"s": int(f["ms"]) / 1000, "timeout": f.get("error") == "TimeoutExpired"})
+        if step == "llm_subprocess" and f.get("kind") in ("judge", "rewrite"):
+            out[f["kind"] + "_calls"].append({"s": int(f["ms"]) / 1000, "timeout": f.get("error") == "TimeoutExpired"})
         elif step == "judge_prompt":
             out["prompt_chars"].append(int(f["n"]))
         elif step in ("judge_output_tokens", "judge_thinking_tokens"):
@@ -291,7 +291,8 @@ def parse_perf(log_text: str) -> dict:
         elif step == "gate_judge":
             out["gate_lines"] += 1
             out["gate_s"] = int(f["ms"]) / 1000
-            out.update({k: int(f[k]) for k in ("claims", "demoted", "rewrites", "failopen") if k in f})
+            out.update({k: int(f[k]) for k in ("claims", "demoted", "rewrites", "removed", "failopen") if k in f})
+            out.update({"judge_error": k for k in f if k.startswith("judge_")})
     if "topic guard classify failed" in log_text:
         out["guard"] = "fail-open (topic guard)"
     elif "topic guard blocked reply" in log_text:

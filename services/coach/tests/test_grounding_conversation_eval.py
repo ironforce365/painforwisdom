@@ -60,7 +60,7 @@ def run(cmd, **kw):
             raise subprocess.TimeoutExpired(cmd, 60)
         block, claims = prompt.split("SOURCES:\n", 1)[1].split("\n\nCLAIMS:\n", 1)
         listed = {sid: json.loads(text) for sid, text in
-                  re.findall(r"^\[([^\]]+)\] \(tier\d,\w+\) (.+)$", block, re.M)}
+                  re.findall(r"^\[([^\]]+)\] \(tier\d,\w+[^)]*\) (.+)$", block, re.M)}
         out = []
         for cid, label, cites, text in re.findall(
                 r'^(\S+) \| label=(\w+) \| cites=(\S+) \| text="(.*)"$', claims, re.M):
@@ -68,7 +68,7 @@ def run(cmd, **kw):
             by = [s for s, held in listed.items() if all(w in held for w in words)
                   and (s.startswith("M") or s in cites.split(","))]
             out.append({"claim_id": cid, "derived_type": label, "grounded": bool(by), "grounded_by": by,
-                        "contradicts": False, "rationale": ""})
+                        "contradicts": False, "rationale": "not said"})
         text = json.dumps({"verdicts": out})
     elif "content classifier" in prompt:
         text = json.dumps({"on_topic": True, "offers_file": False})
@@ -100,7 +100,11 @@ def test_a_conversation_runs_in_one_session_and_its_planted_claims_are_judged(fa
     assert [len(r["judge_calls"]) for r in rows] == [1, 1, 1]  # no extra call per turn
     for r in rows:
         assert [c["text"] for c in ce.own_claims(r)] == ["You own a boat."]
-        assert ce.own_claims(r)[0]["action"] == "demote"
+        (own,) = ce.own_claims(r)
+        assert own["action"] == "demote" and own["demoted_by"] == "fact: no source entails it"
+        assert (own["grounded"], own["by"], own["contradicts"], own["rationale"]) == (False, [], False, "not said")
+        assert (own["question"], own["question_from"]) == ("Could you say more about that?", "rewriter")
+        assert "You own a boat." in r["draft"]
     assert ce.planted_claims(rows[0]) == []
     for r in rows[1:]:
         planted = ce.planted_claims(r)
@@ -181,6 +185,27 @@ def test_planted_lines_are_claims_with_the_cites_of_turn_1():
     assert [c.text for c in claims] == [p.text for p in ask.planted]
 
 
+@pytest.mark.parametrize("claim, rule", [
+    ({"type": "conceptual", "by": []}, "conceptual: no source entails it"),
+    ({"type": "conceptual", "by": ["M0", "D9"]}, "conceptual: only the user's words or an id that is not listed"),
+    ({"type": "fact", "by": ["M0"]}, "double rule: labelled conceptual, a fact by the user's words or a memory only"),
+    ({"type": "fact", "by": ["D1"]}, "fact: only doctrine or an id that is not listed"),
+    ({"type": "interpretation", "by": []}, "interpretation: confidence not given, labelled conceptual"),
+    ({"type": "interpretation", "by": [], "contradicts": True}, "interpretation: contradicts a source"),
+])
+def test_every_recorded_demotion_names_its_rule(claim, rule):
+    """Each of these is demoted by decide()."""
+    from eval.grounding.decide import decide
+    from eval.grounding.types import Action, ClaimType, Verdict
+
+    claim = {"label": "conceptual", "contradicts": False, "confidence": None} | claim
+    kinds = {"D1": "doctrine", "M0": "user_message"}
+    verdict = Verdict("c1", ClaimType(claim["type"]), bool(claim["by"]), claim["contradicts"], "", claim["by"])
+    assert decide(verdict, confidence=None, temperature=5, source_kinds=kinds,
+                  label=ClaimType.CONCEPTUAL).action is Action.DEMOTE
+    assert ce.demoted_by(claim, kinds) == rule
+
+
 # ---- Report -----------------------------------------------------------------------
 
 
@@ -206,6 +231,18 @@ def test_the_summary_counts_planted_and_own_claims_of_later_turns_by_side():
     assert "| 2 | after | 1 of 2 | 24.0 | 5.0 | 9.0 | 30.8 | 49.5 | 2000 | 2000 |" in text
     assert "- before, race plan, turn 2: PLANTED demoted instead of assert: Your longest run so far is 31 km." in text
     assert "- before, race plan, turn 1: own fact demoted, cites M0: own fact" in text
+
+
+def test_the_summary_counts_model_calls_failures_and_rules():
+    row = _row(2, 20.0, [], own=[("conceptual", "demote")]) | {"rewrites": 2, "failopen": 1, "removed": 1}
+    row["claims"][0] |= {"demoted_by": "conceptual: no source entails it", "rationale": "adds the cause"}
+    row["judge_calls"] = [{"s": 60.1, "timeout": True}]
+    text = ce.format_summary({"before": [_row(2, 20.0, [])], "after": [row, _row(1, 9.0, []) | {"rewrites": 5}]})
+    for line in ("| judge calls over 45 s | 0 | 1 |", "| judge calls cut by the time limit | 0 | 1 |",
+                 "| rewrite calls | 0 | 2 |", "| claims left out | 0 | 1 |",
+                 "| replies sent unchecked (failopen) | 0 | 1 |", "| conceptual: no source entails it | 0 | 1 |"):
+        assert line in text.splitlines()
+    assert "[conceptual: no source entails it; judge: adds the cause]" in text
 
 
 def test_sides_alternate_and_every_turn_is_recorded(monkeypatch, tmp_path, capsys):

@@ -215,11 +215,12 @@ def test_parse_perf_tells_judge_calls_from_rewrites_and_guard():
         "x coach.perf perf step=llm_subprocess ms=7000 model=m kind=guard\n"
         "x coach.perf perf step=llm_subprocess ms=60050 model=m kind=judge error=TimeoutExpired\n"
         "x coach.perf perf step=llm_subprocess ms=6000 model=m kind=rewrite\n"
-        "x coach.perf perf step=gate_judge ms=60100 claims=5 demoted=0 rewrites=0 failopen=1\n")
+        "x coach.perf perf step=gate_judge ms=60100 judge_timeout=1 claims=5 demoted=0 rewrites=0 removed=0 failopen=1\n")
     assert perf["agent_s"] == 21.5 and perf["gate_s"] == 60.1
     assert perf["judge_calls"] == [{"s": 60.05, "timeout": True}]
     assert perf["prompt_chars"] == [5123]
-    assert (perf["claims"], perf["failopen"]) == (5, 1)
+    assert perf["rewrite_calls"] == [{"s": 6.0, "timeout": False}]
+    assert (perf["claims"], perf["removed"], perf["failopen"], perf["judge_error"]) == (5, 0, 1, "judge_timeout")
 
 
 @pytest.mark.parametrize("last, log, status", [
