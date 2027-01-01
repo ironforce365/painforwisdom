@@ -26,8 +26,8 @@ from eval.llm import call_llm
 
 from .types import KIND_EARLIER_MESSAGE, KIND_USER_MESSAGE, USER_WORDS_KINDS, Claim, ClaimType, Source, Verdict
 
-# The judge runs while the user waits, and a call over 60 s sends the reply out
-# unchecked. What costs time is hidden reasoning over loosely worded claims ("right
+# The judge runs while the user waits, and a call over 60 s costs the reply all its
+# tagged claims. What costs time is hidden reasoning over loosely worded claims ("right
 # where your pace fell apart") against a long run brief, more than the length of the
 # prompt. So: one place per rule, a fixed outcome for each case, and ``_CLOSING``,
 # which alone nearly halved the thinking in replays. After any change here, run
@@ -149,7 +149,7 @@ _QLINE_RES = (
 # How much of the user's message the judge sees. A longer one keeps its head and
 # its tail: the user's own words may stand before or after a pasted brief. The cut
 # also bounds the prompt, which call_llm passes as ONE command argument (Linux
-# refuses 131072 bytes or more, and the gate then sends the draft unchecked). One
+# refuses 131072 bytes or more, and the gate then leaves out every tagged claim). One
 # character takes at most 6 bytes once escaped ("\u0001"; UTF-8 takes at most 4), so
 # the message takes at most about 72 KB and leaves over 50 KB for the rest.
 # The worst case of the whole prompt is in README.md ("What the judge reads").
@@ -187,7 +187,7 @@ SAME_DAY = timedelta(hours=6)
 _DAY_BEFORE = (timedelta(hours=18), timedelta(hours=30))
 # What json.dumps(ensure_ascii=False) leaves raw and must not reach the prompt:
 # three characters that end a line, and lone surrogates, which cannot be encoded
-# as a process argument (UnicodeEncodeError, so again an unchecked draft).
+# as a process argument (UnicodeEncodeError, so again no claim is left).
 _RAW_UNSAFE_RE = re.compile("[\x85\u2028\u2029\ud800-\udfff]")
 
 

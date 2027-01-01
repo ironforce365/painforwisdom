@@ -152,14 +152,14 @@ Size in bytes of the whole judge prompt without the claims, with five principles
 
 | Content | First turn | With earlier messages |
 |---|---|---|
-| fixed text only | 3,184 | 3,819 |
-| principles and memories of 2,500 characters, message of 12,000 | 30,184 | - |
-| the same with a short message (200 characters); earlier a brief of 4,000 and three short ones | 18,384 | 23,733 |
-| all at their budget, plain prose | 51,207 | 69,942 |
-| all at their budget, only characters that escape to six bytes | 111,207 | 105,998 |
+| fixed text only | 3,228 | 4,469 |
+| principles and memories of 2,500 characters, message of 12,000 | 30,228 | - |
+| the same with a short message (200 characters); earlier a brief of 4,000 and three short ones | 18,428 | 24,503 |
+| all at their budget, plain prose | 51,251 | 70,672 |
+| all at their budget, only characters that escape to six bytes | 111,251 | 106,728 |
 
 The prompt is one process argument and may have 131,071 bytes, so the worst case leaves
-19,864 bytes for the claims on a first turn and over 25,000 on a later one. The claims are
+19,820 bytes for the claims on a first turn and 24,343 on a later one. The claims are
 not bounded. The earlier messages take less than what the message being answered gives
 up, so they can never make the worst case worse (`test_grounding_judge.py`). More principles
 do not change the last two rows by more than their line prefixes.
