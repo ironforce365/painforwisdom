@@ -247,6 +247,9 @@ What the coach writes varies, so the turns after the first are measured in two w
 - **The coach's own claims**: how many the gate asserted, and the text of each demoted
   one. Read those: some are right to be demoted.
 
+The planted claims make the judge work longer. For the time a turn really takes, run it with
+`--no-planted`: then only what the coach wrote is judged.
+
 It also prints the times and the judge prompt per turn, and `--records` keeps every claim
 with its verdict. To compare with an older coach, copy both files into its export:
 

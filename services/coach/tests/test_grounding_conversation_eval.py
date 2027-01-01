@@ -30,6 +30,7 @@ import eval.llm as llm
 from eval.grounding import conversation_eval
 
 fd, opts = int(sys.argv[1]), json.loads(sys.argv[2])
+conversation_eval._PLANTED = not opts.get("no_planted")
 turns = []
 
 class Client:
@@ -55,6 +56,8 @@ class Client:
 def run(cmd, **kw):
     prompt = cmd[2]
     if "\nCLAIMS:\n" in prompt:
+        if opts.get("judge_times_out_on") == len(turns):
+            raise subprocess.TimeoutExpired(cmd, 60)
         block, claims = prompt.split("SOURCES:\n", 1)[1].split("\n\nCLAIMS:\n", 1)
         listed = {sid: json.loads(text) for sid, text in
                   re.findall(r"^\[([^\]]+)\] \(tier\d,\w+\) (.+)$", block, re.M)}
@@ -124,6 +127,26 @@ def test_a_bad_turn_ends_the_conversation(fake_agent, opts, turns, status):
     assert rows[-1]["status"].startswith(status)
 
 
+def test_without_planted_claims_only_the_coachs_own_are_judged(fake_agent, monkeypatch):
+    assert "--no-planted" not in ce.agent_command(3)
+    fake_agent(no_planted=True)
+    rows = ce.converse(ce.tt.COACH_DIR, "race plan")
+    assert [r["status"] for r in rows] == ["ok"] * 3
+    assert all(len(r["claims"]) == 1 and ce.planted_claims(r) == [] for r in rows)
+    monkeypatch.undo()
+    monkeypatch.setattr(ce, "_PLANTED", False)
+    assert "--no-planted" in ce.agent_command(3)
+
+
+def test_a_turn_whose_judge_was_cut_says_so_and_its_call_counts_in_the_times(fake_agent):
+    fake_agent(judge_times_out_on=2)
+    rows = ce.converse(ce.tt.COACH_DIR, "race plan")
+    assert len(rows) == 2 and "FAIL-OPEN" in rows[1]["status"] and "session" not in rows[1]["status"]
+    rows[1]["judge_calls"][0]["s"] = 60.1
+    line = next(x for x in ce.format_summary({"after": rows}).splitlines() if x.startswith("| 2 | after |"))
+    assert "| 0 of 1 |" in line and line.count("60.1") == 2
+
+
 def test_a_process_that_dies_at_start_is_a_failed_conversation(monkeypatch):
     monkeypatch.setattr(ce, "agent_command", lambda fd: [sys.executable, "-c", "raise SystemExit(3)"])
     (row,) = ce.converse(ce.tt.COACH_DIR, "run brief")
@@ -180,7 +203,7 @@ def test_the_summary_counts_planted_and_own_claims_of_later_turns_by_side():
     assert f"| planted: {ce.FACT} | assert | 0 of 1 asserted | 1 of 1 asserted |" in text
     assert f"| planted: {ce.UNSTATED} | demote | 1 of 1 demoted | 1 of 1 demoted |" in text
     assert "| the coach's own: facts about the user | - | 1 of 2 asserted | 1 of 1 asserted |" in text
-    assert "| 2 | after | 1 of 2 | 24.0 | 5.0 | 9.0 | 12.0 | 12.0 | 2000 | 2000 |" in text
+    assert "| 2 | after | 1 of 2 | 24.0 | 5.0 | 9.0 | 30.8 | 49.5 | 2000 | 2000 |" in text
     assert "- before, race plan, turn 2: PLANTED demoted instead of assert: Your longest run so far is 31 km." in text
     assert "- before, race plan, turn 1: own fact demoted, cites M0: own fact" in text
 

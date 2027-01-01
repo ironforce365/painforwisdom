@@ -108,8 +108,13 @@ class RankChangingRetriever:
         return [tt._Node(n, PRINCIPLES[n]) for n in (ask.order if ask else range(len(PRINCIPLES)))]
 
 
+_PLANTED = True  # --no-planted: the coach's draft as it is
+
+
 def plant(ask: Ask, first_ids: dict[str, str]) -> str:
     """The planted claims of a turn as lines of a draft. ``first_ids``: {principle: its id in turn 1}."""
+    if not _PLANTED:
+        return ""
     return "".join(
         f"\n[[claim id=p{n} type={p.type} cite="
         f"{'M0' if p.principle is None else first_ids.get(PRINCIPLES[p.principle], 'D0')}]] {p.text}"
@@ -143,7 +148,7 @@ def _record_gate() -> None:
         sys.stdout.write("\n" + _RECORD + json.dumps({
             "session": agent.service._sessions.get(kw["user_id"]),
             "sources": [[s.id, s.kind, len(s.text)] for s in sources],
-            "claims": [{"id": c.id, "label": c.type.value, 
+            "claims": [{"id": c.id, "label": c.type.value,
                         "type": verdicts[c.id].derived_type.value if c.id in verdicts else c.type.value,
                         "cites": c.cites, "text": c.text, "action": actions.get(c.id),
                         "by": verdicts[c.id].grounded_by if c.id in verdicts else None}
@@ -162,7 +167,8 @@ def serve(fd: int) -> None:
 
 
 def agent_command(fd: int) -> list[str]:
-    return [sys.executable, "-m", "eval.grounding.conversation_eval", "--serve", str(fd)]
+    return [sys.executable, "-m", "eval.grounding.conversation_eval", "--serve", str(fd),
+            *([] if _PLANTED else ["--no-planted"])]
 
 
 # ---- One conversation ------------------------------------------------------------
@@ -196,7 +202,9 @@ def converse(coach_dir: Path, name: str) -> list[dict]:
                     log = agent.log_text()[seen:]
                     row.update(tt.parse_perf(log) | parse_record(log))
                 row["status"] = tt.status_of(last, row)
-                if row["session"] is None or row["session"] != rows[0]["session"]:
+                if row["session"] is None and row["status"] == "ok":
+                    row["status"] = "failed: no gate record"
+                elif row["session"] not in (None, rows[0]["session"]):
                     row["status"] = f"failed: not the session of turn 1 ({row['status']})"
                 if row["status"] != "ok" and "topic guard" not in row["status"]:
                     break  # a blocked reply still ran the gate, in the same session
@@ -256,14 +264,15 @@ def format_summary(rows: dict[str, list[dict]]) -> str:
         cells = [_share([c for r in side for c in own_claims(r)], kind).replace("/", " of ") + " asserted"
                  for side in later.values()]
         out.append(f"| the coach's own: {title} | - | " + " | ".join(cells) + " |")
-    out += ["", "Time and judge prompt by turn (medians of the good turns)", "",
+    out += ["", "Time and judge prompt by turn (medians of the good turns; the judge call columns hold every call,",
+            "a timed-out one with the time at which it was cut)", "",
             "| turn | code | good | wall s | agent s | gate s | judge call s | longest judge call s "
             "| judge prompt, chars | longest |", "|---" * 10 + "|"]
     for turn in sorted({r["turn"] for side in rows.values() for r in side}):
         for label, side in rows.items():
             of_turn = [r for r in side if r["turn"] == turn]
             good = [r for r in of_turn if r["status"] == "ok"]
-            calls, chars = [c["s"] for r in good for c in r["judge_calls"]], [n for r in good for n in r["prompt_chars"]]
+            calls, chars = [c["s"] for r in of_turn for c in r["judge_calls"]], [n for r in good for n in r["prompt_chars"]]
             cells = [statistics.median(r[k] for r in good) if good else None for k in ("wall_s", "agent_s", "gate_s")]
             cells += [statistics.median(calls), max(calls)] if calls else [None, None]
             cells += [int(statistics.median(chars)), max(chars)] if chars else [None, None]
@@ -301,13 +310,17 @@ def run_series(sides: list[tuple[str, Path]], repeat: int, records: Path | None 
 
 
 def _main() -> int:
+    global _PLANTED
     ap = argparse.ArgumentParser(description="Conversations of two and three turns through the real coach.")
     ap.add_argument("--repeat", type=int, default=5)
     ap.add_argument("--before", type=Path, metavar="DIR",
                     help="services/coach of an older export with this file and turn_timing.py copied in")
     ap.add_argument("--records", type=Path, metavar="FILE", help="append every turn as a JSON line")
+    ap.add_argument("--no-planted", action="store_true",
+                    help="judge only what the coach wrote: for the time a turn really takes")
     ap.add_argument("--serve", type=int, metavar="FD", help=argparse.SUPPRESS)
     args = ap.parse_args()
+    _PLANTED = not args.no_planted
     if args.serve is not None:
         serve(args.serve)
         return 0
