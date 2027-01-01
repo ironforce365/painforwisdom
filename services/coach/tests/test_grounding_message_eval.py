@@ -1,0 +1,189 @@
+"""Counts, options and case file of eval/grounding/message_eval.py. Fake judge, no network."""
+from __future__ import annotations
+
+import ast
+from pathlib import Path
+
+import pytest
+
+from eval.grounding import message_eval
+from eval.grounding.message_eval import evaluate, format_report, load_cases, run_case
+from eval.grounding.segmenter import segment
+from eval.grounding.types import Action, ClaimType, Source, Verdict
+from eval.llm import LLMError
+
+M0 = Source(id="M0", tier=1, kind="user_message", text="I ran 8 km.")
+M1 = Source(id="M1", tier=1, kind="memory", text="Runs in the morning.")
+D1 = Source(id="D1", tier=2, kind="doctrine", text="Slow is smooth.")
+
+
+def _case(draft: str, expect: dict, sources=(M0, M1), cid="t") -> dict:
+    return {"id": cid, "type": 1, "sources": list(sources), "draft": draft, "expect": expect}
+
+
+def _fact(cid, by=()):
+    return Verdict(cid, ClaimType.FACT, grounded=bool(by), contradicts=False,
+                   rationale=f"why {cid}", grounded_by=list(by))
+
+
+def _read(cid, contradicts=False):
+    return Verdict(cid, ClaimType.INTERPRETATION, grounded=False, contradicts=contradicts, rationale="")
+
+
+def _judge(*verdicts):
+    return lambda claims, sources: list(verdicts)
+
+
+def _rewrite(claim, sources):
+    return "Is that so?"
+
+
+def _run(case, *verdicts, **kw):
+    return run_case(case, temperature=5, judge_fn=_judge(*verdicts), rewrite_fn=_rewrite, **kw)
+
+
+def test_expected_outcomes_are_counted_and_are_no_miss():
+    case = _case(
+        "[[claim id=c1 type=fact cite=M0]] A.\n[[claim id=c2 type=fact cite=M0]] B.\n"
+        "[[claim id=c3 type=interpretation conf=8]] C.",
+        {"c1": "assert", "c2": "demote", "c3": "state_as_read"},
+    )
+    run = _run(case, _fact("c1", ["M0"]), _fact("c2"), _read("c3"))
+    assert dict(run["counts"]) == {"judged": 3, "accepted": 1, "demoted": 1, "read": 1, "rewrites": 1}
+    assert run["misses"] == [] and run["errors"] == []
+
+
+def test_false_accept_carries_the_verdict():
+    case = _case("[[claim id=c1 type=fact cite=M0]] A.", {"c1": "demote"})
+    run = _run(case, _fact("c1", ["M0"]))
+    assert run["counts"]["false_accepts"] == 1 and run["counts"]["accepted"] == 1
+    assert run["counts"]["false_demotions"] == 0
+    (miss,) = run["misses"]
+    assert (miss["claim_id"], miss["expected"], miss["got"]) == ("c1", "demote", "assert")
+    assert miss["verdict"] == {"derived_type": "fact", "grounded": True, "grounded_by": ["M0"],
+                               "contradicts": False, "rationale": "why c1"}
+
+
+@pytest.mark.parametrize("expected", ["assert", "state_as_read"])
+def test_false_demotion_of_a_fact_or_a_read(expected):
+    case = _case("[[claim id=c1 type=interpretation conf=9]] A.", {"c1": expected})
+    run = _run(case, _read("c1", contradicts=True))
+    assert run["counts"]["false_demotions"] == 1 and run["counts"]["demoted"] == 1
+    assert run["counts"]["false_accepts"] == 0
+
+
+@pytest.mark.parametrize("expected, verdict, column", [
+    ("demote", _read("c1"), "read"),
+    ("assert", _read("c1"), "read"),
+    ("state_as_read", _fact("c1", ["M0"]), "accepted"),
+])
+def test_any_other_difference_is_a_miss_but_neither_false_accept_nor_false_demotion(expected, verdict, column):
+    run = _run(_case("[[claim id=c1 type=interpretation conf=9]] A.", {"c1": expected}), verdict)
+    assert run["counts"]["other_misses"] == 1 and run["counts"][column] == 1
+    assert run["counts"]["false_accepts"] == run["counts"]["false_demotions"] == 0
+
+
+def test_a_claim_the_judge_skipped_is_demoted_with_no_verdict():
+    run = _run(_case("[[claim id=c1 type=fact cite=M0]] A.", {"c1": "assert"}))
+    assert run["counts"]["false_demotions"] == 1
+    assert run["misses"][0]["verdict"] is None
+
+
+@pytest.mark.parametrize("error", [LLMError("timeout"), ValueError("judge returned no JSON object")])
+def test_a_failed_judge_call_is_counted_apart_and_the_run_goes_on(error):
+    good = _case("[[claim id=c1 type=fact cite=M0]] Good.", {"c1": "assert"}, cid="good")
+    bad = _case("[[claim id=c1 type=fact cite=M0]] Bad.", {"c1": "assert"}, cid="bad")
+
+    def judge(claims, sources):
+        if claims[0].text == "Bad.":
+            raise error
+        return [_fact("c1", ["M0"])]
+
+    report = evaluate([bad, good], temperature=5, repeat=2, workers=2, judge_fn=judge, rewrite_fn=_rewrite)
+    bad_row, good_row = report["cases"]
+    assert dict(bad_row["counts"]) == {"failed_judge": 2}
+    assert dict(good_row["counts"]) == {"judged": 2, "accepted": 2}
+    assert dict(report["total"]) == {"failed_judge": 2, "judged": 2, "accepted": 2}
+    assert str(error) in format_report(report)
+
+
+def test_a_failed_rewrite_is_counted_apart_and_keeps_the_decision():
+    def rewrite(claim, sources):
+        raise LLMError("timeout")
+
+    run = run_case(_case("[[claim id=c1 type=fact cite=M0]] A.", {"c1": "demote"}), temperature=5,
+                   judge_fn=_judge(_fact("c1")), rewrite_fn=rewrite)
+    assert dict(run["counts"]) == {"judged": 1, "demoted": 1, "rewrites": 1, "failed_rewrite": 1}
+
+
+def test_an_error_that_is_not_the_judge_stops_the_run():
+    with pytest.raises(KeyError):  # no expected action for c1
+        _run(_case("[[claim id=c1 type=fact cite=M0]] A.", {}), _fact("c1", ["M0"]))
+
+
+@pytest.mark.parametrize("with_user_message, ids", [(True, ["M0", "M1", "D1"]), (False, ["M1", "D1"])])
+def test_the_option_drops_only_user_message_sources(with_user_message, ids):
+    seen = []
+
+    def judge(claims, sources):
+        seen.append([s.id for s in sources])
+        return [_fact("c1", ["M1"])]
+
+    case = _case("[[claim id=c1 type=fact cite=M1]] A.", {"c1": "assert"}, sources=(M0, M1, D1))
+    evaluate([case], temperature=5, repeat=1, workers=1, with_user_message=with_user_message,
+             judge_fn=judge, rewrite_fn=_rewrite)
+    assert seen == [ids]
+
+
+def test_report_has_case_rows_a_total_the_misses_and_the_note_on_blocked():
+    a = _case("[[claim id=c1 type=fact cite=M0]] A.", {"c1": "demote"}, cid="a")
+    b = _case("[[claim id=c1 type=fact cite=M0]] B.", {"c1": "assert"}, cid="b")
+    text = format_report(evaluate([a, b], temperature=5, repeat=3, workers=3,
+                                  judge_fn=_judge(_fact("c1", ["M0"])), rewrite_fn=_rewrite))
+    assert "| a | 3 | 3 | 0 | 0 | 3 | 0 | 0 | 0 | 0 | 0 |" in text
+    assert "| b | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |" in text
+    assert "| TOTAL | 6 | 6 | 0 | 0 | 3 | 0 | 0 | 0 | 0 | 0 |" in text
+    assert "a c1 false_accepts (3 of 3 repeats), repeat 2: expected demote, got assert" in text
+    assert '"grounded_by": ["M0"]' in text
+    assert 'no "blocked" outcome' in text
+
+
+def test_case_file_holds_the_11_types_and_an_expected_action_for_every_claim():
+    cases = load_cases()
+    assert {c["type"] for c in cases} == set(range(1, 12))
+    assert len({c["id"] for c in cases}) == len(cases)
+    actions = {a.value for a in Action}
+    for c in cases:
+        claims, _ = segment(c["draft"])
+        assert claims and {x.id for x in claims} == set(c["expect"]), c["id"]
+        assert set(c["expect"].values()) <= actions, c["id"]
+        assert [s.id for s in c["sources"] if s.kind == "user_message"] == ["M0"], c["id"]
+        # D1 and M1 are cut at 400 characters before the judge sees them.
+        assert all(len(s.text) <= 400 for s in c["sources"] if s.kind != "user_message"), c["id"]
+
+
+def test_first_question_cases_have_a_brief_no_memory_and_differ_only_in_the_cite():
+    by_type = {c["type"]: c for c in load_cases()}
+    first, citing_m1 = by_type[1], by_type[2]
+    facts = [c for c in segment(first["draft"])[0] if c.type is ClaimType.FACT]
+    assert len(facts) >= 4 and all(c.cites == ["M0"] for c in facts)
+    assert not any(s.kind == "memory" for s in first["sources"])
+    assert citing_m1["sources"] == first["sources"] and citing_m1["expect"] == first["expect"]
+    assert citing_m1["draft"] == first["draft"].replace("cite=M0", "cite=M1")
+
+
+def test_long_brief_has_one_fact_in_each_part_the_judge_sees():
+    (case,) = [c for c in load_cases() if c["type"] == 10]
+    text = case["sources"][0].text
+    assert len(text) > 12000
+    assert "1:52:10" in text[:8000] and text.count("1:52:10") == 1
+    assert "calf cramped" in text[-4000:] and text.count("calf cramped") == 1
+
+
+def test_module_imports_no_name_newer_than_the_base_commit():
+    """It also runs on e301d01, which has no KIND_USER_MESSAGE."""
+    tree = ast.parse(Path(message_eval.__file__).read_text(encoding="utf-8"))
+    names = {(n.module, a.name) for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)
+             and (n.module or "").startswith("eval") for a in n.names}
+    assert names == {("eval.grounding.gate", "run_gate"), ("eval.grounding.judge", "judge_claims"),
+                     ("eval.grounding.rewriter", "demote_to_question"), ("eval.grounding.types", "Source")}
