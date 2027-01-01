@@ -344,6 +344,35 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
   - the judge calibration before and after the prompt change, and the judge-vs-rewriter question
     comparison: not run. Even when run, `score_calibration.py` judges one claim per call with one untyped
     source; it covers neither source kinds, nor question quality, nor latency.
+- **The user's message as a grounding source (O1, decisions 2026-12-24): needs a coach ship, and only after the
+  host evaluation has met its bar.** `message_eval` met it on 2026-12-31 (PR #294: no false accept, no false
+  demotion), with 2 of its 45 judge calls cut at 60 s. **The next entry blocks the ship.** Check after the ship, on a real first turn whose message holds a run brief:
+  - `docker logs coach-coach-agent 2>&1 | grep 'step=gate_judge' | tail -5`: the turn's line shows `demoted=`
+    at or near 0 **and** `failopen=0`. `demoted=0` with `failopen=1` is no success: nothing was checked.
+  - The reply does not ask back what the brief already says.
+  - `docker logs coach-coach-agent 2>&1 | grep 'step=llm_subprocess' | grep 'kind=judge' | tail -5`: `ms=` stays
+    under 60000 and there is no `error=TimeoutExpired`.
+- **BLOCKS THE COACH SHIP: on a first turn with a run brief the judge call times out and the reply goes out
+  ungated (task t-267636da, host, 2026-12-31).** One synthetic question with a brief, real agent, judge and topic
+  guard, five turns per side, alternating. After the change (`5bac2aa`) 5 of 5 judge calls hit the 60 s limit and
+  failed open (`failopen=1`). Before (`e301d01`) 0 of 5 did: median 23.1 s, longest 44.4 s. Median turn: 68.9 s
+  after, 38.7 s before. Median judge prompt: 5,851 characters after, 2,788 before. In two single pairs run apart
+  from the series, one after turn timed out and one was judged in 47.4 s.
+  - Where the time goes: output tokens. With the limit raised to 400 s, three judge calls per side took 246.0,
+    104.1 and 127.5 s after (15,809, 7,877 and 9,306 tokens) and 17.9, 64.3 and 21.6 s before (1,211, 4,241 and
+    1,594). Of the 9,306 tokens, 8,685 were thinking. The same prompts sent again with no turn running
+    stayed slow (211.5, 116.9 and 59.8 s), so the load of the turn is not the cause.
+  - `demoted=` at or near 0 is missed too: 3 of 6, 2 of 6 and 3 of 4 claims in those three turns, 1 of 4 in the one
+    judged in 47.4 s. In the one answer that was read, the judge demoted figures the coach had got wrong itself
+    ("nearly 25 seconds" for 22).
+  - The command that must show otherwise, with `status` `ok`, `failopen` 0 and no `TIMEOUT` in every after row:
+    `PYTHONPATH=services/coach python3 -m eval.grounding.turn_timing --repeat 5 --before <export>/services/coach`
+    (how to make the export: `services/coach/eval/grounding/README.md`).
+  - Not run: the same on production, which has another CLI version, real memory and doctrine, and longer briefs.
+- **A turn without doctrine (O2, decisions 2026-12-24): needs a coach ship.** Tested only with a fake agent, never
+  with the real model (`turn_timing` always supplies two principles). Check after the ship: find a turn with
+  `docker logs coach-coach-agent 2>&1 | grep 'step=doctrine_retrieve' | grep 'chunks=0'`; its reply answers
+  normally and does not mention the knowledge base.
 
 ## Docs known stale (code is the truth)
 

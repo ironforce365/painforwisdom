@@ -107,18 +107,34 @@ class FakeMemory:
         return {}
 
 
-def _log_judge_prompt_size() -> None:
-    """Put the length of each judge prompt, as ``call_llm`` joins it, in the perf log."""
+def _log_judge_calls() -> None:
+    """Put the length of each judge prompt, as ``call_llm`` joins it, and the output tokens
+    the CLI reports for it in the perf log. A call that was cut reports no tokens."""
+    from types import SimpleNamespace
+
+    from eval import llm
     from eval.grounding import judge
     from shared.perf import perf_count
 
-    real = judge.call_llm
+    real_call, real_subprocess, prompts = judge.call_llm, llm.subprocess, set()
 
     def call_llm(**kw):
-        perf_count("judge_prompt", len(f"{kw['system']}\n\n---\n\n{kw['user']}"))
-        return real(**kw)
+        prompt = f"{kw['system']}\n\n---\n\n{kw['user']}"
+        prompts.add(prompt)
+        perf_count("judge_prompt", len(prompt))
+        return real_call(**kw)
+
+    def run(cmd, **kw):
+        proc = real_subprocess.run(cmd, **kw)
+        if cmd[2] in prompts:  # the topic guard's call runs at the same time
+            with contextlib.suppress(ValueError, KeyError, TypeError, AttributeError):
+                usage = json.loads(proc.stdout)["usage"]
+                perf_count("judge_output_tokens", usage["output_tokens"])
+                perf_count("judge_thinking_tokens", usage["output_tokens_details"]["thinking_tokens"])
+        return proc
 
     judge.call_llm = call_llm
+    llm.subprocess = SimpleNamespace(run=run, TimeoutExpired=real_subprocess.TimeoutExpired)
 
 
 def serve(fd: int) -> None:
@@ -136,7 +152,7 @@ def serve(fd: int) -> None:
     agent.memory.set_client_for_tests(FakeMemory())
     agent.retrieval.set_retriever_for_tests(FakeRetriever())
     agent.retrieval.set_doctrine_retriever_for_tests(FakeRetriever())
-    _log_judge_prompt_size()
+    _log_judge_calls()
     print(f"turn_timing code={Path(agent.service.__file__).resolve()}", flush=True)
     server = uvicorn.Server(uvicorn.Config(agent.service.app, log_level="warning"))
     server.run(sockets=[socket.socket(fileno=fd)])
@@ -259,13 +275,16 @@ def ask(agent: Agent, user_id: str) -> tuple[dict, float]:
 
 def parse_perf(log_text: str) -> dict:
     """The figures of one turn from the coach.perf lines of its log."""
-    out: dict = {"judge_calls": [], "prompt_chars": [], "guard": "", "gate_lines": 0}
+    out: dict = {"judge_calls": [], "prompt_chars": [], "output_tokens": [],
+                 "thinking_tokens": [], "guard": "", "gate_lines": 0}
     for step, rest in re.findall(r"\bperf step=(\S+)(.*)", log_text):
         f = dict(re.findall(r"(\w+)=(\S+)", rest))
         if step == "llm_subprocess" and f.get("kind") == "judge":
             out["judge_calls"].append({"s": int(f["ms"]) / 1000, "timeout": f.get("error") == "TimeoutExpired"})
         elif step == "judge_prompt":
             out["prompt_chars"].append(int(f["n"]))
+        elif step in ("judge_output_tokens", "judge_thinking_tokens"):
+            out[step.removeprefix("judge_")].append(int(f["n"]))
         elif step == "agent_stream":
             out["agent_s"] = int(f["ms"]) / 1000
         elif step == "gate_judge":
@@ -315,8 +334,8 @@ COLUMNS = {
     "wall_s": "wall s", "agent_s": "agent s", "gate_s": "gate s", "claims": "claims",
     "demoted": "demoted", "rewrites": "rewrites", "n_judge": "judge calls", "failopen": "failopen",
 }
-HEADER = ("| run | code | " + " | ".join(COLUMNS.values()) + " | each judge call, s | judge prompt, chars | status |\n"
-          + "|---" * (len(COLUMNS) + 5) + "|")
+HEADER = ("| run | code | " + " | ".join(COLUMNS.values()) + " | each judge call, s | judge prompt, chars "
+          "| judge output tokens | of them thinking | status |\n" + "|---" * (len(COLUMNS) + 7) + "|")
 
 
 def _num(value) -> str:
@@ -331,7 +350,8 @@ def format_row(n: int, label: str, row: dict) -> str:
     calls = ", ".join(f"{c['s']:.1f}{' TIMEOUT' if c['timeout'] else ''}" for c in row["judge_calls"])
     status = " ".join(row["status"].replace("|", "/").split())[:400]
     cells = [n, label, *(_num(_value(row, k)) for k in COLUMNS), calls or "-",
-             ", ".join(map(str, row["prompt_chars"])) or "-", status]
+             *(", ".join(map(str, row[k])) or "-" for k in ("prompt_chars", "output_tokens", "thinking_tokens")),
+             status]
     return "| " + " | ".join(map(str, cells)) + " |"
 
 
@@ -351,6 +371,10 @@ def format_summary(label: str, rows: list[dict]) -> str:
     chars = [n for r in rows for n in r["prompt_chars"]]
     if chars:
         out.append(f"  judge prompt: median {statistics.median(chars):.0f} characters, longest {max(chars)}")
+    tokens = [n for r in rows for n in r["output_tokens"]]
+    if tokens:
+        out.append(f"  judge output: median {statistics.median(tokens):.0f} tokens, most {max(tokens)} "
+                   f"(the {len(tokens)} calls that were not cut)")
     return "\n".join(out)
 
 

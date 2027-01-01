@@ -23,6 +23,7 @@ Plan: `docs/superpowers/plans/2026-06-05-grounding-gate-precision-eval.md`
 | `gate.py` | Orchestrates segment → judge → decide → rewrite → log → reassemble; opens pending validations. |
 | `harness.py` | Offline precision harness over `cases/*.json`. |
 | `message_eval.py` | Evaluation of the message being answered as a source (kind `user_message`), over `message_cases.json`. |
+| `turn_timing.py` | Timing of one first turn with a run brief through the real agent, judge and topic guard. |
 | `integration.py` | `maybe_gate(...)` + `detect_validation_signals(...)` adapters for the coach send-path (flag-gated). |
 | `cases/` | Synthetic self-labeling fixtures (planted allow/deny lists). |
 | `validations.py` | Pending-validation store (Stream 2): the coach's open questions/reads per thread. |
@@ -128,6 +129,43 @@ Good to know:
 - To compare with an older gate, export its commit with `git archive` into an empty
   directory, copy `message_eval.py` and `message_cases.json` in, and run there with
   `--without-user-message`. They need nothing newer than `e301d01`.
+
+## Time a first turn with a run brief (real agent, judge and topic guard)
+
+```bash
+PYTHONPATH=services/coach python3 -m eval.grounding.turn_timing --repeat 5
+```
+
+Each run starts the coach API of this worktree as a local process on 127.0.0.1 (gate
+and topic guard on, scratch directories, fake memory, two fake doctrine principles),
+sends one synthetic question with a run brief to `/turn/stream` as a new user on the
+`test` channel, and stops the process. It reads and calls nothing of production. It
+needs the coach's dependencies and a logged-in `claude` CLI. A run takes one to three
+minutes, so send the output to a file.
+
+Per run it prints wall time, time in the agent and in the gate step, claims, demoted,
+rewrites, judge calls, `failopen`, the duration of each judge call (`TIMEOUT` when it was
+cut at 60 s), the length of the judge prompt, and the output tokens of the judge with the
+part that was thinking (none for a call that was cut); then the medians.
+
+To compare with an older coach, run both sides alternately so that a slow period hits both:
+
+```bash
+OLD=$(mktemp -d)
+git archive e301d01 | tar -x -C "$OLD"
+cp services/coach/eval/grounding/turn_timing.py "$OLD/services/coach/eval/grounding/"
+PYTHONPATH=services/coach python3 -m eval.grounding.turn_timing --repeat 5 --before "$OLD/services/coach"
+rm -r "$OLD"
+```
+
+Good to know:
+
+- Only a run with status `ok` is in the medians. A failed turn, a reply sent ungated and
+  a topic guard that failed or blocked the reply are shown as such, and the exit code is 1. The judge call figures
+  cover every run.
+- Run nothing else at the same time: each turn starts three or more CLI processes.
+- `COACH_*` settings of the shell are ignored, so both sides run on the code's defaults.
+- It measures the host, not production: memory and doctrine cost nothing here.
 
 ## Run the tests (offline, monkeypatched LLM)
 

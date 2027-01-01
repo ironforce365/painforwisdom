@@ -58,7 +58,10 @@ def run(cmd, **kw):
             {"on_topic": not opts.get("guard_blocks"), "offers_file": False})
     else:
         text = "How did you sleep?"
-    return types.SimpleNamespace(returncode=0, stdout=json.dumps({"result": text}), stderr="")
+    usage = {"output_tokens": 900, "output_tokens_details": {"thinking_tokens": 700}}
+    if "content classifier" in prompt:
+        usage = {"output_tokens": 5}
+    return types.SimpleNamespace(returncode=0, stdout=json.dumps({"result": text, "usage": usage}), stderr="")
 
 @svc.app.middleware("http")
 async def record(request, call_next):
@@ -111,6 +114,7 @@ def test_a_run_sends_a_test_turn_to_the_stream_and_counts_its_perf_lines(fake_ag
     assert (row["claims"], row["demoted"], row["rewrites"], row["failopen"]) == (2, 1, 1, 0)
     assert [c["timeout"] for c in row["judge_calls"]] == [False]
     assert row["prompt_chars"] == [seen["judge_prompt_chars"]]
+    assert (row["output_tokens"], row["thinking_tokens"]) == ([900], [700])  # not the guard's or the rewriter's
     assert 0 < row["gate_s"] <= row["wall_s"]
 
     assert seen["path"] == "/turn/stream"
@@ -185,18 +189,19 @@ def test_runs_alternate_and_each_has_its_own_user(monkeypatch, capsys):
 
 
 def test_summary_medians_take_good_runs_and_judge_times_take_every_call():
-    def row(status, wall, calls, chars):
+    def row(status, wall, calls, chars, tokens=()):
         return {"status": status, "wall_s": wall, "agent_s": 1.0, "gate_s": 1.0, "claims": 4, "demoted": 0,
-                "rewrites": 0, "failopen": 0, "prompt_chars": [chars],
+                "rewrites": 0, "failopen": 0, "prompt_chars": [chars], "output_tokens": list(tokens),
                 "judge_calls": [{"s": s, "timeout": s >= 60} for s in calls]}
 
     text = tt.format_summary("after", [
-        row("ok", 40.0, [20.0], 100), row("ok", 50.0, [30.0], 120),
+        row("ok", 40.0, [20.0], 100, [1000]), row("ok", 50.0, [30.0], 120, [3000]),
         row("FAIL-OPEN: reply sent ungated", 500.0, [60.0], 140)])
     assert "2 good of 3 runs" in text
     assert "wall s 45.0" in text
     assert "judge calls of all runs: 3, median 30.0 s, longest 60.0 s, timeouts 1" in text
     assert "median 120 characters, longest 140" in text
+    assert "median 2000 tokens, most 3000 (the 2 calls that were not cut)" in text
 
 
 # ---- Parsing and the fixed text -----------------------------------------------------
@@ -247,5 +252,5 @@ def test_imports_exist_on_the_old_commit():
     names = {f"{n.module}.{a.name}" for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) for a in n.names}
     names |= {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
     ours = {n for n in names if n.startswith(("agent", "eval", "shared", "crisis"))}
-    assert ours == {"agent.memory", "agent.retrieval", "agent.service", "eval.grounding.judge",
+    assert ours == {"agent.memory", "agent.retrieval", "agent.service", "eval.llm", "eval.grounding.judge",
                     "shared.perf.perf_count"}
