@@ -37,8 +37,9 @@ from check_env_file import systemd_reads  # noqa: E402
 FORMS = ("comment", "export", "colon", "home")
 EXPRESSION = re.compile(r"\$(?:\{(?P<braced>\w+)(?P<rest>[^{}]*)\}|(?P<bare>[A-Za-z_]\w*))")
 IMAGES = {"COACH_IMAGE": "the-release/coach:1", "COACH_MEM0_IMAGE": "the-release/mem0:1"}
-CALL = ("import json, sys; from watchdog import runner; "
-        "json.dump([runner._compose_cmd(*sys.argv[1:]), runner._compose_env()], sys.stdout)")
+# The folder is put first here: with -c, the current folder comes before PYTHONPATH.
+CALL = ("import json, sys; sys.path.insert(0, sys.argv[1]); from watchdog import runner; "
+        "json.dump([runner._compose_cmd(*sys.argv[2:]), runner._compose_env()], sys.stdout)")
 CONFIG = ("--profile", "*", "config", "--format", "json")
 
 
@@ -129,8 +130,8 @@ def differences(coach: Path, form: str, work: Path,
         deploy = json.loads(subprocess.run(["bash", str(coach / "scripts/coach-compose.sh"), *CONFIG],
                                            env=shell, capture_output=True, check=True).stdout)
         command, environ = json.loads(subprocess.run(
-            [sys.executable, "-B", "-c", CALL, *CONFIG],
-            env=shell | read_unit(env_file) | {"PYTHONPATH": str(coach)},
+            [sys.executable, "-B", "-c", CALL, str(coach), *CONFIG],
+            env=shell | read_unit(env_file),
             stdout=subprocess.PIPE, check=True).stdout)
         healed = subprocess.run(command, env=environ, capture_output=True)
         if healed.returncode:
