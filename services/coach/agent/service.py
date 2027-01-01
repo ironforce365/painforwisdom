@@ -16,7 +16,7 @@ import os
 import re
 import socket
 from pathlib import Path
-from typing import AsyncIterator, Tuple
+from typing import AsyncIterator, Sequence, Tuple
 
 from claude_agent_sdk import (
     AssistantMessage,
@@ -57,12 +57,12 @@ _turn_slug_text: contextvars.ContextVar[dict] = contextvars.ContextVar(
     "_turn_slug_text", default={}
 )
 
-# Doctrine + user-memory world (Stream 3): the joined source text for this turn's
-# D1 (doctrine) and M1 (memory) grounding sources, bound fresh per endpoint and
-# filled by `_compose_turn_prompt`. ContextVar for per-task isolation, same as
-# `_turn_slug_text`.
-_turn_doctrine_text: contextvars.ContextVar[str] = contextvars.ContextVar(
-    "_turn_doctrine_text", default=""
+# Doctrine + user-memory world (Stream 3): this turn's doctrine principles, as the
+# (id, text) pairs the coach was shown (D1..Dn), and the text of its M1 (memory)
+# grounding source, bound fresh per endpoint and filled by `_compose_turn_prompt`.
+# ContextVar for per-task isolation, same as `_turn_slug_text`.
+_turn_doctrine: contextvars.ContextVar[Sequence[Tuple[str, str]]] = contextvars.ContextVar(
+    "_turn_doctrine", default=()
 )
 _turn_memory_text: contextvars.ContextVar[str] = contextvars.ContextVar(
     "_turn_memory_text", default=""
@@ -82,8 +82,9 @@ try:
     from eval.grounding.types import Source as _GroundingSource
 
     def _slugs_to_sources(slugs: list[str], user_text: str = "") -> list["_GroundingSource"]:
-        # Doctrine/memory world (Stream 3): a doctrine source (D1, tier 2) and a
-        # user-memory source (M1, tier 1) built from the text stashed this turn,
+        # Doctrine/memory world (Stream 3): one doctrine source per principle
+        # (D1..Dn, tier 2), with the id the coach read in its <doctrine> block, and
+        # a user-memory source (M1, tier 1), built from what was stashed this turn,
         # plus the message being answered (M0, tier 1; owner decision O1,
         # 2026-12-24). The gate then enforces: a FACT about the user needs M1 or
         # M0 — a doctrine source can never warrant biography.
@@ -92,13 +93,14 @@ try:
         # and escapes them. It is a parameter so that only the user's turns pass
         # it: /outreach also runs through _compose_turn_prompt, with a directive
         # the service wrote, and must never turn that into a source.
-        dt = _turn_doctrine_text.get()
+        doctrine = _turn_doctrine.get()
         mt = _turn_memory_text.get()
         ut = user_text if gate_enabled() and user_text.strip() else ""
-        if dt or mt or ut:
-            out: list["_GroundingSource"] = []
-            if dt:
-                out.append(_GroundingSource(id="D1", tier=2, kind=KIND_DOCTRINE, text=dt))
+        if doctrine or mt or ut:
+            out: list["_GroundingSource"] = [
+                _GroundingSource(id=sid, tier=2, kind=KIND_DOCTRINE, text=text)
+                for sid, text in doctrine
+            ]
             if mt:
                 out.append(_GroundingSource(id="M1", tier=1, kind=KIND_MEMORY, text=mt))
             if ut:
@@ -1061,7 +1063,7 @@ def _retrieve_doctrine_timed(text: str):
             fields["chunks"] = 0
             fields["error"] = type(exc).__name__
             log.exception("doctrine retrieval raised; proceeding without doctrine")
-            return "", [], ""
+            return "", [], []
 
 
 def _read_memory_timed(user_id: str, text: str):
@@ -1086,18 +1088,18 @@ async def _compose_turn_prompt(user_id: str, text: str) -> Tuple[str, list[str]]
     """
     parts = [f"<user_id>{user_id}</user_id>"]
     if gate_enabled():
-        # Doctrine + memory world: ground teaching on distilled doctrine (D1) and
+        # Doctrine + memory world: ground teaching on distilled doctrine (D1..Dn) and
         # facts about the user ONLY on conversation-derived memory (M1) or the
         # message being answered (M0, see _slugs_to_sources). The raw vault is
         # never retrieved at coach-time here — it is only distillation input.
         # Slugs (doctrine principles) still feed the inbox + debug canary.
         # No doctrine, found or failed, is a normal turn: no block, no retry
         # (owner decision O2, 2026-12-24).
-        (doctrine_block, slugs, doctrine_text), (memory_block, memory_text) = await asyncio.gather(
+        (doctrine_block, slugs, doctrine), (memory_block, memory_text) = await asyncio.gather(
             asyncio.to_thread(_retrieve_doctrine_timed, text),
             asyncio.to_thread(_read_memory_timed, user_id, text),
         )
-        _turn_doctrine_text.set(doctrine_text)
+        _turn_doctrine.set(doctrine)
         _turn_memory_text.set(memory_text)
         if doctrine_block:
             parts.append(doctrine_block)
@@ -1477,7 +1479,7 @@ async def _turn_locked(t: Turn, deadline: float) -> Tuple[Reply, asyncio.Task | 
         )
 
     slug_text_token = _turn_slug_text.set({})
-    doctrine_token = _turn_doctrine_text.set("")
+    doctrine_token = _turn_doctrine.set(())
     memory_token = _turn_memory_text.set("")
     stats: dict = {}
     stats_token = _turn_agent_stats.set(stats)
@@ -1543,7 +1545,7 @@ async def _turn_locked(t: Turn, deadline: float) -> Tuple[Reply, asyncio.Task | 
                 )
     finally:
         _turn_slug_text.reset(slug_text_token)
-        _turn_doctrine_text.reset(doctrine_token)
+        _turn_doctrine.reset(doctrine_token)
         _turn_memory_text.reset(memory_token)
         _turn_agent_stats.reset(stats_token)
     # Synthetic test turns never touch the vault inbox (no KB / pipeline feed).
@@ -1664,7 +1666,7 @@ async def turn_stream(t: Turn) -> StreamingResponse:
         stats: dict = {}
         stats_token = _turn_agent_stats.set(stats)
         slug_text_token = _turn_slug_text.set({})
-        doctrine_token = _turn_doctrine_text.set("")
+        doctrine_token = _turn_doctrine.set(())
         memory_token = _turn_memory_text.set("")
         chunks: list[str] = []
         failure: str | None = None
@@ -1803,7 +1805,7 @@ async def turn_stream(t: Turn) -> StreamingResponse:
                 _start_memory_write(t.user_id, t.text)
         finally:
             _turn_slug_text.reset(slug_text_token)
-            _turn_doctrine_text.reset(doctrine_token)
+            _turn_doctrine.reset(doctrine_token)
             _turn_memory_text.reset(memory_token)
         if t.channel != "test":  # synthetic turns never feed the inbox / KB
             write_inbox_entry(
@@ -1935,7 +1937,7 @@ async def _outreach_locked(req: OutreachRequest) -> Reply:
     """/outreach once it holds its user's lock."""
     directive = _compose_outreach_directive(req.kind, req.last_coach_text, req.language_code)
     slug_text_token = _turn_slug_text.set({})
-    doctrine_token = _turn_doctrine_text.set("")
+    doctrine_token = _turn_doctrine.set(())
     memory_token = _turn_memory_text.set("")
     session_before = _sessions.get(req.user_id)
     thread_before = _grounding_thread(req.user_id)
@@ -1969,7 +1971,7 @@ async def _outreach_locked(req: OutreachRequest) -> Reply:
         )
     finally:
         _turn_slug_text.reset(slug_text_token)
-        _turn_doctrine_text.reset(doctrine_token)
+        _turn_doctrine.reset(doctrine_token)
         _turn_memory_text.reset(memory_token)
     return Reply(reply=reply_text, crisis=False)
 

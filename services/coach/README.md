@@ -102,7 +102,10 @@ is sent (`agent/service.py:_slugs_to_sources`; details in `eval/grounding/README
 |---|---|---|
 | `M0` | The message being answered, a run brief or a voice transcript included. Not on `/outreach`. | Facts about the user that the user stated |
 | `M1` | Memories from the user's earlier messages | Facts about the user |
-| `D1` | Doctrine retrieved for the turn | General principles, never facts about the user |
+| `D1`, `D2`, ... | Doctrine retrieved for the turn, one source per principle (up to `COACH_DOCTRINE_TOPK`, default 5) | General principles, never facts about the user |
+
+The ids of the doctrine are the ones the coach reads in its `<doctrine>` block; both come from
+`agent/retrieval.py:doctrine_sources`. A claim citing an id that was not offered is not asserted.
 
 A turn without doctrine, because none was found or the retrieval failed, is a normal turn: the coach
 continues the conversation, does not mention it and does not retry.

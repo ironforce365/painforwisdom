@@ -196,19 +196,27 @@ def retrieve_for_turn(text: str) -> tuple[str, list[str]]:
     return block, slugs
 
 
+def doctrine_sources(results: list[dict]) -> list[tuple[str, str]]:
+    """``[(id, text)]`` of the retrieved principles: ``D1``..``Dn``, in order.
+
+    The one place where doctrine ids are made. The `<doctrine>` block shows them to
+    the coach, and the grounding gate lists the same pairs as sources
+    (service._slugs_to_sources), so an id the coach can read is an id it can cite.
+    Blank results are dropped before numbering: the ids have no gaps.
+    """
+    texts = [(r.get("text") or "").strip() for r in results]
+    return [(f"D{n}", text) for n, text in enumerate((t for t in texts if t), 1)]
+
+
 def format_doctrine_context(results: list[dict]) -> str:
     """Render distilled doctrine principles as the `<doctrine>` block, or ''.
 
     Doctrine is teaching material — transferable principles, NOT facts about the
     user. Framed so the model reasons WITH it but never attributes it to the
     person it's talking to. Slugs omitted (same no-citation rule as the vault).
+    Each principle opens with the id the coach cites it by, see doctrine_sources.
     """
-    blocks = []
-    for i, r in enumerate(results, 1):
-        text = (r.get("text") or "").strip()
-        if not text:
-            continue
-        blocks.append(f"[{i}] {text}")
+    blocks = [f"[{sid}] {text}" for sid, text in doctrine_sources(results)]
     if not blocks:
         return ""
     body = "\n\n".join(blocks)
@@ -224,12 +232,12 @@ def format_doctrine_context(results: list[dict]) -> str:
 
 def retrieve_doctrine_for_turn(
     text: str, *, stats: dict | None = None
-) -> tuple[str, list[str], str]:
-    """Retrieve distilled doctrine for a turn → (block, slugs, joined_text).
+) -> tuple[str, list[str], list[tuple[str, str]]]:
+    """Retrieve distilled doctrine for a turn → (block, slugs, sources).
 
-    ``joined_text`` is the concatenated principle text for the grounding judge's
-    D1 source. Never raises: a failure (e.g. no doctrine index yet) degrades to
-    empty, and the system prompt handles "nothing relevant".
+    ``sources`` holds the id and text of each principle in the block, for the
+    grounding gate and its judge. Never raises: a failure (e.g. no doctrine index
+    yet) degrades to empty, and the system prompt handles "nothing relevant".
 
     ``stats``, when given, receives ``chunks`` (number of retrieved chunks) and,
     on a swallowed failure, ``error`` (the exception class name). The caller puts
@@ -244,10 +252,8 @@ def retrieve_doctrine_for_turn(
     except Exception as exc:
         stats["error"] = type(exc).__name__
         log.exception("doctrine pre-retrieval failed; proceeding without doctrine")
-        return "", [], ""
+        return "", [], []
     stats["chunks"] = len(nodes)
     results = [_node_to_dict(n) for n in nodes]
     slugs = [r["source"] for r in results if r.get("source")]
-    texts = [(r.get("text") or "").strip() for r in results]
-    joined = "\n\n".join(t for t in texts if t)
-    return format_doctrine_context(results), slugs, joined
+    return format_doctrine_context(results), slugs, doctrine_sources(results)

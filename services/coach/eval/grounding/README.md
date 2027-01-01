@@ -62,9 +62,11 @@ and asserting it about whoever it's talking to (the "four months of recovery"
 leak). Stream 3 splits the coach's knowledge into two sources with different
 warrants, and makes the gate enforce the split:
 
-- **Doctrine (`D1`, kind `doctrine`, tier 2):** distilled, de-personalised
+- **Doctrine (`D1`..`Dn`, kind `doctrine`, tier 2):** distilled, de-personalised
   principles (`doctrine/` package — `distill.py` + `build_corpus.py`), retrieved
-  into a `<doctrine>` block. Grounds **conceptual/principle** claims only.
+  into a `<doctrine>` block. Grounds **conceptual/principle** claims only. Each
+  retrieved principle is its own source. The id in front of it in the block is the
+  id the gate lists: both come from `agent/retrieval.py:doctrine_sources`.
 - **Memory (`M1`, kind `memory`, tier 1):** conversation-only per-user facts
   (mem0, `agent/memory.py`), retrieved into `<about_this_user>`. Grounds a **fact
   about the user**.
@@ -79,10 +81,10 @@ source is present: a FACT must be entailed by a MEMORY or USER_MESSAGE source
 (else demote); a CONCEPTUAL claim by a source that is present and is not
 USER_MESSAGE. Untyped sources keep legacy behaviour. The claim contract
 (`coach_prompt_claims.md`) cites `M0` for facts from the message being answered,
-`M1` for facts from memory, `D1` for principles.
+`M1` for facts from memory, and for a principle the id shown in `<doctrine>`.
 
 A turn without doctrine is a normal turn (owner decision 2026-12-24): it goes on
-without a `D1` source, does not tell the user and does not retry.
+without a doctrine source, does not tell the user and does not retry.
 
 **Deploy prerequisite:** build the doctrine corpus + index BEFORE enabling, else
 `<doctrine>` is empty on every turn and no general principle can be asserted:
@@ -96,6 +98,35 @@ python -c "from pathlib import Path; from vault_rag.builder import build_index; 
 # 3. set COACH_DOCTRINE_INDEX_DIR=/data/doctrine_index, then enable the gate
 ```
 Design: `docs/superpowers/specs/2026-06-14-doctrine-memory-separation-design.md`.
+
+## What the judge reads
+
+One line per source: `[id] (tier,kind)` and the text as a JSON string, whatever its kind.
+Line breaks are escaped, so no text can add a source or a claim line.
+
+| Source | Budget in the prompt | When it is longer |
+|---|---|---|
+| `M0`, the message | 12,000 characters | first 8,000 and last 4,000, with `[... N characters omitted ...]` between |
+| each principle, `M1`, `S1` | 6,000 bytes once escaped; 36,000 for all of them together, so an equal share each when there are more than six | its head, then the same marker |
+
+The doctrine index cuts at 512 tokens, about 2,500 characters of prose, so a principle
+arrives whole.
+
+Size of the whole judge prompt without the claims, with five principles, `M1` and `M0`:
+
+| Content | Characters | Bytes |
+|---|---|---|
+| fixed text only | 3,164 | 3,164 |
+| five principles and memories of 2,500 characters, message of 12,000 | 30,164 | 30,164 |
+| all at their budget, plain prose | 51,187 | 51,187 |
+| all at their budget, only characters that escape to six bytes | 111,187 | 111,187 |
+
+The prompt is one process argument and may have 131,071 bytes, so even the last row leaves
+over 19,000 bytes for the claims, which are not bounded. More principles do not change the
+last two rows by more than their line prefixes.
+
+The 60 s limit: on 2026-12-31 the judge took 14.0 to 25.1 s on 51,128 characters of prose
+with nine claims (five calls). Most of its time is reasoning, not reading.
 
 ## Run the harness (real subscription judge)
 

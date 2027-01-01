@@ -10,7 +10,8 @@ point — confusing them is the worst failure you can make.
   frameworks, science). This is **teaching material to reason WITH**. It is NOT
   facts about the person you're talking to. It may be someone else's hard-won
   lessons. **Never** use doctrine to claim something happened to, or is true of,
-  this specific person. Cite it as `D1`.
+  this specific person. Each principle in it opens with its id: `[D1]`, `[D2]`, ...
+  Cite the id of the principle you use.
 - **The message you are answering** — what this person just told you, in their own
   words, including a run brief sent with it. What it states about them or their
   training is a fact you can use. Cite it as `M0`.
@@ -64,8 +65,10 @@ never sees them. Never mention tags, claims, ids, or this protocol in your text.
   feelings you infer). Carry `conf=1-10`, your honest confidence. Do NOT sanitise
   bold reads into safe hedges — tag them honestly; the layer decides delivery.
 - `type=conceptual` — a general principle (training science, psychology, a lesson).
-  Cite `D1` when it comes from `<doctrine>`. Never cite `M0` for one: the user
-  saying it does not make it a principle.
+  When it comes from `<doctrine>`, cite the id shown there on the principle that
+  says it: `D1`, `D2`, ... (`cite=D1,D3` when it takes both). Never cite an id that
+  is not shown. Never cite `M0` for one: the user saying it does not make it a
+  principle.
 
 ## Rules
 

@@ -372,7 +372,8 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
   | judge output tokens, median / most | 2,100 / 3,751 (8 calls) | 1,381 / 2,188 |
   | median turn, good turns only | 43.1 s | 33.9 s |
 
-  The other sets on `2a606e9`: `message_eval` 45 calls, no false accept, no false demotion, no timeout, longest
+  These numbers belong to the judge text of `2a606e9`. The text changed again on 2026-12-31 (task t-e3b71cf3); its
+  numbers are in the next entry. The other sets on `2a606e9`: `message_eval` 45 calls, no false accept, no false demotion, no timeout, longest
   33.1 s; harness 8 of 8; four briefs the wording was not tuned on, 12 calls, no miss; `score_calibration` 7 of 18,
   as in PR #294 (it has no bar).
   - Known miss: 1 false demotion in those ten turns. "Your calf went tight from km 12 onward, which is exactly where
@@ -383,9 +384,29 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
   - What a real first turn with a run brief must show after the ship: one `step=gate_judge` line with `failopen=0`,
     and its `step=llm_subprocess` line with `kind=judge`, `ms=` under 60000 and no `error=TimeoutExpired` (the
     commands are in the entry above). One turn proves little: look at the first ten.
-- **Known gap, not fixed: the coach sometimes cites `D2`, which does not exist.** All doctrine of a turn is the
-  single source `D1`, so a right general claim citing `D2` is demoted to a question. Seen in 2 of the ten new turns
-  above, whose doctrine held two principles. Cause not checked. To see it: a `D2` cite in a raw draft.
+- **One source id per doctrine principle, and a judge that reads them whole (decisions 2026-12-31, task t-e3b71cf3):
+  needs a coach ship.** This closes the gap of the coach citing a `D2` that did not exist. Measured on the host on
+  2026-12-31 with `turn_timing` (two synthetic principles, no memory), ten turns per side, alternating:
+
+  | | before (`5e864855`) | new |
+  |---|---|---|
+  | general claims demoted | 1 of 18, a right one citing `D2` | 0 of 19, of which 10 cite `D2` |
+  | facts demoted | 5 of 25, four of them wrong facts | 3 of 28, one of them a wrong fact |
+  | judge call, median / longest | 21.1 s / 29.3 s | 16.5 s / 22.2 s |
+  | timeouts | 0 | 0 |
+
+  `message_eval`, 45 calls per side: no false accept, no false demotion, no failed call, on both. Harness 8 of 8. The
+  judge alone on the largest prompt of plain prose (51,128 characters, nine claims, five calls): 14.0 to 25.1 s, every
+  verdict right.
+  - Known miss, as in the entry above and not caused by the ids: the judge retypes a fact with a loose link ("right
+    where the pace and heart rate drift both show up"), or one with a question on the same line, as an interpretation,
+    and it becomes a question. 2 of the ten new turns, 1 of the ten before.
+  - Known limit: a principle found by the `search_vault` tool has no id and is not a source, so a general claim that
+    rests only on it is demoted.
+  - Not run: real doctrine, real memories, five principles through the real coach model, production. Check after the
+    ship, on the first ten turns with doctrine: `docker logs coach-coach-agent 2>&1 | grep 'step=gate_judge' | tail`
+    shows `failopen=0` and `demoted=` at or near 0, and `grep 'step=llm_subprocess' | grep 'kind=judge'` shows `ms=`
+    under 60000 and no `error=`.
 - **A turn without doctrine (O2, decisions 2026-12-24): needs a coach ship.** Tested only with a fake agent, never
   with the real model (`turn_timing` always supplies two principles). Check after the ship: find a turn with
   `docker logs coach-coach-agent 2>&1 | grep 'step=doctrine_retrieve' | grep 'chunks=0'`; its reply answers

@@ -25,7 +25,7 @@ pytestmark = pytest.mark.integration
 
 # The stand-in process: argv = socket fd, a file for what it saw, JSON options.
 FAKE_AGENT = r'''
-import json, os, subprocess, sys, types
+import json, os, subprocess, sys, time, types
 import agent.service as svc
 import eval.llm as llm
 from eval.grounding import turn_timing
@@ -50,6 +50,7 @@ def run(cmd, **kw):
         save()
         if opts.get("judge_times_out"):
             raise subprocess.TimeoutExpired("cli", 60)
+        time.sleep(0.02)  # the perf line has whole milliseconds: an instant judge can log ms=0
         v = lambda cid, ok: {"claim_id": cid, "derived_type": "fact", "grounded": ok,
                              "grounded_by": ["M0"] if ok else [], "contradicts": False, "rationale": ""}
         text = json.dumps({"verdicts": [v("c1", True), v("c2", False)]})  # no question: one rewrite
@@ -115,7 +116,7 @@ def test_a_run_sends_a_test_turn_to_the_stream_and_counts_its_perf_lines(fake_ag
     assert [c["timeout"] for c in row["judge_calls"]] == [False]
     assert row["prompt_chars"] == [seen["judge_prompt_chars"]]
     assert (row["output_tokens"], row["thinking_tokens"]) == ([900], [700])  # not the guard's or the rewriter's
-    assert 0 < row["gate_s"] <= row["wall_s"]
+    assert 0.01 <= row["gate_s"] <= row["wall_s"]  # the stand-in judge takes 20 ms
 
     assert seen["path"] == "/turn/stream"
     assert seen["body"] == {"user_id": row["user_id"], "text": tt.MESSAGE, "channel": "test"}
