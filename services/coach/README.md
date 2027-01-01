@@ -129,9 +129,10 @@ up to six hours after the message.
 
 A claim that is not grounded becomes one question, written by the judge in the same call. When that
 question is not usable, a second model call writes it; when that one fails, the claim is left out and the
-rest of the reply stays checked. Only a failure of the judge itself still sends the reply unchecked: the
-`gate_judge` line of `coach.perf` then has `failopen=1` and the reason (`eval/grounding/README.md`, "When a
-model call fails").
+rest of the reply stays checked. When the judge itself times out or fails, every tagged claim is left out and
+the user gets the rest. No failure sends a tagged claim unchecked. What the coach does not tag is never
+checked, on any turn. The `gate_judge` line of `coach.perf` says what failed (`eval/grounding/README.md`,
+"When something in the gate fails").
 
 A turn without doctrine, because none was found or the retrieval failed, is a normal turn: the coach
 continues the conversation, does not mention it and does not retry.
@@ -166,7 +167,7 @@ Rules for clients:
 - Ignore keys you do not know: new line types may be added.
 - A stream that ends without a `done` line is a failed turn. That still happens when:
   - something outside generation raises and nothing catches it, for example writing the inbox
-    entry fails (the gate, the guard and validation detection fail open and do not count);
+    entry fails (the gate leaves claims out, the guard and validation detection fail open; none counts);
   - the coach process stops mid-turn (deploy, restart, crash);
   - the connection breaks between the coach and the client.
 - A client that disconnects once its turn has started (holds its user's lock, see below) stops only

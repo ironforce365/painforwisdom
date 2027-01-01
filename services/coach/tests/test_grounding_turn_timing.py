@@ -130,7 +130,7 @@ def test_a_run_sends_a_test_turn_to_the_stream_and_counts_its_perf_lines(fake_ag
 
 
 @pytest.mark.parametrize("opts, status, failopen", [
-    ({"judge_times_out": True}, "FAIL-OPEN: reply sent ungated", 1),
+    ({"judge_times_out": True}, "JUDGE FAILED: tagged claims left out", 0),
     ({"agent_fails": True}, "failed: agent_failed", None),
     ({"guard_fails": True}, "fail-open (topic guard)", 0),
     ({"guard_blocks": True}, "blocked by the topic guard", 0),
@@ -215,12 +215,12 @@ def test_parse_perf_tells_judge_calls_from_rewrites_and_guard():
         "x coach.perf perf step=llm_subprocess ms=7000 model=m kind=guard\n"
         "x coach.perf perf step=llm_subprocess ms=60050 model=m kind=judge error=TimeoutExpired\n"
         "x coach.perf perf step=llm_subprocess ms=6000 model=m kind=rewrite\n"
-        "x coach.perf perf step=gate_judge ms=60100 judge_timeout=1 claims=5 demoted=0 rewrites=0 removed=0 failopen=1\n")
+        "x coach.perf perf step=gate_judge ms=60100 judge_timeout=1 claims=5 demoted=0 rewrites=0 removed=5 failopen=0\n")
     assert perf["agent_s"] == 21.5 and perf["gate_s"] == 60.1
     assert perf["judge_calls"] == [{"s": 60.05, "timeout": True}]
     assert perf["prompt_chars"] == [5123]
     assert perf["rewrite_calls"] == [{"s": 6.0, "timeout": False}]
-    assert (perf["claims"], perf["removed"], perf["failopen"], perf["judge_error"]) == (5, 0, 1, "judge_timeout")
+    assert (perf["claims"], perf["removed"], perf["failopen"], perf["judge_error"]) == (5, 5, 0, "judge_timeout")
 
 
 @pytest.mark.parametrize("last, log, status", [

@@ -3,6 +3,7 @@ import subprocess
 import pytest
 
 import eval.grounding.integration as integ
+from eval.grounding.gate import NOTHING_LEFT, NOTHING_LEFT_ES
 from eval.grounding.types import ClaimType, Verdict
 
 
@@ -28,41 +29,20 @@ def test_flag_on_gates(monkeypatch, tmp_path):
     assert out == "Were you punishing yourself?"
 
 
-def test_gate_failure_falls_back_to_ungated(monkeypatch):
+def test_a_bug_in_the_gate_costs_the_reply_its_tagged_claims(monkeypatch):
+    """It neither raises into the live turn nor sends a claim unchecked, and no tag leaks."""
     monkeypatch.setenv("COACH_GROUNDING_GATE", "1")
 
-    def boom(claims, srcs):
-        raise RuntimeError("judge down")
+    def boom(*_a, **_kw):
+        raise RuntimeError("a bug in the gate")
 
-    monkeypatch.setattr(integ, "judge_claims", boom)
-    reply = "[[claim id=c1 type=fact]] Something."
-    # must not raise into the live turn; on error the claim tags are STRIPPED
-    # (the contract is appended to the prompt when the flag is on, so the raw
-    # reply carries tags — leaking them to the user would be worse than ungating).
-    out = integ.maybe_gate(reply, sources=[], user_id="u", thread_id="t")
-    assert out == "Something."
-    assert "[[claim" not in out
-
-
-def test_gate_failure_strips_tags_multiline(monkeypatch):
-    monkeypatch.setenv("COACH_GROUNDING_GATE", "1")
-
-    def boom(claims, srcs):
-        raise RuntimeError("judge down")
-
-    monkeypatch.setattr(integ, "judge_claims", boom)
+    monkeypatch.setattr(integ, "run_gate", boom)
     reply = (
         "[[claim id=c1 type=fact cite=S1]] You missed Thursday.\n"
         "[[claim id=c2 type=interpretation conf=7]] This reads like avoidance.\n"
         "What do you think?"
     )
-    out = integ.maybe_gate(reply, sources=[], user_id="u", thread_id="t")
-    assert "[[claim" not in out
-    assert out == (
-        "You missed Thursday.\n"
-        "This reads like avoidance.\n"
-        "What do you think?"
-    )
+    assert integ.maybe_gate(reply, sources=[], user_id="u", thread_id="t") == "What do you think?"
 
 
 def _fake_chat_factory(reply: str):
@@ -121,7 +101,7 @@ def test_turn_endpoint_gates_when_flag_on(monkeypatch, tmp_path):
     assert r.json()["reply"] == "Were you punishing yourself?"
 
 
-def test_malformed_judge_question_does_not_fail_open(monkeypatch, tmp_path):
+def test_malformed_judge_question_costs_no_claim(monkeypatch, tmp_path):
     """End to end through maybe_gate with the real judge parser: a question with
     unescaped quotes and braces must not cost the verdicts (no ungated reply),
     and an unusable question falls back to one rewrite for that claim only."""
@@ -150,7 +130,7 @@ def test_malformed_judge_question_does_not_fail_open(monkeypatch, tmp_path):
     assert rewrites == ["c2"]
 
 
-def _gate_judge_line(monkeypatch, judge):
+def _gate_judge_line(monkeypatch, judge, draft="[[claim id=c1 type=fact]] You ran fast.", persist=False):
     import logging
 
     from shared.perf import perf_step
@@ -165,8 +145,7 @@ def _gate_judge_line(monkeypatch, judge):
     log.addHandler(handler)
     try:
         with perf_step("gate_judge"):
-            out = integ.maybe_gate("[[claim id=c1 type=fact]] You ran fast.",
-                                   sources=[], user_id="u", thread_id="t", persist=False)
+            out = integ.maybe_gate(draft, sources=[], user_id="u", thread_id="t", persist=persist)
     finally:
         log.removeHandler(handler)
     lines = [r.getMessage() for r in records if "step=gate_judge" in r.getMessage()]
@@ -181,13 +160,63 @@ def test_gate_line_failopen_0_when_the_gate_runs(monkeypatch):
     assert line.endswith(" claims=1 demoted=1 rewrites=1 removed=0 failopen=0")
 
 
-def test_gate_line_failopen_1_when_the_gate_fails_open(monkeypatch):
-    def boom(claims, srcs):
-        raise RuntimeError("judge timed out")
+def test_gate_line_says_that_the_gate_itself_failed(monkeypatch):
+    def boom(*_a):
+        raise RuntimeError("rules broken")
 
-    out, line = _gate_judge_line(monkeypatch, boom)
-    assert out == "You ran fast."                       # ungated, tags stripped, as before
-    assert line.endswith(" claims=1 demoted=0 rewrites=0 removed=0 failopen=1")
+    monkeypatch.setattr("eval.grounding.gate.decide", lambda *a, **kw: boom())
+    out, line = _gate_judge_line(monkeypatch, lambda c, s: [
+        Verdict("c1", ClaimType.FACT, grounded=True, contradicts=False, rationale="", grounded_by=["M0"])])
+    assert out == NOTHING_LEFT
+    assert line.endswith(" claims=1 demoted=0 rewrites=0 removed=1 failopen=0 gate_error=1") and " judge_" not in line
+
+
+@pytest.mark.parametrize("fails", ["open", "write"])
+def test_a_store_that_fails_does_not_stop_the_judge(monkeypatch, tmp_path, caplog, fails):
+    """A full disk or a wrong folder costs the records, not the checks of the reply."""
+    folder = tmp_path / "corpus"
+    if fails == "open":
+        folder.write_text("a file, so no folder can be made here")
+    else:
+        for name in ("corpus.jsonl", "validations/validations.jsonl"):
+            (folder / name).mkdir(parents=True)
+    monkeypatch.setenv("COACH_GROUNDING_CORPUS_DIR", str(folder))
+    out, line = _gate_judge_line(monkeypatch, lambda c, s: [
+        Verdict("c1", ClaimType.FACT, grounded=True, contradicts=False, rationale="", grounded_by=["S1"]),
+        Verdict("c2", ClaimType.FACT, grounded=False, contradicts=False, rationale=""),
+        Verdict("c3", ClaimType.INTERPRETATION, grounded=True, contradicts=False, rationale="")],
+        "[[claim id=c1 type=fact cite=S1]] You ran fast.\n[[claim id=c2 type=fact]] You slept badly.\n"
+        "[[claim id=c3 type=interpretation conf=9]] It reads like joy.", persist=True)
+    assert out == "You ran fast.\nIs that how it felt?\nMy read: It reads like joy."
+    assert " store_failed=1" in line and " claims=3 demoted=1 rewrites=1 removed=0" in line
+    assert line.count("failopen=0") == 1 and "grounding" in caplog.text
+
+
+@pytest.mark.parametrize("tag", [
+    "[[claim id=c2 type=opinion conf=7]]", "[[claim id=c2 type=fact cite=M0]", "[[claim id=c2 type=fact cite=M0",
+    "[[claim]]", "[[ Claim id=c2 type=fact cite=M0]]"])
+def test_a_broken_tag_costs_only_its_own_claim(monkeypatch, tag):
+    judged = []
+
+    def judge(claims, _sources):
+        judged.extend(c.id for c in claims)
+        return [Verdict(c.id, ClaimType.FACT, grounded=True, contradicts=False, rationale="", grounded_by=["S1"])
+                for c in claims]
+
+    draft = f"Hi.\n[[claim id=c1 type=fact cite=S1]] You ran fast.\n{tag} You slept badly.\nRest. {tag} You cried."
+    out, line = _gate_judge_line(monkeypatch, judge, draft)
+    assert judged == ["c1"] and out == "You ran fast.\nHi.\nRest. "
+    assert line.endswith(" claims=3 demoted=0 rewrites=0 removed=2 bad_tags=2 failopen=0")
+    out, line = _gate_judge_line(monkeypatch, judge, f"{tag} You slept badly.")
+    assert out == NOTHING_LEFT
+
+
+def test_a_confidence_that_is_no_number_is_no_confidence(monkeypatch):
+    """"²" is a digit to Python and int() refuses it: that raised out of the parser."""
+    out, _ = _gate_judge_line(monkeypatch, lambda c, s: [
+        Verdict("c1", ClaimType.INTERPRETATION, grounded=True, contradicts=False, rationale="")],
+        "[[claim id=c1 type=interpretation conf=²]] It reads like joy.")
+    assert out == "Is that how it felt?"
 
 
 def _cli(**result):
@@ -217,9 +246,27 @@ def test_the_gate_line_says_why_the_judge_gave_no_verdicts(monkeypatch, run, why
     from eval.grounding.judge import judge_claims
 
     monkeypatch.setattr(llm.subprocess, "run", run)
-    _, line = _gate_judge_line(monkeypatch, judge_claims)
-    assert f" judge_{why}=1 " in line and line.endswith(" failopen=1")
+    out, line = _gate_judge_line(monkeypatch, judge_claims)
+    assert out == NOTHING_LEFT  # the draft was one claim, and no claim goes out unchecked
+    assert f" judge_{why}=1 " in line and line.endswith(" claims=1 demoted=0 rewrites=0 removed=1 failopen=0")
     assert line.count(" judge_") == 1
+
+
+@pytest.mark.parametrize("draft, sent", [
+    ("Good run.\n[[claim id=c1 type=fact cite=M0]] You ran 18 km.\nKeep it easy. [[claim id=c2 type=conceptual "
+     "cite=D40718]] Heat costs pace.\n[[claim id=c3 type=interpretation conf=7]] It reads like doubt.\nWhat now?",
+     "Good run.\nKeep it easy. \nWhat now?"),
+    ("[[claim id=c1 type=fact cite=M0]] Has corrido los 18 km que tenías en el plan.\n- ", NOTHING_LEFT_ES),
+])
+def test_a_failed_judge_costs_the_reply_its_tagged_claims_only(monkeypatch, tmp_path, caplog, draft, sent):
+    """Nothing is logged as a catch or an open question either, and no private text is in the log."""
+    monkeypatch.setenv("COACH_GROUNDING_GATE", "1")
+    monkeypatch.setenv("COACH_GROUNDING_CORPUS_DIR", str(tmp_path / "corpus"))
+    monkeypatch.setattr(integ, "judge_claims", _raise(subprocess.TimeoutExpired(["claude", "-p", "You ran 18 km."], 60)))
+    monkeypatch.setattr(integ, "demote_to_question", _raise(AssertionError("no second call after a failed judge")))
+    assert integ.maybe_gate(draft, sources=[], user_id="u", thread_id="t") == sent
+    assert not [p for p in tmp_path.rglob("*") if p.is_file()]
+    assert "18 km" not in caplog.text and "tagged claims left out" in caplog.text
 
 
 def test_gate_off_line_has_no_gate_fields(monkeypatch):

@@ -510,7 +510,7 @@ def test_unsafe_claim_id_never_takes_a_judge_question(monkeypatch, cid):
     verdicts = [Verdict(cid, ClaimType.FACT, False, False, "",
                         question="Did you quit your job in March?")]
     rw = _Rewriter()
-    monkeypatch.setattr(gate_mod, "segment", lambda draft: ([claim], ""))
+    monkeypatch.setattr(gate_mod, "parse_draft", lambda draft: ([claim], "", 0))
     result = run_gate("ignored", _MEM, temperature=5, judge_fn=lambda c, s: verdicts,
                       rewrite_fn=rw)
     assert rw.calls == [cid]

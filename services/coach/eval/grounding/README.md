@@ -167,28 +167,30 @@ do not change the last two rows by more than their line prefixes.
 The 60 s limit: on 2026-12-31 the judge took 14.0 to 25.1 s on 51,128 characters of prose
 with nine claims (five calls). Most of its time is reasoning, not reading.
 
-## When a model call fails
+## When something in the gate fails
 
-- **The judge** (no verdicts at all): the whole draft goes out unchecked. The `gate_judge`
-  line of `coach.perf` has `failopen=1` and one of these flags:
+A failure never sends a tagged claim unchecked (owner decision 2027-01-01). It costs the
+reply those claims: they are left out and the rest is sent. When no words are left, the
+reply asks the user to say more. Lines the coach did not tag are never checked, on any turn.
 
-  | Flag | What happened |
-  |---|---|
-  | `judge_timeout=1` | the call was cut at `COACH_LLM_TIMEOUT_S` (60 s) |
-  | `judge_cli_exit=1` | the CLI exited with an error. Every API error looks like this: tried with an unknown model and with no connection. The CLI puts the reason on its stdout, which `eval/llm.py` does not read on this path, so an exhausted quota or a lost login is expected here too (not tried) |
-  | `judge_api_error=1` | the CLI exited normally and reported an API error |
-  | `judge_cli_start=1` | the CLI did not start: not installed, or the prompt is too long for one argument |
-  | `judge_cli_output=1` | the output of the CLI is not JSON |
-  | `judge_bad_verdicts=1` | the judge answered, but its verdicts cannot be parsed |
+Each failure has its own flag on the `gate_judge` line of `coach.perf`, next to
+`removed=`, the claims left out. Without a failure none of them is there.
 
-  A single one is a slow or odd call. The same flag on every line is an outage.
-- **The rewriter** (the judge demoted a claim and its question is not usable, so a second
-  call writes one): a call that fails, times out or returns no words never releases a
-  claim. That claim is left out, no further rewrite is tried in the turn, and the rest
-  stays gated. When nothing else is left the reply asks the user to say more. Counted on
-  the same line: `rewrites=` calls, `removed=` claims left out.
-- **Anything else** in the gate that raises, for example writing the corpus, still sends the
-  draft unchecked: `failopen=1` without a flag.
+| Flag | What happened | The user gets |
+|---|---|---|
+| `judge_timeout=1` | the judge call was cut at `COACH_LLM_TIMEOUT_S` (60 s) | the untagged lines |
+| `judge_cli_exit=1` | the CLI exited with an error. Every API error looks like this: tried with an unknown model and with no connection. The CLI puts the reason on its stdout, which `eval/llm.py` does not read on this path, so an exhausted quota or a lost login is expected here too (not tried) | the same |
+| `judge_api_error=1` | the CLI exited normally and reported an API error | the same |
+| `judge_cli_start=1` | the CLI did not start: not installed, or the prompt is too long for one argument | the same |
+| `judge_cli_output=1` | the output of the CLI is not JSON | the same |
+| `judge_bad_verdicts=1` | the judge answered, but its verdicts cannot be parsed | the same |
+| `gate_error=1` | any other error in the gate; the log has the traceback | the same |
+| `bad_tags=N` | N lines with a claim tag that cannot be read (unknown type, no closing brackets) | the gated reply without those lines |
+| `store_failed=1` | the corpus or the open validations cannot be opened or written | the gated reply; only the record is lost |
+| none, `removed=N` | the judge demoted a claim, its question is not usable, and the second call that writes one (`rewrites=`) failed or returned no words. No further one is tried in the turn | the gated reply without those claims |
+
+One `judge_` flag is a slow or odd call. The same flag on every line is an outage: each
+reply is then short. `failopen=`, a draft sent unchecked, is always 0 since 2027-01-01.
 
 ## Run the harness (real subscription judge)
 
@@ -246,7 +248,7 @@ needs the coach's dependencies and a logged-in `claude` CLI. A run takes one to 
 minutes, so send the output to a file.
 
 Per run it prints wall time, time in the agent and in the gate step, claims, demoted,
-rewrites, judge calls, `failopen`, the duration of each judge call (`TIMEOUT` when it was
+rewrites, judge calls, `failopen` (only an older coach has one), the duration of each judge call (`TIMEOUT` when it was
 cut at 60 s), the length of the judge prompt, and the output tokens of the judge with the
 part that was thinking (none for a call that was cut); then the medians.
 
@@ -262,7 +264,7 @@ rm -r "$OLD"
 
 Good to know:
 
-- Only a run with status `ok` is in the medians. A failed turn, a reply sent ungated and
+- Only a run with status `ok` is in the medians. A failed turn, a judge that failed, a reply sent ungated and
   a topic guard that failed or blocked the reply are shown as such, and the exit code is 1. The judge call figures
   cover every run.
 - Run nothing else at the same time: each turn starts three or more CLI processes.
@@ -328,8 +330,8 @@ COACH_GROUNDING_ABSORPTION=5    # optional, 1-10
 COACH_GROUNDING_CORPUS_DIR=/data/grounding_corpus
 ```
 
-When on, `/turn` gates the reply and `/turn/stream` buffers → gates → sends. Any
-failure of the judge falls back to the ungated reply (see "When a model call fails").
+When on, `/turn` gates the reply and `/turn/stream` buffers → gates → sends. A failure
+costs the reply its tagged claims, never the turn (see "When something in the gate fails").
 **Do not enable in prod until** the coach emits the claim contract (Stream 2) and
 the human calibration set (`CALIBRATION_TODO.md`) validates the judge on
 borderline cases.

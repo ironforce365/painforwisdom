@@ -496,6 +496,28 @@ def test_a_failed_rewrite_releases_no_demoted_claim(coach, monkeypatch, endpoint
     assert ask(coach, endpoint, "And then?", general(GENERAL, "M0")) == NOTHING_LEFT
 
 
+@pytest.mark.parametrize("endpoint", [*ENDPOINTS, "/outreach"])
+@pytest.mark.parametrize("how", ["times_out", "raises", "returns_nothing"])
+def test_a_judge_that_fails_releases_no_claim(coach, monkeypatch, endpoint, how):
+    """True or not, no tagged claim goes out without a verdict. The user gets the rest."""
+    def model_call(cmd, **kw):
+        if how == "times_out":
+            raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+        return SimpleNamespace(returncode=int(how == "raises"), stderr="", stdout='{"result": ""}')
+
+    def send(draft):
+        if endpoint == "/outreach":
+            return outreach(coach, draft).json()["reply"]
+        return ask(coach, endpoint, "What about hot days?", draft)
+
+    ask(coach, "/turn", BRIEF, "How did it feel?")
+    monkeypatch.setattr(llm.subprocess, "run", model_call)
+    monkeypatch.setattr(judge, "call_llm", llm.call_llm)
+    assert send("\n".join(["Good question.", fact(FACT), fact(UNSTATED, "c2"), "Keep it easy."])) == (
+        "Good question.\nKeep it easy.")
+    assert send(fact(FACT)) == NOTHING_LEFT
+
+
 # ---- outreach ------------------------------------------------------------------
 
 

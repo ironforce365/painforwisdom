@@ -145,7 +145,7 @@ def test_without_planted_claims_only_the_coachs_own_are_judged(fake_agent, monke
 def test_a_turn_whose_judge_was_cut_says_so_and_its_call_counts_in_the_times(fake_agent):
     fake_agent(judge_times_out_on=2)
     rows = ce.converse(ce.tt.COACH_DIR, "race plan")
-    assert len(rows) == 2 and "FAIL-OPEN" in rows[1]["status"] and "session" not in rows[1]["status"]
+    assert len(rows) == 2 and "JUDGE FAILED" in rows[1]["status"] and "session" not in rows[1]["status"]
     rows[1]["judge_calls"][0]["s"] = 60.1
     line = next(x for x in ce.format_summary({"after": rows}).splitlines() if x.startswith("| 2 | after |"))
     assert "| 0 of 1 |" in line and line.count("60.1") == 2

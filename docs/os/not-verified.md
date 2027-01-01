@@ -344,7 +344,8 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
   - the saving of about 6.5 s per demoted claim: an estimate (one cold `claude -p` measured 2026-07-04);
     only the call count and the 1 s fake timings were measured;
   - judge call duration on multi-claim drafts, with and without the question block;
-  - the fail-open rate (`failopen=1` on `perf step=gate_judge` lines once shipped);
+  - how often the judge gives no verdicts (a `judge_` flag on `perf step=gate_judge` lines once shipped;
+    the version before this has `failopen=1` instead);
   - question quality and language against the rewriter's, and how often the real judge writes a usable
     question (`rewrites=` against `demoted=`; `kind=rewrite` `llm_subprocess` lines per turn);
   - the judge calibration before and after the prompt change, and the judge-vs-rewriter question
@@ -355,7 +356,8 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
   demotion), with 2 of its 45 judge calls cut at 60 s. The next entry holds the
   judge duration. Check after the ship, on a real first turn whose message holds a run brief:
   - `docker logs coach-coach-agent 2>&1 | grep 'step=gate_judge' | tail -5`: the turn's line shows `demoted=`
-    at or near 0 **and** `failopen=0`. `demoted=0` with `failopen=1` is no success: nothing was checked.
+    at or near 0 **and** no `judge_` or `gate_error` flag. `demoted=0` with such a flag is no success: nothing was
+    checked, and the tagged claims were left out (`removed=`).
   - The reply does not ask back what the brief already says.
   - `docker logs coach-coach-agent 2>&1 | grep 'step=llm_subprocess' | grep 'kind=judge' | tail -5`: `ms=` stays
     under 60000 and there is no `error=TimeoutExpired`.
@@ -381,8 +383,8 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
     question. The judge accepted nearly the same sentence in four other turns.
   - Not run: the same on production, which has another CLI version, perhaps another default reasoning effort (this
     host sets it to high), real memory and doctrine, and longer briefs.
-  - What a real first turn with a run brief must show after the ship: one `step=gate_judge` line with `failopen=0`,
-    and its `step=llm_subprocess` line with `kind=judge`, `ms=` under 60000 and no `error=TimeoutExpired` (the
+  - What a real first turn with a run brief must show after the ship: one `step=gate_judge` line without a `judge_`
+    flag, and its `step=llm_subprocess` line with `kind=judge`, `ms=` under 60000 and no `error=TimeoutExpired` (the
     commands are in the entry above). One turn proves little: look at the first ten.
 - **One source id per doctrine principle, and a judge that reads them whole (decisions 2026-12-31, task t-e3b71cf3):
   needs a coach ship.** This closes the gap of the coach citing a `D2` that did not exist. Measured on the host on
@@ -405,7 +407,7 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
     rests only on it is demoted.
   - Not run: real doctrine, real memories, five principles through the real coach model, production. Check after the
     ship, on the first ten turns with doctrine: `docker logs coach-coach-agent 2>&1 | grep 'step=gate_judge' | tail`
-    shows `failopen=0` and `demoted=` at or near 0, and `grep 'step=llm_subprocess' | grep 'kind=judge'` shows `ms=`
+    shows no `judge_` flag and `demoted=` at or near 0, and `grep 'step=llm_subprocess' | grep 'kind=judge'` shows `ms=`
     under 60000 and no `error=`.
 - **Earlier user messages as a source, and doctrine ids from the text (decisions 2027-01-01, task t-a3ceb4db): needs a
   coach ship.** Measured on the host on 2027-01-01 with `conversation_eval`, five repeats per side, alternating with the

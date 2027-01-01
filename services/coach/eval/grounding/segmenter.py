@@ -3,7 +3,9 @@
 Tag format, one claim per line:
     [[claim id=c1 type=fact cite=S1,S2]] free text of the claim
     [[claim id=c2 type=interpretation conf=7]] the coach's read
-Untagged non-empty lines are returned as passthrough (greetings, questions).
+Untagged non-empty lines are returned as passthrough (greetings, questions). A line with a
+marker that is not such a tag (unknown type, no closing brackets) is neither: it cannot be
+judged, so it is left out, and ``parse_draft`` counts it.
 """
 from __future__ import annotations
 
@@ -17,8 +19,9 @@ _TAG = re.compile(r"^\s*\[\[claim\s+([^\]]*)\]\]\s*(.*)$")
 # keeping the surrounding text. Last line of defence before a reply reaches the user.
 _TAG_ANYWHERE = re.compile(r"\[\[claim\s+[^\]]*\]\]\s*")
 # Opening of a claim marker, anywhere. Used to push a mid-line tag onto its own
-# line before parsing so the line-anchored matcher above can lift it.
-_TAG_ANYWHERE_PREFIX = re.compile(r"\[\[claim\b")
+# line before parsing so the line-anchored matcher above can lift it. A line that has one
+# and does not match _TAG is a broken tag.
+_TAG_ANYWHERE_PREFIX = re.compile(r"\[\[\s*claim\b", re.IGNORECASE)
 
 
 def strip_claim_tags(draft: str) -> str:
@@ -57,17 +60,28 @@ def _attrs(blob: str) -> dict[str, str]:
 
 
 def segment(draft: str) -> tuple[list[Claim], str]:
+    """The claims of a draft and its untagged lines."""
+    return parse_draft(draft)[:2]
+
+
+def parse_draft(draft: str) -> tuple[list[Claim], str, int]:
+    """``segment``, and how many lines with a broken claim tag were left out."""
     claims: list[Claim] = []
     passthrough: list[str] = []
+    broken = 0
+    types = {t.value for t in ClaimType}
     for line in _normalize_inline_tags(draft).splitlines():
         m = _TAG.match(line)
+        a = _attrs(m.group(1)) if m else {}
+        if a.get("type", "interpretation") not in types or (not m and _TAG_ANYWHERE_PREFIX.search(line)):
+            broken += 1
+            continue
         if not m:
             if line.strip():
                 passthrough.append(line)
             continue
-        a = _attrs(m.group(1))
         cites = [c for c in a.get("cite", "").split(",") if c]
-        conf = int(a["conf"]) if a.get("conf", "").isdigit() else None
+        conf = int(a["conf"]) if a.get("conf", "").isdecimal() else None
         claims.append(
             Claim(
                 id=a.get("id", f"auto{len(claims)}"),
@@ -77,4 +91,4 @@ def segment(draft: str) -> tuple[list[Claim], str]:
                 confidence=conf,
             )
         )
-    return claims, "\n".join(passthrough)
+    return claims, "\n".join(passthrough), broken

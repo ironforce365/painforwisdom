@@ -280,8 +280,9 @@ What is new beside sections 2 to 4:
   the present time. Words bound to a time ("today", "this week", "now", in any language) count from when their message was
   sent. The time zone of the user is not known, so "today" holds for six hours, "yesterday" from 18 to 30 hours, and
   between those neither is granted. Without its time word the fact stays usable at any age.
-- **When a model call fails.** A claim the judge demotes is never released because its question could not be written: it is
-  left out and the rest stays gated. A failure of the judge itself still sends the draft unchecked.
+- **When the gate fails.** Nothing that fails in it sends a tagged claim unchecked. A demoted claim whose question could not
+  be written is left out and the rest stays gated; when the judge or the gate itself fails, all tagged claims are left
+  out. This replaces "the draft goes out ungated" wherever this spec says it.
 - **Budget.** 6,000 bytes once escaped for each message, 23,000 for all, newest first, at most 20; a visible line when
   older ones are left out. Next to them `M0` has 48,100 bytes as well as its 12,000 characters. Sizes:
   `services/coach/eval/grounding/README.md`, "What the judge reads".
@@ -315,8 +316,8 @@ the grounding gate, the code that hands it sources, or its evaluation, one secti
 
 What you must know:
 
-- The gate runs in production. An exception inside it returns the draft ungated (`integration.maybe_gate`), so every new
-  failure path you add is a way for an unchecked claim to reach a user.
+- The gate runs in production. An exception inside it costs the reply all its tagged claims (`integration.maybe_gate`), so
+  every new failure path you add is a way to send the user half a reply.
 - `decide` is the hard guarantee, the judge prompt is a soft one. Whatever can be enforced in `decide` goes there.
 - ContextVars carry a turn's doctrine and memory text. Use `asyncio.timeout`, never `wait_for`, around them.
 - `/turn`, `/turn/stream` and `/outreach` share helpers. Check all three after touching one.

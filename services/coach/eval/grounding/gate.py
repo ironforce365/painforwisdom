@@ -13,7 +13,11 @@ the old fail-safe: demote via ``rewrite_fn``.
 A demoted claim is never sent as the coach wrote it. When its rewrite raises, times
 out or gives no words, its line is left out and the rest stays gated
 (``Decision.question`` is then None). After a rewrite that raised, no other is tried in
-that turn: each may take the full timeout while the user waits.
+that turn: each may take the full timeout while the user waits. A line with a broken claim
+tag is left out the same way (``bad_tags`` on the perf line). A corpus or validations store
+that cannot be written is logged and skipped (``store_failed``): the reply stays gated. When
+the judge or the gate itself fails, ``integration.maybe_gate`` leaves every tagged claim out
+(``without_claims``).
 """
 from __future__ import annotations
 
@@ -28,7 +32,7 @@ from .decide import decide
 from .judge import _SYSTEM as _JUDGE_SYSTEM
 from .judge import judge_claims, strip_leading_separator
 from .rewriter import demote_to_question
-from .segmenter import segment, strip_claim_tags
+from .segmenter import parse_draft, strip_claim_tags
 from .types import Action, ClaimType, Decision, GateResult, Source
 from .validations import PendingValidations
 
@@ -45,6 +49,14 @@ _EN_WORDS_RE = re.compile(r"\b(?:the|you|your|and|of|to|is|in|that|a|was|it|on|f
 def _nothing_left(draft: str) -> str:
     spanish = len(_ES_WORDS_RE.findall(draft)) > len(_EN_WORDS_RE.findall(draft))
     return NOTHING_LEFT_ES if spanish else NOTHING_LEFT
+
+
+def without_claims(draft: str) -> tuple[str, int]:
+    """The reply with every tagged claim left out, and how many those were: what is sent
+    when the gate has no verdicts. What the coach did not tag stays, as on every turn."""
+    claims, passthrough, broken = parse_draft(draft)
+    message = strip_claim_tags(passthrough)
+    return (message if _word_count(message) else _nothing_left(strip_claim_tags(draft))), len(claims) + broken
 
 
 # The rewriter's output has no length check in code; its prompt asks for "ONE
@@ -223,13 +235,16 @@ def run_gate(
     thread_id: str = "",
     user_id: str = "",
 ) -> GateResult:
-    claims, passthrough = segment(draft)
+    claims, passthrough, broken = parse_draft(draft)
     # Counts for the enclosing gate_judge perf line (numbers only). Annotated in
     # finally so a failing gate still reports how far it got.
-    counts = {"claims": len(claims), "demoted": 0, "rewrites": 0, "removed": 0}
+    counts = {"claims": len(claims) + broken, "demoted": 0, "rewrites": 0, "removed": broken}
+    if broken:
+        counts["bad_tags"] = broken
+        _LOG.warning("%d lines with a broken claim tag left out", broken)
     try:
         return _run(
-            claims, passthrough, sources, counts,
+            draft, claims, passthrough, sources, counts,
             temperature=temperature, judge_fn=judge_fn, rewrite_fn=rewrite_fn,
             corpus=corpus, validations=validations, ts=ts, thread_id=thread_id,
             user_id=user_id,
@@ -239,7 +254,7 @@ def run_gate(
 
 
 def _run(
-    claims, passthrough, sources, counts, *, temperature, judge_fn, rewrite_fn,
+    draft, claims, passthrough, sources, counts, *, temperature, judge_fn, rewrite_fn,
     corpus, validations, ts, thread_id, user_id,
 ) -> GateResult:
     rewriter_broken = False
@@ -259,6 +274,14 @@ def _run(
             return q
         counts["removed"] += 1
         return None
+
+    def store(write: Callable, record: dict) -> None:
+        """Bookkeeping: a full disk must not cost the reply its checks."""
+        try:
+            write(record)
+        except Exception as e:  # noqa: BLE001
+            counts["store_failed"] = 1
+            _LOG.error("cannot write a grounding record (%s)", type(e).__name__)
 
     verdicts = {v.claim_id: v for v in judge_fn(claims, sources)}
     # Claim ids come from the coach model. A judge question is keyed by id: when
@@ -296,7 +319,7 @@ def _run(
             if validations is not None:
                 # a stated read implicitly invites confirmation — remember it so
                 # the user's answer can be matched and logged (Stream 2)
-                validations.open({
+                store(validations.open, {
                     "ts": ts,
                     "thread_id": thread_id,
                     "user_id": user_id,
@@ -316,7 +339,8 @@ def _run(
             if q:
                 out_lines.append(q)
             if corpus is not None:
-                corpus.append(
+                store(
+                    corpus.append,
                     {
                         "claim_id": c.id,
                         "signal": "catch",
@@ -331,7 +355,7 @@ def _run(
                 )
                 logged.append(c.id)
             if validations is not None and q:  # the user can only answer what they were asked
-                validations.open({
+                store(validations.open, {
                     "ts": ts,
                     "thread_id": thread_id,
                     "user_id": user_id,
@@ -351,5 +375,5 @@ def _run(
     # text is already clean, so on well-formed output this is a no-op.
     message = strip_claim_tags("\n".join(out_lines))
     if counts["removed"] and not _word_count(message):
-        message = _nothing_left(" ".join([c.text for c in claims] + [passthrough]))
+        message = _nothing_left(strip_claim_tags(draft))
     return GateResult(message=message, decisions=decisions, logged_ids=logged)

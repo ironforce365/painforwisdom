@@ -291,8 +291,9 @@ def parse_perf(log_text: str) -> dict:
         elif step == "gate_judge":
             out["gate_lines"] += 1
             out["gate_s"] = int(f["ms"]) / 1000
-            out.update({k: int(f[k]) for k in ("claims", "demoted", "rewrites", "removed", "failopen") if k in f})
-            out.update({"judge_error": k for k in f if k.startswith("judge_")})
+            out.update({k: int(f[k]) for k in ("claims", "demoted", "rewrites", "removed", "failopen", "bad_tags",
+                                              "store_failed") if k in f})
+            out.update({"judge_error": k for k in f if k.startswith("judge_") or k == "gate_error"})
     if "topic guard classify failed" in log_text:
         out["guard"] = "fail-open (topic guard)"
     elif "topic guard blocked reply" in log_text:
@@ -310,6 +311,8 @@ def status_of(last: dict, perf: dict) -> str:
         return "failed: crisis reply, no turn ran"
     if perf.get("failopen"):
         return "FAIL-OPEN: reply sent ungated"
+    if perf.get("judge_error"):
+        return f"{perf['judge_error'].split('_')[0].upper()} FAILED: tagged claims left out"
     if perf["gate_lines"] != 1 or "failopen" not in perf:
         return "failed: no complete gate_judge line"
     return perf["guard"] or "ok"
