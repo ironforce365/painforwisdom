@@ -516,8 +516,8 @@ def test_prompt_holds_each_user_message_rule_once(phrase):
 
 
 def test_prompt_ends_with_the_closing_line_after_the_claims(monkeypatch):
-    # The place matters: as the last line of the prompt it keeps the judge from the
-    # long deliberation that passes the 60 s limit.
+    # It keeps the judge from the long deliberation that passes the 60 s limit, and
+    # it was measured in this place.
     prompt = _real_prompt(monkeypatch, _SOURCES + [_msg("hi")])
     last_claim = f'text="{_CLAIMS[-1].text}"'
     assert prompt.endswith(f"{last_claim}\n\n{gj._CLOSING}")

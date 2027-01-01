@@ -26,10 +26,10 @@ from .types import KIND_USER_MESSAGE, Claim, ClaimType, Source, Verdict
 
 # The judge runs while the user waits, and a call over 60 s sends the reply out
 # unchecked. What costs time is hidden reasoning over loosely worded claims ("right
-# where your pace fell apart") against a long run brief, not the length of the prompt.
-# So: one place per rule, a fixed outcome for each case, and ``_CLOSING`` as the last
-# thing the judge reads (in front of the sources it worked far less well). After any
-# change here, run turn_timing, message_eval and harness again.
+# where your pace fell apart") against a long run brief, more than the length of the
+# prompt. So: one place per rule, a fixed outcome for each case, and ``_CLOSING``,
+# which alone nearly halved the thinking in replays. After any change here, run
+# turn_timing, message_eval and harness again.
 _SYSTEM = (
     "You check the claims of a coach's reply against sources, fast. One pass, three "
     "steps per claim.\n"
@@ -67,7 +67,8 @@ _SYSTEM = (
     "the verdict. Plain text, not JSON, one line each."
 )
 
-# Written after the claims, so that it is the last line of the prompt.
+# Written after the claims, as the last line of the prompt: all final measurements were
+# made there. That another place works less well is not shown.
 _CLOSING = (
     "Answer directly, without extended thinking. If you must think, write at most ten "
     "words per claim (id, type, what decides), each claim once: no rechecking, no "
