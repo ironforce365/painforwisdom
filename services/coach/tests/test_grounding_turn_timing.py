@@ -45,7 +45,7 @@ async def stream(user_id, text):
 
 def run(cmd, **kw):
     prompt = cmd[2]
-    if "grounding judge" in prompt:
+    if "\nCLAIMS:\n" in prompt:  # only the judge gets a claims block
         seen["judge_prompt_chars"] = len(prompt)
         save()
         if opts.get("judge_times_out"):
