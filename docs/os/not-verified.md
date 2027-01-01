@@ -361,7 +361,7 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
   - Where the time goes: output tokens. With the limit raised to 400 s, three judge calls per side took 246.0,
     104.1 and 127.5 s after (15,809, 7,877 and 9,306 tokens) and 17.9, 64.3 and 21.6 s before (1,211, 4,241 and
     1,594). Of the 9,306 tokens, 8,685 were thinking. The same prompts sent again with no turn running
-    stayed slow (211.5, 116.9 and 59.8 s), so the load of the turn is not the cause.
+    stayed slow (211.5, 116.9 and 59.8 s), so the load of the turn is not the main cause.
   - `demoted=` at or near 0 is missed too: 3 of 6, 2 of 6 and 3 of 4 claims in those three turns, 1 of 4 in the one
     judged in 47.4 s. In the one answer that was read, the judge demoted figures the coach had got wrong itself
     ("nearly 25 seconds" for 22).
