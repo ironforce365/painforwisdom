@@ -169,8 +169,8 @@ activity, track (activity or window), window stats, media download, thumbnail.
   `PXL_YYYYMMDD_HHMMSSmmm` in the file name is the UTC start and wins. Otherwise `creation_time`,
   marked `creation_time` because some phones write the end of the recording there. Otherwise `none`.
 - `video_windows(windows, start_offset_s, duration_s)`: each window's overlap in video seconds.
-  Overlaps under 1 s are dropped. No overlap at all is a reason, not an error: the activity is then
-  context only.
+  Overlaps under 1 s are dropped. No overlap at all is a reason, not an error: `cuts` is empty, the
+  run goes on, and the video is a transcript only (5.1).
 
 ### 2.5 Done when
 Unit tests cover every rule above from the contract fixtures; integration tests run the client
@@ -344,8 +344,10 @@ for `kind: short`, none for `video`.
 - Whole activity with an owner video: the full video, as today (`V0`).
 - Chosen windows with a mapped owner video: the video cut to each window's overlap (`V1`, `V2`, ...).
 - Each clip of the selection (`M<n>`). Several clips may be joined, in recorded order.
-- An unmapped video with chosen windows is rejected: `"the video's place in the activity is unknown"`.
-  It still counts as a transcript.
+- With chosen windows, a video without cuts is rejected as a source, never used whole. An unmapped one:
+  `"the video's place in the activity is unknown"`. A mapped one that overlaps no window:
+  `"the video does not cover the chosen segments"`. Either still counts as a transcript, and the clips
+  stay candidates.
 - Anything over the limit is rejected with its length. Rejected ones are listed in the record.
 
 ### 5.2 Choice
@@ -384,10 +386,25 @@ photos. `ensure_candidates` must not rebuild from a video and lose the photos: a
 frames are gone rebuilds from the same sources. The decision record lists every photo and why it was
 or was not chosen. `wordpress_draft` writes its packages with mode `manual` unless `off`.
 
+Phone photos carry GPS positions, and the chosen picture goes on the public blog. So every activity
+photo is decoded, its orientation applied to the pixels, and re-encoded as a new JPEG without EXIF, XMP,
+IPTC or any other metadata before it enters `frames/`. The original in `activity/media/` is never
+copied, linked or named in `frames.json`. This holds for the rebuild in `ensure_candidates` too, through
+the same function. No candidate, picture-editor output or `wordpress-draft` asset then carries the
+original's metadata. A photo that cannot be decoded is rejected with a reason, never passed through.
+
 ### 5.5 Done when
 Unit tests for the candidate and choice rules; integration tests with ffmpeg on synthetic clips for
 remux, cut, join, no audio, rotation, and no location tag in the output (`ffprobe`). The picture tests
-cover photos only, clips only and both. Runs without an activity produce the same packages and messages as
+cover photos only, clips only and both.
+
+One test takes a synthetic JPEG with GPS EXIF, an XMP block and a rotated orientation tag (bytes built
+in the test, which first asserts that they are there) through candidate selection, the WordPress and
+blog packages, a picture-editor crop, and a rebuild after `frames/` is deleted. At each step it asserts
+that the picture, including the packaged one, has no GPS or other EXIF and no XMP, and that it is
+upright.
+
+Runs without an activity produce the same packages and messages as
 before, against fixtures committed first. With both targets set to `auto`, an activity run never calls
 `run_target`. A skipped Short leaves no package.
 
