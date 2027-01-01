@@ -101,11 +101,25 @@ is sent (`agent/service.py:_slugs_to_sources`; details in `eval/grounding/README
 | Source | What it is | Can ground |
 |---|---|---|
 | `M0` | The message being answered, a run brief or a voice transcript included. Not on `/outreach`. | Facts about the user that the user stated |
+| `M11`, `M12`, ... | What the user wrote earlier in this conversation, oldest first. Not on `/outreach`. | Facts about the user that the user stated |
 | `M1` | Memories from the user's earlier messages | Facts about the user |
-| `D1`, `D2`, ... | Doctrine retrieved for the turn, one source per principle (up to `COACH_DOCTRINE_TOPK`, default 5) | General principles, never facts about the user |
+| `D` and five digits | Doctrine retrieved for the turn, one source per principle (up to `COACH_DOCTRINE_TOPK`, default 5) | General principles, never facts about the user |
 
 The ids of the doctrine are the ones the coach reads in its `<doctrine>` block; both come from
-`agent/retrieval.py:doctrine_sources`. A claim citing an id that was not offered is not asserted.
+`agent/retrieval.py:doctrine_sources`. An id is made from the text of the principle, so a principle keeps
+it on every turn, whatever its rank. A claim citing an id that was not offered on this turn is not
+asserted, also when an earlier turn offered it.
+
+The coach cites `M0` for anything the user wrote in the conversation: it is not told the ids `M11` and up,
+and a fact counts whichever of the user's messages states it.
+
+Earlier messages (owner decision 2027-01-01) are kept only with the gate on, and only in the memory of the
+process (`agent/service.py:_user_messages`), for as long as the session the coach resumes: `/reset` and a
+restart drop both. A message is kept once its turn is known not to have failed, so a turn that ends in the
+canned failure reply leaves nothing. A turn that reports another session id than the one it resumed drops the
+older messages. A session the CLI no longer finds is not dropped: every turn fails until a `/reset` or a
+restart. Per user at most 21 messages of at most 6,000 bytes each (126,000 bytes). Never kept: coach
+replies, the outreach directive, the composed prompt.
 
 A turn without doctrine, because none was found or the retrieval failed, is a normal turn: the coach
 continues the conversation, does not mention it and does not retry.

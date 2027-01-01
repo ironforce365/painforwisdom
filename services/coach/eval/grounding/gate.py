@@ -246,7 +246,8 @@ def _run(
             out_lines.append(q)
             decisions.append(Decision(c.id, Action.DEMOTE, q))
             continue
-        d = decide(v, confidence=c.confidence, temperature=temperature, source_kinds=source_kinds)
+        d = decide(v, confidence=c.confidence, temperature=temperature, source_kinds=source_kinds,
+                   label=c.type)
         if d.action is Action.ASSERT:
             out_lines.append(c.text)
         elif d.action is Action.STATE_AS_READ:

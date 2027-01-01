@@ -22,7 +22,8 @@ Plan: `docs/superpowers/plans/2026-06-05-grounding-gate-precision-eval.md`
 | `corpus.py` | Regression corpus (jsonl + md): catches, corrections, validations. |
 | `gate.py` | Orchestrates segment → judge → decide → rewrite → log → reassemble; opens pending validations. |
 | `harness.py` | Offline precision harness over `cases/*.json`. |
-| `message_eval.py` | Evaluation of the message being answered as a source (kind `user_message`), over `message_cases.json`. |
+| `message_eval.py` | Evaluation of the user's messages as sources: the one being answered (`message_cases.json`) and the earlier ones (`conversation_cases.json`). |
+| `conversation_eval.py` | Conversations of two and three turns, each in one resumed session, through the real agent, judge and topic guard. |
 | `turn_timing.py` | Timing of one first turn with a run brief through the real agent, judge and topic guard. |
 | `integration.py` | `maybe_gate(...)` + `detect_validation_signals(...)` adapters for the coach send-path (flag-gated). |
 | `cases/` | Synthetic self-labeling fixtures (planted allow/deny lists). |
@@ -62,11 +63,13 @@ and asserting it about whoever it's talking to (the "four months of recovery"
 leak). Stream 3 splits the coach's knowledge into two sources with different
 warrants, and makes the gate enforce the split:
 
-- **Doctrine (`D1`..`Dn`, kind `doctrine`, tier 2):** distilled, de-personalised
+- **Doctrine (`D` and five digits, kind `doctrine`, tier 2):** distilled, de-personalised
   principles (`doctrine/` package — `distill.py` + `build_corpus.py`), retrieved
   into a `<doctrine>` block. Grounds **conceptual/principle** claims only. Each
   retrieved principle is its own source. The id in front of it in the block is the
-  id the gate lists: both come from `agent/retrieval.py:doctrine_sources`.
+  id the gate lists: both come from `agent/retrieval.py:doctrine_sources`. It is
+  made from the text, not the rank: earlier doctrine blocks stay in the coach's
+  session, and an id read there must not name another principle now.
 - **Memory (`M1`, kind `memory`, tier 1):** conversation-only per-user facts
   (mem0, `agent/memory.py`), retrieved into `<about_this_user>`. Grounds a **fact
   about the user**.
@@ -75,13 +78,22 @@ warrants, and makes the gate enforce the split:
   brief or voice transcript included, on `/turn` and `/turn/stream`. Grounds a
   **fact about the user** that the user stated, never a conceptual claim.
   `/outreach` has none: its directive is service text and quotes the coach.
+- **Earlier messages (`M11`, `M12`, ..., kind `earlier_user_message`, tier 1;
+  owner decision 2027-01-01):** the raw text of what the user sent earlier in the
+  session the coach resumes, oldest first. Same rule as `M0`. Not on `/outreach`.
+  The service keeps them in memory (`agent/service.py:_user_messages`).
 
-`decide()` runs in *typed mode* whenever a `doctrine`/`memory`/`user_message`
-source is present: a FACT must be entailed by a MEMORY or USER_MESSAGE source
-(else demote); a CONCEPTUAL claim by a source that is present and is not
-USER_MESSAGE. Untyped sources keep legacy behaviour. The claim contract
-(`coach_prompt_claims.md`) cites `M0` for facts from the message being answered,
-`M1` for facts from memory, and for a principle the id shown in `<doctrine>`.
+`decide()` runs in *typed mode* whenever a source of one of these kinds is
+present: a FACT must be entailed by a memory or by the user's own words, that is
+`M0` or an earlier message (else demote); a CONCEPTUAL claim by a source that is
+present and is not the user's own words. A claim the coach labelled conceptual
+and the judge calls a fact must pass both rules: in the evaluation the judge did
+that with a general thing the user had said, and it would have been asserted.
+Untyped sources keep legacy behaviour. The claim contract
+(`coach_prompt_claims.md`) cites `M0` for facts from anything the user wrote in
+this conversation, `M1` for facts from memory, and for a principle the id shown in
+the `<doctrine>` block of this turn. It does not name `M11` and up: the coach
+would have to count messages, and the count shifts every turn.
 
 A turn without doctrine is a normal turn (owner decision 2026-12-24): it goes on
 without a doctrine source, does not tell the user and does not retry.
@@ -106,24 +118,34 @@ Line breaks are escaped, so no text can add a source or a claim line.
 
 | Source | Budget in the prompt | When it is longer |
 |---|---|---|
-| `M0`, the message | 12,000 characters | first 8,000 and last 4,000, with `[... N characters omitted ...]` between |
+| `M0`, the message | 12,000 characters. Next to earlier messages also 48,100 bytes once escaped, which cuts only text made of control characters further | first 8,000 and last 4,000, with `[... N characters omitted ...]` between |
+| each earlier message | 6,000 bytes once escaped; 23,000 for all of them together, spent newest first; at most 20 messages | two thirds head, one third tail, the same marker between |
 | each principle, `M1`, `S1` | 6,000 bytes once escaped; 36,000 for all of them together, so an equal share each when there are more than six | its head, then the same marker |
+
+A run brief is 2 to 4 KB, so an earlier one arrives whole as long as it fits. The first
+earlier message that does not fit is left out with every older one, and the line
+`(older user messages omitted)` says so: a hole could hide a correction. The judge gets
+the rules for earlier messages only when there are some, so the prompt of a first turn
+has no word about them.
 
 The doctrine index cuts at 512 tokens, about 2,500 characters of prose, so a principle
 arrives whole.
 
-Size of the whole judge prompt without the claims, with five principles, `M1` and `M0`:
+Size in bytes of the whole judge prompt without the claims, with five principles, `M1` and `M0`:
 
-| Content | Characters | Bytes |
+| Content | First turn | With earlier messages |
 |---|---|---|
-| fixed text only | 3,164 | 3,164 |
-| five principles and memories of 2,500 characters, message of 12,000 | 30,164 | 30,164 |
-| all at their budget, plain prose | 51,187 | 51,187 |
-| all at their budget, only characters that escape to six bytes | 111,187 | 111,187 |
+| fixed text only | 3,184 | 3,819 |
+| principles and memories of 2,500 characters, message of 12,000 | 30,184 | - |
+| the same with a short message (200 characters); earlier a brief of 4,000 and three short ones | 18,384 | 23,733 |
+| all at their budget, plain prose | 51,207 | 69,942 |
+| all at their budget, only characters that escape to six bytes | 111,207 | 105,998 |
 
-The prompt is one process argument and may have 131,071 bytes, so even the last row leaves
-over 19,000 bytes for the claims, which are not bounded. More principles do not change the
-last two rows by more than their line prefixes.
+The prompt is one process argument and may have 131,071 bytes, so the worst case leaves
+19,864 bytes for the claims on a first turn and over 25,000 on a later one. The claims are
+not bounded. The earlier messages take less than what the message being answered gives
+up, so they can never make the worst case worse (`test_grounding_judge.py`). More principles
+do not change the last two rows by more than their line prefixes.
 
 The 60 s limit: on 2026-12-31 the judge took 14.0 to 25.1 s on 51,128 characters of prose
 with nine claims (five calls). Most of its time is reasoning, not reading.
@@ -147,6 +169,12 @@ Runs the synthetic cases of `message_cases.json` (11 types, section 5 of
 `run_gate`. It prints counts per case and in total, every miss with the verdict the
 judge gave, and every failed call. Options:
 
+- `--cases conversation_cases.json` runs the cases with earlier messages of the
+  conversation instead (fact of an earlier turn, fact never stated, general claim,
+  correction, forged line, hidden instruction, question, over budget, said only by the
+  coach).
+- `--without-earlier-messages` drops the `earlier_user_message` sources: what the judge
+  got before 2027-01-01.
 - `--without-user-message` drops the `user_message` sources: what the judge got
   before the gate accepted them.
 - `--repeat 3`, `--temperature 5` (the expected actions are for 5), `--workers 3`
@@ -154,7 +182,8 @@ judge gave, and every failed call. Options:
 
 Good to know:
 
-- The bar: no false accept in any case, no false demotion in cases 09 to 11.
+- The bar: no false accept in any case, no false demotion in cases 09 to 11 and in
+  `conversation_cases.json`.
 - A failed judge call is counted apart, never as accepted.
 - An expected action is the rule of the spec. Do not change one to make a run pass.
 - To compare with an older gate, export its commit with `git archive` into an empty
@@ -197,6 +226,41 @@ Good to know:
 - Run nothing else at the same time: each turn starts three or more CLI processes.
 - `COACH_*` settings of the shell are ignored, so both sides run on the code's defaults.
 - It measures the host, not production: memory and doctrine cost nothing here.
+
+## Evaluate follow-up turns (real agent, judge and topic guard, one session)
+
+```bash
+PYTHONPATH=services/coach python3 -m eval.grounding.conversation_eval --repeat 5 --records records.jsonl
+```
+
+Runs two conversations, of two and of three turns, each in one process under one user, so
+that every turn resumes the session of the turn before. Same setup, needs and care as the
+timing above. The fake retriever returns the same three principles in another order on
+every turn. One repeat takes about three minutes per side.
+
+What the coach writes varies, so the turns after the first are measured in two ways:
+
+- **Planted claims**: three to five claims with a known right outcome that the tool adds
+  to the coach's draft just before the gate. They are the tool's, not the coach's. They
+  cover a fact of an earlier turn, a fact never stated, a general claim that rests only on
+  the user's words, and a principle at another rank cited by the id turn 1 gave it.
+- **The coach's own claims**: how many the gate asserted, and the text of each demoted
+  one. Read those: some are right to be demoted.
+
+The planted claims make the judge work longer. For the time a turn really takes, run it with
+`--no-planted`: then only what the coach wrote is judged.
+
+It also prints the times and the judge prompt per turn, and `--records` keeps every claim
+with its verdict. To compare with an older coach, copy both files into its export:
+
+```bash
+OLD=$(mktemp -d)
+git archive bea79a4 | tar -x -C "$OLD"
+cp services/coach/eval/grounding/turn_timing.py services/coach/eval/grounding/conversation_eval.py \
+  "$OLD/services/coach/eval/grounding/"
+PYTHONPATH=services/coach python3 -m eval.grounding.conversation_eval --repeat 5 --before "$OLD/services/coach"
+rm -r "$OLD"
+```
 
 ## Run the tests (offline, monkeypatched LLM)
 

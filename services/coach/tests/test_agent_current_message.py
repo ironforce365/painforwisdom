@@ -13,6 +13,7 @@ All text is synthetic.
 from __future__ import annotations
 
 import importlib.util
+import inspect
 import json
 import logging
 import re
@@ -274,7 +275,13 @@ def test_system_prompt_with_claims_cites_the_message_as_m0():
     added = _words(compose_system_prompt(claims=True)[len(compose_system_prompt(claims=False)):])
     assert "cite=M0]]" in added
     assert "cite=M0,M1" in added
-    # M1 holds memories of earlier turns only.
+    # M0 is every message of the user in the conversation: nothing to count, and the
+    # coach is not offered an id for the earlier ones.
+    assert "`M0` for anything they wrote in this conversation" in added
+    assert "Cite it as `M0`, whichever of their messages says it" in added
+    assert "What YOU said earlier is not a source" in added
+    assert set(re.findall(r"\bM\d+", added)) == {"M0", "M1"}
+    # M1 is the memory block only.
     assert "their memory / this conversation" not in added
     assert "and from this conversation" not in added
 
@@ -326,6 +333,9 @@ def test_turn_survives_a_broken_eval_package(monkeypatch, tmp_path, endpoint):
     spec.loader.exec_module(broken)
     assert broken._slugs_to_sources is not svc._slugs_to_sources
     assert broken._slugs_to_sources(["slug-a"], user_text=BRIEF) == []
+    assert broken._slugs_to_sources(["slug-a"], BRIEF, ["earlier"]) == []
+    real, fallback = (inspect.signature(m._slugs_to_sources).parameters for m in (svc, broken))
+    assert [(p.name, p.default) for p in real.values()] == [(p.name, p.default) for p in fallback.values()]
 
     async def chat(user_id, text):
         return "Good run.", []
