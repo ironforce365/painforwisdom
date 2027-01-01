@@ -165,7 +165,9 @@ up, so they can never make the worst case worse (`test_grounding_judge.py`). Mor
 do not change the last two rows by more than their line prefixes.
 
 The 60 s limit: on 2026-12-31 the judge took 14.0 to 25.1 s on 51,128 characters of prose
-with nine claims (five calls). Most of its time is reasoning, not reading.
+with nine claims (five calls). Most of its time is reasoning, not reading. The turn after a long
+run brief comes closest: 1 of 60 calls was cut on 2027-01-01, median 29.6 s
+(`docs/os/not-verified.md`, "Earlier user messages as a source").
 
 ## When something in the gate fails
 
