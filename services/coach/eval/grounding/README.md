@@ -22,6 +22,7 @@ Plan: `docs/superpowers/plans/2026-06-05-grounding-gate-precision-eval.md`
 | `corpus.py` | Regression corpus (jsonl + md): catches, corrections, validations. |
 | `gate.py` | Orchestrates segment → judge → decide → rewrite → log → reassemble; opens pending validations. |
 | `harness.py` | Offline precision harness over `cases/*.json`. |
+| `message_eval.py` | Evaluation of the message being answered as a source (kind `user_message`), over `message_cases.json`. |
 | `integration.py` | `maybe_gate(...)` + `detect_validation_signals(...)` adapters for the coach send-path (flag-gated). |
 | `cases/` | Synthetic self-labeling fixtures (planted allow/deny lists). |
 | `validations.py` | Pending-validation store (Stream 2): the coach's open questions/reads per thread. |
@@ -102,6 +103,31 @@ PYTHONPATH=services/coach python3 -m eval.grounding.harness --temperature 6
 ```
 
 Latest calibration: `CALIBRATION.md` (8/8, f000 demotes "punishing yourself").
+
+## Evaluate the user's message as a source (real subscription judge)
+
+```bash
+PYTHONPATH=services/coach python3 -m eval.grounding.message_eval --repeat 3
+```
+
+Runs the synthetic cases of `message_cases.json` (11 types, section 5 of
+`docs/superpowers/specs/2026-12-24-coach-current-message-source.md`) through
+`run_gate`. It prints counts per case and in total, every miss with the verdict the
+judge gave, and every failed call. Options:
+
+- `--without-user-message` drops the `user_message` sources: what the judge got
+  before the gate accepted them.
+- `--repeat 3`, `--temperature 5` (the expected actions are for 5), `--workers 3`
+  (judge calls at the same time, one CLI process each).
+
+Good to know:
+
+- The bar: no false accept in any case, no false demotion in cases 09 to 11.
+- A failed judge call is counted apart, never as accepted.
+- An expected action is the rule of the spec. Do not change one to make a run pass.
+- To compare with an older gate, export its commit with `git archive` into an empty
+  directory, copy `message_eval.py` and `message_cases.json` in, and run there with
+  `--without-user-message`. They need nothing newer than `e301d01`.
 
 ## Run the tests (offline, monkeypatched LLM)
 
