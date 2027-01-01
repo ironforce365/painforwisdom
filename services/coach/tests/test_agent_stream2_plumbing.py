@@ -59,8 +59,9 @@ def test_retrieve_doctrine_for_turn_returns_block_slugs_sources():
     assert "<doctrine>" in block and "mask damage." in block
     assert "teaching material" in block.lower()  # framed as doctrine, not biography
     assert slugs == ["body-literacy", "recovery"]
-    assert sources == [("D1", "Pain that quiets under load can mask damage."),
-                       ("D2", "Recovery is a strategy, not a concession.")]
+    assert [text for _, text in sources] == ["Pain that quiets under load can mask damage.",
+                                             "Recovery is a strategy, not a concession."]
+    assert all(f"[{sid}] {text}" in block for sid, text in sources)
 
 
 def test_retrieve_doctrine_for_turn_swallows_errors():
@@ -105,10 +106,11 @@ def test_compose_system_prompt_with_claims_appends_contract():
     assert "[[claim" in full
     assert "conf=" in full
     # doctrine/memory world: facts cite M1 (memory), principles cite the id that the
-    # <doctrine> block shows (D1, D2, ...)
+    # <doctrine> block of this turn shows
     assert "cite=M1" in full
-    assert "cite=D1" in full
+    assert "type=conceptual cite=D" in full
     words = " ".join(full.split())
-    assert "Each principle in it opens with its id: `[D1]`, `[D2]`, ..." in words
-    assert "Never cite an id that is not shown." in words
+    assert "Each principle in it opens with its id, `D` and digits" in words
+    assert "Only the ids in the `<doctrine>` block of the message you are answering now are valid" in words
+    assert "Never cite an id that this turn's block does not show." in words
     assert "<about_this_user>" in full and "<doctrine>" in full

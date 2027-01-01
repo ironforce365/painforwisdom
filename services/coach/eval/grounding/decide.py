@@ -12,12 +12,14 @@ from typing import Optional
 from .types import (
     KIND_DOCTRINE,
     KIND_MEMORY,
-    KIND_USER_MESSAGE,
+    USER_WORDS_KINDS,
     Action,
     ClaimType,
     Decision,
     Verdict,
 )
+
+_GROUNDS_A_FACT = USER_WORDS_KINDS | {KIND_MEMORY}
 
 
 def decide(
@@ -29,22 +31,22 @@ def decide(
 ) -> Decision:
     """Pure routing. ``source_kinds`` maps source id -> kind.
 
-    TYPED MODE (any source is ``doctrine``, ``memory`` or ``user_message``): a FACT
-    about the user may be asserted only if a MEMORY or USER_MESSAGE source entails
-    it (doctrine can't ground biography); a CONCEPTUAL claim only if a source that
-    is present and is not the USER_MESSAGE entails it (the user saying a general
-    thing does not make it true, and the judge can invent an id).
+    TYPED MODE (any source is ``doctrine``, ``memory`` or the user's own words, that
+    is ``user_message`` or ``earlier_user_message``): a FACT about the user may be
+    asserted only if a MEMORY source or the user's own words entail it (doctrine
+    can't ground biography); a CONCEPTUAL claim only if a source that is present and
+    is not the user's own words entails it (the user saying a general thing does not
+    make it true, and the judge can invent an id).
     LEGACY MODE (no typed kinds / no map): trust ``verdict.grounded`` as before.
     """
     dt = verdict.derived_type
     typed = bool(source_kinds) and any(
-        k in (KIND_DOCTRINE, KIND_MEMORY, KIND_USER_MESSAGE) for k in source_kinds.values()
+        k == KIND_DOCTRINE or k in _GROUNDS_A_FACT for k in source_kinds.values()
     )
     if dt is ClaimType.FACT:
         if typed:
             grounded = any(
-                source_kinds.get(sid) in (KIND_MEMORY, KIND_USER_MESSAGE)
-                for sid in verdict.grounded_by
+                source_kinds.get(sid) in _GROUNDS_A_FACT for sid in verdict.grounded_by
             )
         else:
             grounded = verdict.grounded
@@ -54,7 +56,7 @@ def decide(
     if dt is ClaimType.CONCEPTUAL:
         if typed:
             grounded = any(
-                sid in source_kinds and source_kinds[sid] != KIND_USER_MESSAGE
+                sid in source_kinds and source_kinds[sid] not in USER_WORDS_KINDS
                 for sid in verdict.grounded_by
             )
         else:

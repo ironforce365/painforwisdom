@@ -22,6 +22,7 @@ import agent.retrieval as retrieval  # noqa: E402
 import agent.service as svc  # noqa: E402
 import eval.grounding.integration as integ  # noqa: E402
 import eval.grounding.judge as judge  # noqa: E402
+from eval.grounding.gate import _SOURCE_ID_RE  # noqa: E402
 from eval.grounding.types import KIND_DOCTRINE  # noqa: E402
 
 QUESTION = "Could you tell me more about that?"
@@ -84,10 +85,40 @@ def test_the_ids_the_coach_is_offered_are_the_ids_the_gate_lists(doctrine, count
     assert offered == listed
 
 
-def test_a_blank_result_leaves_no_gap_in_the_ids(doctrine):
+def test_a_blank_result_gets_no_id(doctrine):
     doctrine([_principle(1), " \n", "", _principle(4)])
     offered, listed = _compose()
-    assert offered == listed == {"D1": _principle(1), "D2": _principle(4)}
+    assert offered == listed
+    assert list(offered.values()) == [_principle(1), _principle(4)]
+
+
+def _ids(*texts: str) -> dict[str, str]:
+    """``{text: id}``"""
+    return {text: sid for sid, text in retrieval.doctrine_sources([{"text": t} for t in texts])}
+
+
+def test_an_id_depends_on_the_text_alone():
+    a, b, c = (_principle(n) for n in (1, 2, 3))
+    assert _ids(a, b, c) == _ids(c, a, b)  # any rank
+    assert _ids(b)[b] == _ids(a, b, c)[b]  # any company
+    assert _ids(f" {a}\n")[a] == _ids(a)[a]  # as it is shown
+    for sid in _ids(a, b, c).values():
+        assert re.fullmatch(r"D[1-9]\d{4}", sid)
+        # The gate must know it as a source id, or it could reach the user in a question.
+        assert _SOURCE_ID_RE.fullmatch(sid)
+
+
+def test_two_principles_of_one_turn_never_share_an_id(monkeypatch):
+    with monkeypatch.context() as m:
+        m.setattr(retrieval, "_doctrine_number", lambda _text: 99_999)
+        assert _ids("b", "a", "c") == _ids("c", "b", "a") == {"a": "D99999", "b": "D10000", "c": "D10001"}
+    twice = retrieval.doctrine_sources([{"text": "a"}, {"text": "a"}])
+    assert [t for _, t in twice] == ["a", "a"] and len(dict(twice)) == 2
+
+
+@pytest.mark.parametrize("text", ["\ud800", "é\u2028🙂", "x" * 50_000], ids=["surrogate", "script", "long"])
+def test_odd_text_gets_an_id(text):
+    assert len(_ids(text)) == 1
 
 
 # ---- whole turns, on every path that hands sources to the gate --------------
@@ -120,7 +151,8 @@ class _Judge:
 
 @pytest.fixture
 def turn(monkeypatch, tmp_path, doctrine):
-    """``turn(path, texts, draft)`` -> (reply, what the coach was offered, the judge)."""
+    """``turn(path, texts, draft)`` -> (reply, what the coach was offered, the judge).
+    ``draft`` is a function of the ids the coach was offered."""
     monkeypatch.setenv("COACH_INBOX_ROOT", str(tmp_path / "inbox"))
     monkeypatch.setenv("COACH_GROUNDING_CORPUS_DIR", str(tmp_path / "corpus"))
     monkeypatch.setenv("COACH_VALIDATIONS_DIR", str(tmp_path / "validations"))
@@ -138,7 +170,7 @@ def turn(monkeypatch, tmp_path, doctrine):
         async def chat(user_id, text):
             query, slugs = await svc._compose_turn_prompt(user_id, text)
             queries.append(query)
-            return draft, slugs
+            return draft(list(_offered(query))), slugs
 
         async def stream(user_id, text):
             reply, slugs = await chat(user_id, text)
@@ -172,9 +204,11 @@ def test_a_claim_on_a_late_principle_is_asserted(turn, path):
     doctrine and of their own principle: the judge used to get neither."""
     claim = "A steady start protects the last hour."
     texts = ["Sleep comes before volume. " * 20, "Easy days stay easy. " * 30 + claim, _principle(3)]
-    reply, offered, model = turn(path, texts, f"[[claim id=c1 type=conceptual cite=D2]] {claim}")
-    assert claim in offered["D2"] and offered["D2"].index(claim) > 400
-    assert claim in model.sources()["D2"]
+    reply, offered, model = turn(
+        path, texts, lambda ids: f"[[claim id=c1 type=conceptual cite={ids[1]}]] {claim}")
+    second = list(offered)[1]
+    assert claim in offered[second] and offered[second].index(claim) > 400
+    assert claim in model.sources()[second]
     assert {k: v for k, v in model.sources().items() if k.startswith("D")} == offered
     assert reply == claim
 
@@ -182,7 +216,7 @@ def test_a_claim_on_a_late_principle_is_asserted(turn, path):
 @pytest.mark.parametrize("path", PATHS)
 def test_an_id_that_was_never_offered_is_rejected(turn, path):
     reply, offered, model = turn(path, [_principle(1), _principle(2)],
-                                 f"[[claim id=c1 type=conceptual cite=D3]] {_principle(2)}")
-    assert list(offered) == ["D1", "D2"]
-    assert "cites=D3" in model.prompts[0]
+                                 lambda _ids: f"[[claim id=c1 type=conceptual cite=D2]] {_principle(2)}")
+    assert len(offered) == 2 and "D2" not in offered
+    assert "cites=D2" in model.prompts[0]
     assert reply == QUESTION

@@ -1,0 +1,363 @@
+"""What the user said earlier in the conversation is a grounding source for facts about
+them (owner decision 2027-01-01), and a doctrine id names the same principle on every
+turn of a session.
+
+The turns run the real endpoints, `_chat_with_agent`, `_stream_agent`, prompt, gate and
+judge prompt. Fakes: the SDK client (it answers with a given draft and, like the CLI,
+keeps the session id it resumes or makes a new one for a fork), the retriever, and the
+judge's model call, which answers from its prompt alone. All text is synthetic.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+pytest.importorskip("claude_agent_sdk")
+pytest.importorskip("fastapi")
+
+from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock  # noqa: E402
+
+import agent.retrieval as retrieval  # noqa: E402
+import agent.service as svc  # noqa: E402
+import eval.grounding.integration as integ  # noqa: E402
+import eval.grounding.judge as judge  # noqa: E402
+
+QUESTION = "Could you tell me more about that?"
+ENDPOINTS = ["/turn", "/turn/stream"]
+BRIEF = "Here is today's run.\nDistance: 31 km\nAverage heart rate: 151\nHeat always costs 10 percent of pace."
+FACT = "You averaged 151 over those 31 km."
+UNSTATED = "You slept 5 hours before it."
+GENERAL = "Heat costs 10 percent of pace."
+X = "A steady start protects the last hour."
+Y = "An easy day stays easy."
+
+
+def fact(text, cid="c1", cite="M0"):
+    return f"[[claim id={cid} type=fact cite={cite}]] {text}"
+
+
+def general(text, cite, cid="c1"):
+    return f"[[claim id={cid} type=conceptual cite={cite}]] {text}"
+
+
+class _Judge:
+    """A claim is grounded by every listed source that holds all its figures, or its
+    words when it has none. Careless on purpose: it names a user message for a general
+    claim, and its cite when that is not listed. The gate has to reject both."""
+
+    def __init__(self):
+        self.calls: list[dict[str, tuple[str, str]]] = []  # {id: (kind, text)} each
+
+    def __call__(self, *, user: str, **_kw) -> str:
+        block, rest = user.split("SOURCES:\n", 1)[1].split("\n\nCLAIMS:\n", 1)
+        listed = {sid: (kind, json.loads(text)) for sid, kind, text in
+                  re.findall(r"^\[([^\]]+)\] \(tier\d,(\w+)\) (.+)$", block, re.MULTILINE)}
+        self.calls.append(listed)
+        verdicts = []
+        for cid, label, cites, text in re.findall(
+                r'^(\S+) \| label=(\w+) \| cites=(\S+) \| text="(.*)"$', rest, re.MULTILINE):
+            figures = re.findall(r"\d+", text) or [text]
+            by = [sid for sid, (kind, held) in listed.items() if all(re.search(rf"\b{re.escape(f)}", held) for f in figures)
+                  and ("user_message" in kind or sid in cites.split(","))]
+            if label == "conceptual":
+                by += [c for c in cites.split(",") if c not in listed]
+            verdicts.append({"claim_id": cid, "derived_type": label, "grounded": bool(by),
+                             "grounded_by": by, "contradicts": False, "rationale": ""})
+        return json.dumps({"verdicts": verdicts})
+
+
+class _Retriever:
+    texts: list[str] = []
+
+    def retrieve(self, _query):
+        return [SimpleNamespace(metadata={"slug": f"s{n}"}, score=1.0, get_content=lambda t=t: t)
+                for n, t in enumerate(self.texts)]
+
+
+class _Coach:
+    def __init__(self):
+        self.judge = _Judge()
+        self.doctrine = _Retriever()
+        self.draft = ""            # str, or a function of the query
+        self.fail = False          # the agent breaks after its first message
+        self.started = None        # set, and the answer held back, when not None
+        self.queries: list[str] = []
+        self.resumed: list[tuple[str | None, bool]] = []
+        self.sessions = 0
+
+    def offered(self, turn=-1) -> dict[str, str]:
+        """{text: id} of the doctrine block the coach read."""
+        return {t: i for i, t in re.findall(r"^\[(D\d+)\] (.+)$", self.queries[turn], re.MULTILINE)}
+
+    def user_sources(self, call=-1) -> list[tuple[str, str]]:
+        """(kind, text) of the user's messages in a judge call, as listed."""
+        return [v for v in self.judge.calls[call].values() if "user_message" in v[0]]
+
+
+@pytest.fixture
+def coach(monkeypatch, tmp_path):
+    for name in ("COACH_INBOX_ROOT", "COACH_GROUNDING_CORPUS_DIR", "COACH_VALIDATIONS_DIR"):
+        monkeypatch.setenv(name, str(tmp_path / name))
+    monkeypatch.setenv("COACH_GROUNDING_GATE", "1")
+    monkeypatch.setenv("COACH_DEBUG", "0")
+    monkeypatch.delenv("COACH_TOPIC_GUARD", raising=False)
+    c = _Coach()
+
+    class Client:
+        def __init__(self, options):
+            self._options = options
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            return None
+
+        async def query(self, query):
+            c.queries.append(query)
+            c.resumed.append((self._options.resume, self._options.fork_session))
+
+        async def receive_response(self):
+            sid = self._options.resume
+            if sid is None or self._options.fork_session:
+                c.sessions += 1
+                sid = f"sid-{c.sessions}"
+            draft = c.draft(c.queries[-1]) if callable(c.draft) else c.draft
+            yield AssistantMessage(content=[TextBlock(text=draft)], model="fake", session_id=sid)
+            if c.started is not None:
+                c.started.set()
+                await asyncio.sleep(30)
+            if c.fail:
+                raise RuntimeError("the agent broke")
+            yield ResultMessage(subtype="success", duration_ms=0, duration_api_ms=0, is_error=False,
+                                num_turns=1, session_id=sid)
+
+    monkeypatch.setattr("claude_agent_sdk.ClaudeSDKClient", Client)
+    monkeypatch.setattr(svc, "_sessions", svc.SessionMap())
+    monkeypatch.setattr(svc, "_user_messages", {}, raising=False)
+    monkeypatch.setattr(svc, "read_user_memory", lambda *a, **kw: ("", ""))
+    monkeypatch.setattr(svc, "write_user_memory", lambda *a, **kw: None)
+    monkeypatch.setattr(svc, "delete_user_memory", lambda *a, **kw: None)
+    monkeypatch.setattr(judge, "call_llm", c.judge)
+    monkeypatch.setattr(integ, "demote_to_question", lambda *_a: QUESTION)
+    retrieval.set_doctrine_retriever_for_tests(c.doctrine)
+    yield c
+    retrieval.set_doctrine_retriever_for_tests(None)
+
+
+async def _post(path, **body):
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=svc.app, raise_app_exceptions=False),
+                                 base_url="http://coach") as client:
+        return await client.post(path, json=body)
+
+
+def post(path, **body):
+    return asyncio.run(_post(path, **body))
+
+
+def ask(coach, endpoint, text, draft, user="runner") -> str:
+    coach.draft = draft
+    r = post(endpoint, user_id=user, text=text, channel="test")
+    assert r.status_code == 200
+    if endpoint == "/turn":
+        return r.json()["reply"]
+    lines = [json.loads(ln) for ln in r.text.splitlines() if ln.strip()]
+    return "".join(ln.get("delta", "") for ln in lines)
+
+
+def outreach(coach, draft, last="You slept 5 hours, you said.", user="runner"):
+    coach.draft = draft
+    return post("/outreach", user_id=user, kind="followup", last_coach_text=last)
+
+
+# ---- facts from earlier messages ---------------------------------------------
+
+
+@pytest.mark.parametrize("endpoint", ENDPOINTS)
+def test_a_fact_of_turn_1_is_asserted_in_turns_2_and_3(coach, endpoint):
+    ask(coach, endpoint, BRIEF, "How did it feel?")
+    draft = fact(FACT) + "\n" + fact(UNSTATED, "c2")
+    assert ask(coach, endpoint, "Was my heart rate too high?", draft) == f"{FACT}\n{QUESTION}"
+    assert ask(coach, endpoint, "And the pace?", draft) == f"{FACT}\n{QUESTION}"
+    assert coach.resumed == [(None, False), ("sid-1", False), ("sid-1", False)]
+    # Oldest first, each once, the message being answered last and as M0.
+    assert coach.user_sources() == [("earlier_user_message", BRIEF),
+                                    ("earlier_user_message", "Was my heart rate too high?"),
+                                    ("user_message", "And the pace?")]
+    assert list(coach.judge.calls[-1]) == ["M11", "M12", "M0"]
+
+
+@pytest.mark.parametrize("endpoint", ENDPOINTS)
+def test_a_general_claim_grounded_only_by_an_earlier_message_is_demoted(coach, endpoint):
+    ask(coach, endpoint, BRIEF, "How did it feel?")
+    reply = ask(coach, endpoint, "What about hot days?", general(GENERAL, "M0"))
+    assert any("10 percent" in text for _, text in coach.user_sources())
+    assert reply == QUESTION
+
+
+@pytest.mark.parametrize("endpoint", ENDPOINTS)
+def test_the_first_turn_has_only_its_own_message(coach, endpoint):
+    assert ask(coach, endpoint, BRIEF, fact(FACT)) == FACT
+    assert coach.user_sources() == [("user_message", BRIEF)]
+
+
+@pytest.mark.parametrize("endpoint", ENDPOINTS)
+def test_what_the_coach_said_is_no_source(coach, endpoint):
+    ask(coach, endpoint, "How was my run?", "Ending on " + UNSTATED)
+    assert ask(coach, endpoint, "So what now?", fact(UNSTATED)) == QUESTION
+    assert "5 hours" not in str(coach.judge.calls[-1])
+
+
+@pytest.mark.parametrize("endpoint", ENDPOINTS)
+def test_after_a_reset_nothing_is_kept(coach, endpoint):
+    ask(coach, endpoint, BRIEF, "How did it feel?")
+    assert post("/reset", user_id="runner").status_code == 200
+    assert ask(coach, endpoint, "Was my heart rate too high?", fact(FACT)) == QUESTION
+    assert coach.resumed[-1] == (None, False)
+    assert coach.user_sources() == [("user_message", "Was my heart rate too high?")]
+
+
+@pytest.mark.parametrize("endpoint", ENDPOINTS)
+@pytest.mark.parametrize("earlier", [[], ["Ran 8 km on Monday."]], ids=["first", "later"])
+def test_a_failed_turn_leaves_nothing(coach, endpoint, earlier):
+    for text in earlier:
+        ask(coach, endpoint, text, "Good.")
+    coach.fail, coach.draft = True, "Good."
+    post(endpoint, user_id="runner", text=BRIEF, channel="test")
+    coach.fail = False
+    assert ask(coach, endpoint, "Was my heart rate too high?", fact(FACT)) == QUESTION
+    assert [text for _, text in coach.user_sources()] == [*earlier, "Was my heart rate too high?"]
+
+
+def test_a_turn_over_its_budget_leaves_nothing(coach, monkeypatch):
+    monkeypatch.setenv("COACH_STREAM_BUDGET_S", "0.2")
+
+    async def run():
+        coach.started = asyncio.Event()
+        for endpoint in ENDPOINTS:
+            await _post(endpoint, user_id="runner", text=BRIEF, channel="test")
+
+    asyncio.run(run())
+    assert len(coach.queries) == 2
+    assert svc._earlier_messages("runner") == () and not svc._user_messages
+
+
+def test_a_session_that_is_gone_takes_its_messages_with_it(coach):
+    ask(coach, "/turn", BRIEF, "How did it feel?")
+    svc._sessions.reset("runner")  # however it was dropped
+    assert svc._earlier_messages("runner") == ()
+    ask(coach, "/turn", "New start.", "Hi.")
+    ask(coach, "/turn", "Next.", fact(FACT))
+    assert [text for _, text in coach.user_sources()] == ["New start.", "Next."]
+
+
+@pytest.mark.parametrize("endpoint", ENDPOINTS)
+def test_two_users_never_see_each_other(coach, endpoint):
+    ask(coach, endpoint, BRIEF, "How did it feel?", user="a")
+    ask(coach, endpoint, "Hello.", "Hi.", user="b")
+    assert ask(coach, endpoint, "And now?", fact(FACT), user="b") == QUESTION
+    assert [text for _, text in coach.user_sources()] == ["Hello.", "And now?"]
+    assert ask(coach, endpoint, "And now?", fact(FACT), user="a") == FACT
+
+
+def test_nothing_is_kept_with_the_gate_off(coach, monkeypatch):
+    monkeypatch.delenv("COACH_GROUNDING_GATE")
+    monkeypatch.setattr(svc, "retrieve_for_turn_rich", lambda text: ("", [], {}))
+    ask(coach, "/turn", BRIEF, "How did it feel?")
+    ask(coach, "/turn/stream", BRIEF, "How did it feel?")
+    assert svc._sessions.get("runner") and not svc._user_messages
+    assert svc._slugs_to_sources([], "now", ["before"]) == []
+
+
+# ---- outreach ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("endpoint", ENDPOINTS)
+@pytest.mark.parametrize("first", ["turn", "outreach"])
+def test_an_outreach_neither_adds_nor_loses_a_message(coach, endpoint, first):
+    if first == "outreach":  # it makes the user's session
+        assert outreach(coach, fact(UNSTATED)).json()["reply"] == QUESTION
+    ask(coach, endpoint, BRIEF, "How did it feel?")
+    # It has no source of the user's words, as before: neither their fact nor the
+    # coach's line its directive quotes is asserted.
+    r = outreach(coach, fact(FACT) + "\n" + fact(UNSTATED, "c2"))
+    assert r.json()["reply"] == f"{QUESTION}\n{QUESTION}"
+    assert coach.judge.calls[-1] == {}
+    assert coach.resumed[-1][1] is True  # it forked the session
+    fork = svc._sessions.get("runner")
+    draft = fact(FACT) + "\n" + fact(UNSTATED, "c2")
+    assert ask(coach, endpoint, "Was it too high?", draft) == f"{FACT}\n{QUESTION}"
+    assert coach.resumed[-1] == (fork, False)
+    assert [text for _, text in coach.user_sources()] == [BRIEF, "Was it too high?"]
+
+
+@pytest.mark.parametrize("endpoint", ENDPOINTS)
+def test_a_cancelled_outreach_changes_nothing(coach, endpoint):
+    ask(coach, endpoint, BRIEF, "How did it feel?")
+    session = svc._sessions.get("runner")
+
+    async def run():
+        coach.draft, coach.started = "Still there?", asyncio.Event()
+        running = asyncio.create_task(_post("/outreach", user_id="runner", kind="reengage"))
+        await coach.started.wait()
+        coach.draft, coach.started = fact(FACT), None
+        r = await _post(endpoint, user_id="runner", text="Was it too high?", channel="test")
+        return (await running).status_code, r.text
+
+    status, text = asyncio.run(run())
+    assert status == 409
+    assert FACT in text and QUESTION not in text
+    assert coach.resumed[-1] == (session, False)
+    assert [text for _, text in coach.user_sources()] == [BRIEF, "Was it too high?"]
+
+
+# ---- what is held in memory -----------------------------------------------------
+
+
+def test_what_is_kept_per_user_is_bounded(coach):
+    for n in range(30):
+        ask(coach, "/turn", f"{n} " + "\x01" * 20_000, "Good.")
+    kept = svc._earlier_messages("runner")
+    assert len(kept) == judge.EARLIER_MESSAGES_MAX + 1 == 21
+    assert kept[0].startswith("9 ") and kept[-1].startswith("29 ")
+    assert all("characters omitted" in text for text in kept)
+    assert sum(len(json.dumps(text)) for text in kept) <= 21 * 6000
+
+
+def test_a_brief_of_an_earlier_turn_arrives_whole_after_many_short_messages(coach):
+    brief = BRIEF + "\n" + "Lap 1: pace 5:52 /km, heart rate 138\n" * 108
+    assert 4000 < len(brief) < 4200
+    ask(coach, "/turn", brief, "Good.")
+    for n in range(10):
+        ask(coach, "/turn", f"Question {n}: " + "what about the climb? " * 8, fact(FACT))
+    assert coach.user_sources()[0] == ("earlier_user_message", brief)
+
+
+# ---- doctrine ids ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("endpoint", ENDPOINTS)
+def test_a_principle_keeps_its_id_at_another_rank(coach, endpoint):
+    coach.doctrine.texts = [X, Y]
+    ask(coach, endpoint, "How do I pace it?", "Slowly.")
+    first = coach.offered()
+    coach.doctrine.texts = [Y, X]
+    reply = ask(coach, endpoint, "Why?", general(X, first[X]))
+    assert list(coach.offered()) == [Y, X]  # the order is the retriever's
+    assert reply == X
+
+
+@pytest.mark.parametrize("endpoint", ENDPOINTS)
+def test_an_id_of_an_earlier_turn_that_is_not_offered_now_is_rejected(coach, endpoint):
+    coach.doctrine.texts = [X, Y]
+    ask(coach, endpoint, "How do I pace it?", "Slowly.")
+    first = coach.offered()
+    coach.doctrine.texts = [Y]
+    reply = ask(coach, endpoint, "Why?", general(X, first[X]))
+    assert first[X] not in coach.judge.calls[-1]
+    assert reply == QUESTION
