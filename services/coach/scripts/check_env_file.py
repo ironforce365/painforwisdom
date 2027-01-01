@@ -49,9 +49,11 @@ from pathlib import Path
 
 DEFAULT_ENV_FILE = "~/workspace/painforwisdom-live/services/coach/.env.coach"
 ALWAYS = ("COACH_AGENT_PORT", "COACH_AGENT_BRIDGE_IP")
-GUARDED = rf"(?:{'|'.join(ALWAYS)}|[A-Za-z0-9_]*_HOST_PATH)"
+# A name cannot start with a digit: neither compose nor a unit can use such a variable.
+GUARDED = rf"(?:{'|'.join(ALWAYS)}|(?![0-9])[A-Za-z0-9_]*_HOST_PATH)"
 ANYWHERE = re.compile(rf"(?<![A-Za-z0-9_]){GUARDED}(?![A-Za-z0-9_])")
 AT_LINE_START = re.compile(rf"\s*(?:export\s+)?({GUARDED})(?![A-Za-z0-9_])")
+ASSIGNMENT = re.compile(rf"({ANYWHERE.pattern})\s*[=:]")
 NO_VALUE = re.compile(r"\s*(?:$|=\s*['\"]?#)")  # after the name
 
 FORM = """\
@@ -201,6 +203,16 @@ def compose_reads(data: bytes, names: list[str], environ: dict[str, str] | None 
     return {n: got[f"GOT_{n}"].replace("$$", "$") for n in names if got[f"SET_{n}"]}
 
 
+def assigned(text: str) -> set[str]:
+    """The guarded names that stand before a `=` or a `:` in `text`, comment lines left out.
+
+    Anywhere on a line, because compose goes on reading after a quoted value: A="1" B=2. A
+    carriage return ends a line too, because it does for systemd.
+    """
+    return {name for line in re.split(r"[\r\n]", text) if not line.lstrip().startswith("#")
+            for name in ASSIGNMENT.findall(line)}
+
+
 def differing(data: bytes, names: list[str]) -> list[str]:
     """The names whose value is not the same for compose and for systemd, any version."""
     old, new = systemd_reads(data, before_v254=True), systemd_reads(data)
@@ -220,7 +232,8 @@ def refused_lines(data: bytes) -> list[tuple[int, str]]:
     """(line number, variable) of every refused line. Raises Unreadable when one of the programs
     cannot read the file and no guarded line is the cause."""
     text = data.decode("utf-8", "replace")
-    names = sorted({*ALWAYS, *ANYWHERE.findall(text)})
+    names = {*ALWAYS, *assigned(text)}
+    only_mentioned = sorted({*ANYWHERE.findall(text)} - names)
     lines = data.split(b"\n")
     guarded = [(number, start) for number, raw in enumerate(lines, 1)
                if (start := AT_LINE_START.match(raw.decode("utf-8", "replace")))]
@@ -228,8 +241,18 @@ def refused_lines(data: bytes) -> list[tuple[int, str]]:
     def up_to(number: int) -> bytes:
         return b"".join(raw + b"\n" for raw in lines[:number])
 
+    def differs_up_to(number: int, name: str) -> bool:
+        try:
+            return bool(differing(up_to(number), [name]))
+        except Unreadable:  # inside a quote that a later line closes
+            return False
+
     try:
-        whole = differing(data, names)
+        # Below an open quote a line can look like a comment and still hold an assignment. Only
+        # compose can take one from there, so it is asked; a mention in a comment gives nothing.
+        if only_mentioned:
+            names |= compose_reads(data, only_mentioned).keys()
+        whole = differing(data, sorted(names))
     except Unreadable:
         # An open quote is reported at the end of the file, so look for the line that broke it.
         for number, start in guarded:
@@ -254,8 +277,8 @@ def refused_lines(data: bytes) -> list[tuple[int, str]]:
         refused.append((number, name))
     # A line that gets another meaning from what follows, or hides behind a stray character.
     for name in set(whole) - {n for _, n in refused}:
-        word = re.compile(rf"(?<![A-Za-z0-9_]){name}(?![A-Za-z0-9_])".encode())
-        refused.append((max(i for i, raw in enumerate(lines, 1) if word.search(raw)), name))
+        mentions = [i for i, raw in enumerate(lines, 1) if name in ANYWHERE.findall(raw.decode("utf-8", "replace"))]
+        refused.append((next((i for i in mentions if differs_up_to(i, name)), mentions[-1]), name))
     return sorted(refused)
 
 

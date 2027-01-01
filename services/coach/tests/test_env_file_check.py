@@ -140,6 +140,70 @@ def test_every_refused_line_is_named_at_once(tmp_path: Path) -> None:
         ("2", f"{PORT}."), ("3", f"{IP}."), ("4", "NEW_HOST_PATH.")]
 
 
+COMMENTS = [
+    "# was 2_HOST_PATH=/srv/old", "# 2_HOST_PATH", "  # $2_HOST_PATH and 2FOO_HOST_PATH: old", "#FOO_HOST_PATH=/a # b",
+    "# FOO_HOST_PATH: the owner's \"folder\"", "# it's FOO_HOST_PATH=\"/open",
+]
+
+
+@pytest.mark.parametrize("comment", COMMENTS)
+def test_a_name_in_a_comment_never_counts(tmp_path: Path, comment: str) -> None:
+    r = _check(tmp_path, f"X=1\n{comment}\n{PORT}=9000\nVAULT_HOST_PATH=/v\n{comment}\n")
+    assert (r.returncode, r.stderr) == (0, "")
+
+
+@pytest.mark.parametrize("comment", COMMENTS)
+@pytest.mark.parametrize("line, name", [
+    ("export FOO_HOST_PATH=/MARKER", "FOO_HOST_PATH"), (f"{PORT}=9000 # moved", PORT),
+    ('FOO_HOST_PATH="/MARKER', "FOO_HOST_PATH"), ("X=1\rFOO_HOST_PATH=/MARKER", "FOO_HOST_PATH"),
+])
+def test_a_bad_line_between_such_comments_is_named_by_its_number(
+        tmp_path: Path, comment: str, line: str, name: str) -> None:
+    r = _check(tmp_path, f"{comment}\n{comment}\n{line}\n# FOO_HOST_PATH is new\n")
+    assert r.returncode == 1 and r.stderr.count("FAIL") == 1 and "MARKER" not in r.stderr
+    assert f"FAIL: line 3 of {tmp_path}/env.coach: " in r.stderr and f"for {name}." in r.stderr
+
+
+@pytest.mark.parametrize("line", ["2_HOST_PATH=/a # b", "2_HOST_PATH", "export 2_HOST_PATH=$X\n2_HOST_PATH=/b"])
+def test_a_name_that_starts_with_a_digit_is_no_variable(tmp_path: Path, line: str) -> None:
+    r = _check(tmp_path, f"{line}\nVAULT_HOST_PATH=/v\n")
+    assert "env-check" not in r.stderr and "HOST_PATH" not in r.stderr and "open" not in r.stderr
+    assert r.returncode == 0
+
+
+# A guarded name outside ALWAYS, which is only compared when the collection finds it.
+# (text, line, set by compose, set by systemd)
+@pytest.mark.parametrize("text, line, compose, systemd", [
+    ("X=1\nexport NEW_HOST_PATH=/a", 2, True, False),
+    ("X=1\n \texport\tNEW_HOST_PATH = /a", 2, True, False),
+    ("X=1\nNEW_HOST_PATH: /a", 2, True, False),
+    ("X=1\n  NEW_HOST_PATH : /a", 2, True, False),
+    ("X=1\n  NEW_HOST_PATH=/a # b", 2, True, True),
+    # several assignments on one line
+    ('Y=1\nX="1" NEW_HOST_PATH=/a', 2, True, False),
+    ("Y=1\nX='1'NEW_HOST_PATH=/a", 2, True, False),
+    ("Y=1\nexport X='1' export NEW_HOST_PATH=/a", 2, True, False),
+    ('Y=1\nX: "1" NEW_HOST_PATH: /a', 2, True, False),
+    ('X="1\n2" NEW_HOST_PATH=/a', 2, True, False),
+    # what starts a line for one of them only
+    ("Y=1\nX=1\rNEW_HOST_PATH=/a", 2, False, True),
+    ("Y=1\n# c\rNEW_HOST_PATH=/a", 2, False, True),
+    ("\ufeffNEW_HOST_PATH=/a", 1, True, False),
+    # looks like a comment, but a quote is open above it
+    ('X="1\n# 2" NEW_HOST_PATH=/a', 2, True, False),
+    ("X=1\\\nNEW_HOST_PATH=/a", 2, True, False),
+])
+def test_a_name_one_of_them_sets_is_always_noticed(
+        tmp_path: Path, text: str, line: int, compose: bool, systemd: bool) -> None:
+    data = (text + "\n").encode()
+    name = "NEW_HOST_PATH"
+    assert (name in check.compose_reads(data, [name]), name in check.systemd_reads(data)) == (compose, systemd)
+    for after in ("", "# NEW_HOST_PATH is new\n"):
+        r = _check(tmp_path, data + after.encode())
+        assert r.returncode == 1 and r.stderr.count("FAIL") == 1
+        assert f"FAIL: line {line} of " in r.stderr and f"for {name}." in r.stderr
+
+
 @pytest.mark.parametrize("data, message", [
     (f'{PORT}=9000\nTOKEN="MARKER\n'.encode(), "docker compose cannot read line"),
     (f"{PORT}=9000\nMARKER a secret\n".encode(), "docker compose cannot read line 2"),

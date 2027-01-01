@@ -97,13 +97,18 @@ if args[0] == "rm":
     s["containers"].remove(args[1].removeprefix("cid-"))
     end(0)
 if args[:2] == ["ps", "--quiet"]:
-    port = args[-1].removeprefix("publish=").removesuffix("/tcp")
-    end(0, "\n".join(n for n, c in s["published"].items() if port in [p for _, p in c["ports"]]))
+    wanted = []  # several filters: any of them
+    for text in args[args.index("--filter") + 1::2]:
+        ports, protocol = text.removeprefix("publish=").split("/")
+        first, _, last = ports.partition("-")
+        wanted.append((protocol, int(first), int(last or first)))
+    end(0, "\n".join(n for n, c in s["published"].items() if any(
+        protocol == c["protocol"] and first <= int(p) <= last for protocol, first, last in wanted for _, p in c["ports"])))
 if args[0] == "inspect":
     end(0, json.dumps([{
         "Name": "/" + name,
         "Config": {"Labels": {"com.docker.compose." + k: v for k, v in s["published"][name]["labels"].items()}},
-        "NetworkSettings": {"Ports": {"9999/tcp": None, "8800/tcp": [
+        "NetworkSettings": {"Ports": {"9999/tcp": None, "8800/" + s["published"][name]["protocol"]: [
             {"HostIp": ip, "HostPort": port} for ip, port in s["published"][name]["ports"]]}},
     } for name in args[1:]]))
 if args[0] == "compose":
@@ -114,8 +119,6 @@ if args[0] == "compose":
         env.update(l.split("=", 1) for l in path.read_text().splitlines() if "=" in l)
     env.update({k: os.environ[k] for k in ("COACH_IMAGE", "COACH_MEM0_IMAGE") if k in os.environ})
     rest = args[args.index("-f") + 2:]
-    if rest[0] == "--profile":
-        rest = rest[2:]
     services = ["mem0-postgres", "mem0-api", "coach-agent", "telegram-bot", "monitor"]
     if rest[0] == "config" and s.get("real_docker"):
         os.execv(s["real_docker"], ["docker", *args])
@@ -152,7 +155,10 @@ if args[0] == "compose":
         if version not in s["stale"]:
             s["running"] = version
             port = os.environ.get("COACH_AGENT_PORT", env.get("COACH_AGENT_PORT")) or "8800"
-            s["published"]["agent-1"] = agent(args[args.index("-p") + 1], port)
+            project = args[args.index("-p") + 1]
+            s["published"]["agent-1"] = agent(project, port)
+            port = os.environ.get("COACH_MONITOR_PORT", env.get("COACH_MONITOR_PORT")) or "8810"
+            s["published"]["monitor-1"] = agent(project, port, ("127.0.0.1",), service="monitor")
         end(0)
     if rest[0] == "ps":
         dead = s["dead"].get(s["running"], {})
@@ -166,7 +172,9 @@ SS = r'''
 import json, os, sys
 s = json.load(open(os.environ["STUB_STATE"]))
 if s.get("ss_fails"): sys.exit(1)
-for a in s["listeners"] + [":".join(p) for c in s["published"].values() for p in c["ports"]]:
+protocol = {"-Hltn": "tcp", "-Hlun": "udp"}[sys.argv[1]]
+for a in s["listeners" if protocol == "tcp" else "udp_listeners"] + [
+        ":".join(p) for c in s["published"].values() if c["protocol"] == protocol for p in c["ports"]]:
     print(f"LISTEN 0      4096   {a:>30}      0.0.0.0:*")
 '''
 
@@ -186,10 +194,11 @@ def write_health(state_path: Path, state: dict) -> None:
         answer.write_text(json.dumps({"status": "ok"} | ({"version": running} if running != "old" else {})))
 
 
-def agent(project: str, port: str, ips: tuple = ("127.0.0.1", "172.17.0.1"), **labels: str) -> dict:
+def agent(project: str, port: str, ips: tuple = ("127.0.0.1", "172.17.0.1"), protocol: str = "tcp",
+          **labels: str) -> dict:
     """A container of the docker stub that publishes `port`: the coach agent unless told otherwise."""
     return {"labels": {"project": project, "service": "coach-agent", "oneoff": "False", **labels},
-            "ports": [[ip, port] for ip in ips]}
+            "ports": [[ip, port] for ip in ips], "protocol": protocol}
 
 
 def digest(name: str, version: str, salt: str = "") -> str:
@@ -231,7 +240,7 @@ class Host:
         self._stub("sleep", '#!/bin/sh\necho "sleep $*" >> "$STUB_LOG"\n')
         self._stub("ip", '#!/bin/sh\necho "3: docker0    inet ${STUB_IP:-172.17.0.1}/16 scope global docker0"\n')
 
-        self.set(registry={}, volumes=VOLUMES, running="old", ups=[], listeners=[],
+        self.set(registry={}, volumes=VOLUMES, running="old", ups=[], listeners=[], udp_listeners=[],
                  published={"agent-1": agent("coach", "8800")}, up_fails=[], unhealthy=[],
                  stale=[], dead={}, containers=[],
                  images=[{"repo": r, "tag": "latest", "digest": digest(r, ""), "id": digest(r, "id"),
@@ -1037,7 +1046,7 @@ def test_no_refusal_shows_a_value_of_the_env_file(host: Host, line: str) -> None
     assert "MARKER" not in r.stdout + r.stderr and "fake-test-token" not in r.stdout + r.stderr
 
 
-# ---- the agent port is in use --------------------------------------------------------
+# ---- a published port is in use ------------------------------------------------------
 
 HEALTH_SETTINGS = [{}, {"COACH_HEALTH_URL": "http://127.0.0.1:7/health"}]
 
@@ -1056,7 +1065,9 @@ def test_the_port_of_another_service_is_refused(host: Host, lines: list[str], re
     host.write_env(*lines)
     r = host.deploy("v1.2.3", **env)
     _refused_before_up(host, r, "v1.2.2")
-    assert "COACH_AGENT_PORT is also the port of the service monitor" in r.stderr
+    assert "COACH_AGENT_PORT is also the port of the service monitor (COACH_MONITOR_PORT)" in r.stderr
+    message = r.stderr.split("FAIL: ")[1]
+    assert "99" not in message and "8810" not in message
 
 
 @pytest.mark.parametrize("env", HEALTH_SETTINGS)
@@ -1130,4 +1141,132 @@ def test_the_port_check_fails_closed_without_ss(host: Host, how: str, env: dict)
         env = {**env, "PATH": str(host.bin)}
     r = host.deploy("v1.2.3", **env)
     _refused_before_up(host, r, None)
-    assert "cannot check that the port of coach-agent is free" in r.stderr
+    assert "cannot check that the ports of the coach are free" in r.stderr
+
+
+@pytest.mark.parametrize("real", [False, True])
+@pytest.mark.parametrize("address, conflict", [
+    ("127.0.0.1", True), ("0.0.0.0", True), ("*", True), ("172.17.0.1", False), ("192.0.2.7", False)])
+def test_a_monitor_port_with_a_foreign_listener_is_refused(
+        host: Host, address: str, conflict: bool, real: bool) -> None:
+    if real:
+        host.set(real_docker=_real_compose())
+    host.ship("1.2.2")
+    host.clear()
+    host.publish("1.2.3")
+    host.write_env("COACH_MONITOR_PORT=9901")
+    host.set(listeners=[f"{address}:9901"])
+    r = host.deploy("v1.2.3")
+    if conflict:
+        _refused_before_up(host, r, "v1.2.2")
+        assert ("something other than the current monitor already listens on the port in COACH_MONITOR_PORT"
+                in r.stderr)
+        assert "9901" not in r.stdout + r.stderr and "127.0.0.1" not in r.stderr
+    else:
+        assert r.returncode == 0, r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("labels", [{"service": "coach-agent"}, {"project": "other"}, {"oneoff": "True"}])
+def test_a_monitor_port_published_by_another_container_is_refused(host: Host, labels: dict) -> None:
+    stray = {"project": "coach", "port": "9901", "service": "monitor"} | labels
+    host.publish("1.2.3")
+    host.write_env("COACH_MONITOR_PORT=9901")
+    host.set(published={"stray-1": agent(**stray)})
+    r = host.deploy("v1.2.3")
+    _refused_before_up(host, r, None)
+    assert "the port in COACH_MONITOR_PORT is already published by the container stray-1" in r.stderr
+    assert "The service monitor needs it" in r.stderr and "9901" not in r.stderr
+    host.set(published={"stray-1": agent(**stray, ips=("192.0.2.7",))})
+    assert host.deploy("v1.2.3").returncode == 0
+
+
+def test_the_port_the_current_monitor_holds_is_accepted(host: Host) -> None:
+    host.write_env("COACH_MONITOR_PORT=9901")
+    host.set(published={"monitor-1": agent("coach", "9901", ("127.0.0.1",), service="monitor")})
+    host.ship("1.2.3")
+    assert host.state["published"]["monitor-1"]["ports"] == [["127.0.0.1", "9901"]]
+    host.ship("1.2.4")  # and what that deploy started
+
+
+def test_two_services_cannot_swap_their_ports(host: Host) -> None:
+    """Whichever starts first finds the container of the other still on its new port."""
+    host.ship("1.2.2")
+    host.clear()
+    host.publish("1.2.3")
+    host.write_env("COACH_AGENT_PORT=8810", "COACH_MONITOR_PORT=8800")
+    r = host.deploy("v1.2.3")
+    _refused_before_up(host, r, "v1.2.2")
+    assert "the port in COACH_AGENT_PORT is already published by the container monitor-1" in r.stderr
+
+
+@pytest.mark.parametrize("profiles, refused", [((), False), (("COMPOSE_PROFILES=eval",), True)])
+def test_only_a_service_the_deploy_starts_can_be_in_the_way(host: Host, profiles: tuple, refused: bool) -> None:
+    """`up` starts a service with a profile only when COMPOSE_PROFILES names it, here in the env file."""
+    host.set(real_docker=_real_compose())
+    compose_file = host.app / "docker-compose.yml"
+    text = compose_file.read_text().replace('    profiles: ["eval"]\n', '    profiles: ["eval"]\n    ports: ["8800:1"]\n')
+    assert '"8800:1"' in text
+    compose_file.write_text(text)
+    host.publish("1.2.3")
+    host.write_env(*profiles)
+    r = host.deploy("v1.2.3")
+    if refused:
+        _refused_before_up(host, r, None)
+        assert "COACH_AGENT_PORT is also the port of the service coach-eval." in r.stderr
+    else:
+        assert r.returncode == 0, r.stdout + r.stderr
+
+
+def _check_ports(host: Host, **services: list[dict]) -> str:
+    """The message of check_agent_port.py for these `ports:` entries; empty when it accepts them."""
+    config = {"services": {"coach-agent": {}} | {name: {"ports": ports} for name, ports in services.items()}}
+    r = subprocess.run([sys.executable, "-I", str(COACH / "scripts/check_agent_port.py"), "coach"],
+                       input=json.dumps(config), env=host.env, capture_output=True, text=True)
+    assert r.returncode == (1 if r.stderr else 0) and "Traceback" not in r.stderr and r.stdout == ""
+    return r.stderr
+
+
+def test_a_service_the_script_does_not_know_is_checked_too(host: Host) -> None:
+    host.set(published={}, listeners=["127.0.0.1:9901"])
+    port = {"target": 1, "published": "9901"}
+    message = _check_ports(host, new=[port])
+    assert "the current new already listens on a port of the service new" in message and "9901" not in message
+    assert _check_ports(host, new=[port | {"host_ip": "192.0.2.7"}]) == ""
+    assert _check_ports(host, new=[port | {"protocol": "udp"}]) == ""
+    host.set(udp_listeners=["0.0.0.0:9901"])
+    assert "already listens" in _check_ports(host, new=[port | {"protocol": "udp"}])
+    host.set(listeners=[], udp_listeners=[], published={"x-1": agent("x", "9901", protocol="udp")})
+    assert _check_ports(host, new=[port]) == ""
+    assert "by the container x-1" in _check_ports(host, new=[port | {"protocol": "udp"}])
+
+
+@pytest.mark.parametrize("a, b, refused", [
+    ({}, {}, True), ({}, {"host_ip": "127.0.0.1"}, True), ({"host_ip": "0.0.0.0"}, {"host_ip": "192.0.2.7"}, True),
+    ({"host_ip": "127.0.0.1"}, {"host_ip": "127.0.0.1"}, True),
+    ({"host_ip": "127.0.0.1"}, {"host_ip": "192.0.2.7"}, False), ({}, {"protocol": "udp"}, False),
+    ({}, {"published": "9900-9902"}, True), ({}, {"published": "9902-9903"}, False),
+    ({"published": "0"}, {"published": "0"}, False), ({"published": None}, {"published": None}, False),
+])
+def test_two_services_on_one_port_are_refused_when_their_addresses_overlap(
+        host: Host, a: dict, b: dict, refused: bool) -> None:
+    host.set(published={})
+    port = {"target": 1, "published": "9901"}
+    message = _check_ports(host, one=[port | a], two=[port | b])
+    assert ("a port of the service one is also the port of the service two" in message) is refused
+    assert bool(message) is refused
+
+
+def test_a_range_is_refused_only_when_all_of_it_is_taken(host: Host) -> None:
+    ports = [{"target": 1, "published": "9901-9902"}]
+    host.set(published={"x-1": agent("x", "9901")}, listeners=[])
+    assert _check_ports(host, new=ports) == ""
+    host.set(listeners=["127.0.0.1:9902"])
+    assert "already published by the container x-1" in _check_ports(host, new=ports)
+
+
+def test_the_messages_name_the_variable_of_the_compose_file() -> None:
+    from scripts.check_agent_port import VARIABLES
+    services = yaml.safe_load((COACH / "docker-compose.yml").read_text())["services"]
+    used = {name: set(re.findall(r"\$\{(\w+_PORT)\b", " ".join(service["ports"])))
+            for name, service in services.items() if service.get("ports")}
+    assert used == {name: {variable} for name, variable in VARIABLES.items()}
