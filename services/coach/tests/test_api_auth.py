@@ -344,22 +344,30 @@ def test_bridge_check_passes_on_the_default_docker0_address(tmp_path):
     assert r.returncode == 0, r.stderr
 
 
+def _not_assigned(r) -> bool:
+    """Refused for the address, which the message does not show."""
+    assert not re.search(r"\d+\.\d+\.\d+\.\d+", r.stdout + r.stderr), r.stderr
+    return r.returncode == 1 and "COACH_AGENT_BRIDGE_IP" in r.stderr and "not assigned" in r.stderr
+
+
+def _ip_with(address: str) -> str:
+    return IP_LO + f"4: br-x    inet {address}/16 scope global br-x\\n"
+
+
 def test_bridge_check_fails_when_default_address_is_missing(tmp_path):
-    r = _bridge(tmp_path, ip_output=IP_LO)
-    assert r.returncode == 1
-    assert "COACH_AGENT_BRIDGE_IP=172.17.0.1 is not assigned" in r.stderr
+    assert _not_assigned(_bridge(tmp_path, ip_output=IP_LO))
 
 
 def test_bridge_check_uses_env_file_override(tmp_path):
-    r = _bridge(tmp_path, "COACH_AGENT_BRIDGE_IP=172.18.0.1\n")
-    assert r.returncode == 1 and "COACH_AGENT_BRIDGE_IP=172.18.0.1" in r.stderr
-    ip = IP_OUTPUT + "4: br-x    inet 172.18.0.1/16 scope global br-x\\n"
-    assert _bridge(tmp_path, "COACH_AGENT_BRIDGE_IP=172.18.0.1\n", ip_output=ip).returncode == 0
+    line = "COACH_AGENT_BRIDGE_IP=172.18.0.1\n"
+    assert _not_assigned(_bridge(tmp_path, line))
+    assert _bridge(tmp_path, line, ip_output=_ip_with("172.18.0.1")).returncode == 0
 
 
 def test_bridge_check_shell_env_wins_over_env_file(tmp_path):
-    r = _bridge(tmp_path, "COACH_AGENT_BRIDGE_IP=172.17.0.1\n", COACH_AGENT_BRIDGE_IP="10.9.9.9")
-    assert r.returncode == 1 and "COACH_AGENT_BRIDGE_IP=10.9.9.9" in r.stderr
+    both = {"env_text": "COACH_AGENT_BRIDGE_IP=172.17.0.1\n", "COACH_AGENT_BRIDGE_IP": "10.9.9.9"}
+    assert _not_assigned(_bridge(tmp_path, **both))
+    assert _bridge(tmp_path, ip_output=_ip_with("10.9.9.9"), **both).returncode == 0
 
 
 # Env-file lines and the address `docker compose --env-file ... config` (v5.1.0)
@@ -388,7 +396,8 @@ def test_bridge_check_reads_the_env_file_like_compose(tmp_path, line, compose_ad
     if compose_addr is None:
         assert r.returncode == 0, r.stderr
     else:
-        assert r.returncode == 1 and f"COACH_AGENT_BRIDGE_IP={compose_addr} is not assigned" in r.stderr
+        assert _not_assigned(r)
+        assert _bridge(tmp_path, line + "\n", ip_output=_ip_with(compose_addr)).returncode == 0
 
 
 # Lines compose rejects ("invalid IP address") or that need interpolation or the
@@ -404,6 +413,8 @@ def test_bridge_check_reads_the_env_file_like_compose(tmp_path, line, compose_ad
 def test_bridge_check_fails_closed_on_lines_it_cannot_interpret(tmp_path, line):
     r = _bridge(tmp_path, line + "\n")
     assert r.returncode == 1 and "cannot interpret the COACH_AGENT_BRIDGE_IP line" in r.stderr
+    value = line.removeprefix("COACH_AGENT_BRIDGE_IP").lstrip("= ")
+    assert not value or value not in r.stdout + r.stderr
 
 
 def test_bridge_check_empty_shell_value_means_default_not_env_file(tmp_path):
@@ -412,7 +423,7 @@ def test_bridge_check_empty_shell_value_means_default_not_env_file(tmp_path):
     r = _bridge(tmp_path, "COACH_AGENT_BRIDGE_IP=10.255.255.1\n", COACH_AGENT_BRIDGE_IP="")
     assert r.returncode == 0, r.stderr
     r = _bridge(tmp_path, "COACH_AGENT_BRIDGE_IP=172.17.0.1\n", ip_output=IP_LO, COACH_AGENT_BRIDGE_IP="")
-    assert r.returncode == 1 and "COACH_AGENT_BRIDGE_IP=172.17.0.1 is not assigned" in r.stderr
+    assert _not_assigned(r)
 
 
 def test_bridge_check_does_not_match_a_prefix(tmp_path):
@@ -421,7 +432,7 @@ def test_bridge_check_does_not_match_a_prefix(tmp_path):
 
 def test_bridge_check_fails_without_ip_tool(tmp_path):
     r = _bridge(tmp_path, ip_output=None)
-    assert r.returncode == 1 and "'ip' not found" in r.stderr
+    assert r.returncode == 1 and "'ip' not found" in r.stderr and "172.17.0.1" not in r.stderr
 
 
 def test_bridge_check_ignores_releases_without_the_bridge_publish(tmp_path):
@@ -432,4 +443,4 @@ def test_bridge_check_reads_the_real_compose_default(tmp_path):
     r = _bridge(tmp_path, compose_text=COMPOSE.read_text())
     assert r.returncode == 0, r.stderr
     r = _bridge(tmp_path, compose_text=COMPOSE.read_text(), ip_output="")
-    assert r.returncode == 1 and "COACH_AGENT_BRIDGE_IP=172.17.0.1" in r.stderr
+    assert _not_assigned(r)

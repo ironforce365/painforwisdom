@@ -63,14 +63,19 @@ def fetch_pending_rows() -> List[Dict[str, Any]]:
             continue
         if r["reachable"] != "yes":
             continue
-        if is_denylisted(_effective_url(r)):
+        if _row_urls(r) and not source_urls(r):
             continue
         rows.append(r)
     return rows
 
 
-def _effective_url(row: Dict[str, Any]) -> str:
-    return row.get("alt_source_url") or row.get("source_url") or ""
+def _row_urls(row: Dict[str, Any]) -> List[str]:
+    return list(dict.fromkeys(u for u in (row.get("alt_source_url"), row.get("source_url")) if u))
+
+
+def source_urls(row: Dict[str, Any]) -> List[str]:
+    """The sources to try, alternative first, without denylisted ones."""
+    return [u for u in _row_urls(row) if not is_denylisted(u)]
 
 
 def pick_cluster(
