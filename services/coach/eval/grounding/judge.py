@@ -78,6 +78,14 @@ _EARLIER_RULES = (
     "today, this week, yesterday or on a weekday when the mark and the words do not "
     "settle that.\n"
 )
+# Only when one of them is newer than the message being answered: its turn gave up while
+# this one still waited. It can be the correction of this one.
+_SENT_LATER = "sent AFTER the user_message, same day"
+_LATER_RULES = (
+    "The user sent a message marked 'sent AFTER the user_message' later than the "
+    "user_message, so it is the newer one of the two: where they contradict each other the "
+    "user_message counts for nothing on that point.\n"
+)
 _FORMAT = (
     'Return the JSON first, nothing before it: {"verdicts":[{"claim_id","derived_type","grounded",'
     '"grounded_by","contradicts","rationale"}]} with one entry per claim, in order. '
@@ -248,7 +256,9 @@ def _fmt_age(sent: Optional[datetime], now: Optional[datetime]) -> str:
     age alone can tell."""
     if sent is None or now is None:
         return "sent at an unknown time, day not known"
-    age = max(now - sent, timedelta(0))  # a clock set back must not make it newer than now
+    age = now - sent
+    if age < timedelta(0):
+        return _SENT_LATER
     hours = round(age / timedelta(hours=1))
     if age <= SAME_DAY:
         return (f"sent {hours} h ago" if hours else "sent minutes ago") + ", same day"
@@ -331,7 +341,9 @@ def judge_claims(
         return []
     user = f"SOURCES:\n{_fmt_sources(sources)}\n\nCLAIMS:\n{_fmt_claims(claims)}\n\n{_CLOSING}"
     earlier = any(s.kind == KIND_EARLIER_MESSAGE for s in sources)
-    system = _RULES + _EARLIER_RULES + _FORMAT if earlier else _SYSTEM
+    now = next((s.sent_at for s in sources if s.kind == KIND_USER_MESSAGE), None)
+    later = any(s.kind == KIND_EARLIER_MESSAGE and _fmt_age(s.sent_at, now) == _SENT_LATER for s in sources)
+    system = _RULES + _EARLIER_RULES + _LATER_RULES * later + _FORMAT if earlier else _SYSTEM
     raw = call_llm(system=system, user=user, model=model, kind="judge")
     verdict_part, question_part = split_reply(raw)
     data = _parse_verdict_json(verdict_part)

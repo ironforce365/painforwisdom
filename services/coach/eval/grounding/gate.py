@@ -13,8 +13,8 @@ the old fail-safe: demote via ``rewrite_fn``.
 A demoted claim is never sent as the coach wrote it. When its rewrite raises, times
 out or gives no words, its line is left out and the rest stays gated
 (``Decision.question`` is then None). After a rewrite that raised, no other is tried in
-that turn: each may take the full timeout while the user waits. A line with a broken claim
-tag is left out the same way (``bad_tags`` on the perf line). A corpus or validations store
+that turn: each may take the full timeout while the user waits. A broken claim tag is
+left out with its claim the same way (``bad_tags`` on the perf line). A corpus or validations store
 that cannot be written is logged and skipped (``store_failed``): the reply stays gated. When
 the judge or the gate itself fails, ``integration.maybe_gate`` leaves every tagged claim out
 (``without_claims``).
@@ -241,7 +241,7 @@ def run_gate(
     counts = {"claims": len(claims) + broken, "demoted": 0, "rewrites": 0, "removed": broken}
     if broken:
         counts["bad_tags"] = broken
-        _LOG.warning("%d lines with a broken claim tag left out", broken)
+        _LOG.warning("%d broken claim tags left out", broken)
     try:
         return _run(
             draft, claims, passthrough, sources, counts,

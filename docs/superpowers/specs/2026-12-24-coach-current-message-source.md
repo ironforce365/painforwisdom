@@ -275,7 +275,9 @@ What is new beside sections 2 to 4:
   the coach's claim said the same with the label `conceptual`, and the judge called it a fact the user stated, three
   times of three.
 - **Judge rules.** One more paragraph, sent only when there are earlier messages: rules 1 to 8 hold for them, they are
-  listed oldest first and `M0` is newer than all, and where two of them contradict each other the newer one wins.
+  listed oldest first and `M0` is newer than all, and where two of them contradict each other the newer one wins. One
+  exception: a message whose turn gave up while `M0` still waited was sent after it. It is marked so, a rule sent only
+  then says that it is the newer one, and the service keeps the messages in the order they arrived.
 - **Age.** The service keeps the time each message was received. The judge reads the age of each one outside its text, and
   the present time. Words bound to a time ("today", "this week", "now", in any language) count from when their message was
   sent. The time zone of the user is not known, so "today" holds for six hours, "yesterday" from 18 to 30 hours, and

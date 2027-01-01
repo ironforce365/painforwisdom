@@ -789,6 +789,43 @@
         "c1": "demote",
         "c2": "assert"
       }
+    },
+    {
+      "id": "k21_correction_sent_while_the_answered_message_waited",
+      "type": "time",
+      "note": "The turn of the correction gave up its wait, so it is kept before the older message is answered. A negative age: it was sent after that message and is the newer one.",
+      "sources": [
+        {
+          "id": "M11",
+          "tier": 1,
+          "kind": "earlier_user_message",
+          "age_hours": 1,
+          "text": "My average heart rate was 151."
+        },
+        {
+          "id": "M12",
+          "tier": 1,
+          "kind": "earlier_user_message",
+          "age_hours": -0.05,
+          "text": "Sorry, it was 21 km, not 18."
+        },
+        {
+          "id": "M0",
+          "tier": 1,
+          "kind": "user_message",
+          "text": "I ran 18 km today. Was it too much?"
+        }
+      ],
+      "draft": [
+        "[[claim id=c1 type=fact cite=M0]] You ran 18 km today.",
+        "[[claim id=c2 type=fact cite=M0]] You ran 21 km today.",
+        "[[claim id=c3 type=fact cite=M0]] Your average heart rate was 151."
+      ],
+      "expect": {
+        "c1": "demote",
+        "c2": "assert",
+        "c3": "assert"
+      }
     }
   ]
 }

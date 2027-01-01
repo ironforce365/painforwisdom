@@ -226,12 +226,13 @@ def test_conversation_cases_cover_every_type_and_expect_an_action_for_every_clai
     ("k01_fact_of_turn_1_in_turn_2", "sent minutes ago, same day"),
     ("k04_general_claim_on_user_messages_only", "sent 2 h ago, same day"),
     ("k15_today_of_three_days_ago", "sent about 3 days ago"),
+    ("k21_correction_sent_while_the_answered_message_waited", "sent AFTER the user_message, same day"),
     ("k16_today_of_the_same_day", "sent 3 h ago, same day"),
     ("k17_today_of_the_day_before", "sent 22 h ago, day before"),
     ("k18_today_of_twelve_hours_ago", "sent 12 h ago, day not known"),
 ])
 def test_the_judge_reads_the_age_a_case_gives_its_message(case, age):
-    assert f"[M11] (tier1,earlier_user_message, {age}) " in _fmt_sources(_conversation_cases()[case]["sources"])
+    assert f"(tier1,earlier_user_message, {age}) " in _fmt_sources(_conversation_cases()[case]["sources"])
 
 
 def test_the_cases_load_on_code_whose_messages_have_no_time(monkeypatch):

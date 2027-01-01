@@ -80,7 +80,8 @@ warrants, and makes the gate enforce the split:
   `/outreach` has none: its directive is service text and quotes the coach.
 - **Earlier messages (`M11`, `M12`, ..., kind `earlier_user_message`, tier 1;
   owner decision 2027-01-01):** the raw text of what the user sent earlier in the
-  session the coach resumes, oldest first, each with its age. Same rule as `M0`. Not
+  session the coach resumes, oldest first, each with its age. Same rule as `M0`. One
+  sent after `M0`, whose turn gave up while `M0` waited, is marked as newer. Not
   on `/outreach`. The service keeps them in memory (`agent/service.py:_user_messages`).
 
 `decide()` runs in *typed mode* whenever a source of one of these kinds is
@@ -159,7 +160,8 @@ Size in bytes of the whole judge prompt without the claims, with five principles
 | all at their budget, only characters that escape to six bytes | 111,251 | 106,728 |
 
 The prompt is one process argument and may have 131,071 bytes, so the worst case leaves
-19,820 bytes for the claims on a first turn and 24,343 on a later one. The claims are
+19,820 bytes for the claims on a first turn and 24,343 on a later one (209 fewer in the rare
+turn in which a message was sent after the one being answered). The claims are
 not bounded. The earlier messages take less than what the message being answered gives
 up, so they can never make the worst case worse (`test_grounding_judge.py`). More principles
 do not change the last two rows by more than their line prefixes.
@@ -181,13 +183,13 @@ Each failure has its own flag on the `gate_judge` line of `coach.perf`, next to
 | Flag | What happened | The user gets |
 |---|---|---|
 | `judge_timeout=1` | the judge call was cut at `COACH_LLM_TIMEOUT_S` (60 s) | the untagged lines |
-| `judge_cli_exit=1` | the CLI exited with an error. Every API error looks like this: tried with an unknown model and with no connection. The CLI puts the reason on its stdout, which `eval/llm.py` does not read on this path, so an exhausted quota or a lost login is expected here too (not tried) | the same |
+| `judge_cli_exit=1` | the CLI exited with an error. Every API error looks like this: tried with an unknown model and with no connection. The CLI puts the reason on its stdout, which `eval/llm.py` does not read on this path, so an exhausted quota shows here too (seen on 2027-01-01), and a lost login is expected to (not tried) | the same |
 | `judge_api_error=1` | the CLI exited normally and reported an API error | the same |
 | `judge_cli_start=1` | the CLI did not start: not installed, or the prompt is too long for one argument | the same |
 | `judge_cli_output=1` | the output of the CLI is not JSON | the same |
 | `judge_bad_verdicts=1` | the judge answered, but its verdicts cannot be parsed | the same |
 | `gate_error=1` | any other error in the gate; the log has the traceback | the same |
-| `bad_tags=N` | N lines with a claim tag that cannot be read (unknown type, no closing brackets) | the gated reply without those lines |
+| `bad_tags=N` | N claim tags that cannot be read (unknown type, no closing brackets, no claim), or lines with the remains of one | the gated reply without them and their claims |
 | `store_failed=1` | the corpus or the open validations cannot be opened or written | the gated reply; only the record is lost |
 | none, `removed=N` | the judge demoted a claim, its question is not usable, and the second call that writes one (`rewrites=`) failed or returned no words. No further one is tried in the turn | the gated reply without those claims |
 

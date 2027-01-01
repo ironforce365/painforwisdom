@@ -333,6 +333,56 @@ def test_a_turn_that_gives_up_its_wait_keeps_its_message(coach, monkeypatch, end
     assert ask(coach, endpoint, "Too much?", fact("You ran 21 km.")) == "You ran 21 km."
 
 
+@pytest.mark.parametrize("gives_up", ["wait_over", "client_gone"])
+@pytest.mark.parametrize("endpoint", ENDPOINTS)
+def test_a_correction_that_gives_up_its_wait_is_newer_than_the_message_still_waiting(
+        coach, monkeypatch, endpoint, gives_up):
+    """It is kept first, and was sent last."""
+    wait = [30.0]
+    monkeypatch.setattr(svc, "_lock_wait_s", lambda: wait[0])
+    acquire = svc._acquire_unless_gone
+
+    async def gone(*_a, **_kw):
+        return svc._GONE
+
+    async def run():
+        hold = await svc._user_turns.acquire("runner")
+        try:
+            coach.draft = fact("You ran 18 km.")
+            older = asyncio.create_task(_post(endpoint, user_id="runner", text="I ran 18 km.", channel="test"))
+            await asyncio.sleep(0.2)
+            if gives_up == "wait_over":
+                wait[0] = 0.1
+            else:
+                monkeypatch.setattr(svc, "_acquire_unless_gone", gone)
+            await _post("/turn/stream" if gives_up == "client_gone" else endpoint,
+                        user_id="runner", text="Sorry, it was 21 km.", channel="test")
+            monkeypatch.setattr(svc, "_acquire_unless_gone", acquire)
+        finally:
+            hold.release()
+        await older
+
+    asyncio.run(run())
+    assert len(coach.queries) == 1
+    assert coach.judge.ages == ["sent AFTER the user_message, same day"]
+    assert kept() == ["I ran 18 km.", "Sorry, it was 21 km."]
+    ask(coach, endpoint, "Too much?", fact("You ran 21 km."))
+    assert [text for _, text in coach.user_sources()] == ["I ran 18 km.", "Sorry, it was 21 km.", "Too much?"]
+
+
+def test_the_order_and_a_repeat_follow_the_time_of_arrival(coach):
+    at = datetime(2027, 1, 4, 18, tzinfo=timezone.utc)
+
+    def take(text, minute):
+        return [m.text for m in svc._take_message("runner", text, at + timedelta(minutes=minute))]
+
+    assert take("It was 21 km.", 2) == []
+    assert take("I ran 18 km.", 1) == ["It was 21 km."]
+    assert take("Too much?", 3) == ["I ran 18 km.", "It was 21 km."]
+    assert take("Too much?", 0) == ["I ran 18 km.", "It was 21 km."]  # its first copy, answered last
+    assert kept() == ["I ran 18 km.", "It was 21 km.", "Too much?"]
+
+
 @pytest.mark.parametrize("endpoint", ENDPOINTS)
 def test_a_failed_turn_of_one_user_never_reaches_another(coach, endpoint):
     fails(coach, endpoint, BRIEF, user="a")
@@ -558,6 +608,20 @@ def test_a_cancelled_outreach_changes_nothing(coach, endpoint):
     assert FACT in text and QUESTION not in text
     assert coach.resumed[-1] == (session, False)
     assert [text for _, text in coach.user_sources()] == [BRIEF, "Was it too high?"]
+
+
+@pytest.mark.parametrize("judge_ok", [True, False], ids=["judged", "judge_fails"])
+@pytest.mark.parametrize("endpoint", ENDPOINTS + ["/outreach"])
+@pytest.mark.parametrize("draft", [
+    "Good work.\n\n[[claim id=c1 type=fact\ncite=M0]] You ran 99 km.",
+    "Good work.\n\n[[claim id=c1 type=fact cite=M0]]\nYou ran 99 km.",
+    "Good work.\n\nYou ran 99 km.\n[[claim id=c1 type=fact cite=M0]]",
+])
+def test_a_claim_whose_tag_is_not_on_its_line_is_still_checked(coach, monkeypatch, endpoint, judge_ok, draft):
+    if not judge_ok:
+        monkeypatch.setattr(judge, "call_llm", lambda **_kw: "no verdicts")
+    out = outreach(coach, draft).json()["reply"] if endpoint == "/outreach" else ask(coach, endpoint, "And?", draft)
+    assert sorted(out.split("\n")) == (sorted(["Good work.", QUESTION]) if judge_ok else ["Good work."])
 
 
 # ---- what is held in memory -----------------------------------------------------

@@ -115,7 +115,7 @@ try:
         # it: /outreach also runs through _compose_turn_prompt, with a directive
         # the service wrote, and must never turn that into a source.
         #
-        # ``earlier``: the user's messages before it in this session, oldest first
+        # ``earlier``: the user's other messages in this session, oldest first
         # (`_take_message`; owner decision 2027-01-01). One source each, M11,
         # M12, ..., same role as M0: facts about the user only. The coach never sees
         # these ids. It cites M0 for anything the user said in the conversation, and
@@ -219,32 +219,35 @@ _user_messages: dict[str, collections.deque[_UserMessage]] = {}
 
 
 def _take_message(user_id: str, text: str, received: datetime) -> tuple[_UserMessage, ...]:
-    """Keep the message of a turn and return the user's messages before it.
+    """Keep the message of a turn and return the user's other messages, oldest first.
 
     Called under the user's turn lock as the turn starts, so that the message stays
     whatever becomes of the turn: a correction sent in one that fails counts later. A
     reset takes the same lock, so it drops the message. A turn that gives up its wait for
-    the lock calls it too.
+    the lock calls it too, and then it may be kept before an older one whose turn still
+    waits. So the order is that of ``received``, and what is returned can hold a message
+    newer than this one: the judge reads from its age that it is.
 
     The same text again within SAME_DAY is the same message, sent again because the turn
-    failed: it says nothing the first one did not, so it takes its place."""
+    failed: it says nothing the first one did not. It is kept once, as the newer of the two."""
     if not gate_enabled() or not text.strip():
         return ()
-    message = _UserMessage(cut_earlier_message(text), received)
-    kept = _user_messages.setdefault(user_id, collections.deque(maxlen=EARLIER_MESSAGES_MAX + 1))
-    for m in [m for m in kept if m.text == message.text and received - m.received <= SAME_DAY]:
-        kept.remove(m)
-    earlier = tuple(kept)
-    kept.append(message)
-    return earlier
+    text = cut_earlier_message(text)
+    kept = _user_messages.get(user_id, ())
+    same = [m for m in kept if m.text == text and abs(received - m.received) <= SAME_DAY]
+    others = [m for m in kept if m not in same]
+    message = _UserMessage(text, max([received, *(m.received for m in same)]))
+    _user_messages[user_id] = collections.deque(
+        sorted([*others, message], key=lambda m: m.received), maxlen=EARLIER_MESSAGES_MAX + 1)
+    return tuple(others)
 
 
 def _store_session(user_id: str, sid: str) -> None:
     """``sid`` is the session the user's next turn resumes. A turn keeps the id it
-    resumed, so another id is another session and only the newest message, the one it was
-    made with, stays. Without an id before, all messages are of turns that failed since
-    the last reset and stay. An outreach changes the id of the same conversation: its
-    fork holds the user's earlier messages too."""
+    resumed, so another id is another session and only the newest message stays: the one
+    it was made with, or one sent after that. Without an id before, all messages are of
+    turns that failed since the last reset and stay. An outreach changes the id of the
+    same conversation: its fork holds the user's earlier messages too."""
     before = _sessions.get(user_id)
     kept = _user_messages.get(user_id)
     if kept and before is not None and before != sid and not _outreach_fork.get():
