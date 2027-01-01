@@ -226,15 +226,11 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
   - That `--max-turns 3` counts model calls (read from Claude Code's query loop, not run), and that
     no ToolSearch block appears in agent sessions with `--tools ""` (report §3 g). If one does,
     consider `ENABLE_TOOL_SEARCH`.
-- **Owner decision open: what a coach turn does when doctrine retrieval fails** (decisions 2026-12-05).
-  Today it answers without doctrine and nobody sees it in the reply: `retrieve_doctrine_for_turn` logs the
-  exception and returns nothing, the prompt has no `<doctrine>` block, the grounding gate gets no D1 source,
-  the turn's doctrine slugs are empty (debug footer and inbox), and a failing `search_vault` tool call
-  returns an empty list to the model. Not changed by the fix; the alternative is to fail the turn or tell
-  the user. The failure is now visible as `perf step=doctrine_retrieve ... chunks=0 error=<Class>`.
-  Also not verified on prod: that the fix (sync retriever) ends the every-second-retrieval failure there;
-  proven only against a local fake embeddings endpoint. Check after the coach ship:
-  `docker logs coach-coach-agent 2>&1 | grep 'step=doctrine_retrieve' | grep -c 'error='` stays 0.
+- **Coach doctrine retrieval no longer fails every second time (sync retriever fix, decisions 2026-12-05).**
+  Not verified on prod; proven only against a local fake embeddings endpoint. Check after the coach ship:
+  `docker logs coach-coach-agent 2>&1 | grep 'step=doctrine_retrieve' | grep -c 'error='` stays 0. Look in
+  the log, not at replies: a turn whose retrieval failed goes on without a doctrine and does not tell the
+  user (owner decision O2, decisions 2026-12-24).
 - **/turn/stream stage lines and thinking text on prod (decisions 2026-12-05, task t-7b9091da, PR #209).**
   Merged, not shipped; unverified on prod until the next coach ship. Proven only with fakes, in tests and
   against a local uvicorn server. Before PR #209, prod sent no thinking line at all (2026-12-06; the CLI omits
@@ -354,6 +350,46 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
   - the judge calibration before and after the prompt change, and the judge-vs-rewriter question
     comparison: not run. Even when run, `score_calibration.py` judges one claim per call with one untyped
     source; it covers neither source kinds, nor question quality, nor latency.
+- **The user's message as a grounding source (O1, decisions 2026-12-24): needs a coach ship, and only after the
+  host evaluation has met its bar.** `message_eval` met it on 2026-12-31 (PR #294: no false accept, no false
+  demotion), with 2 of its 45 judge calls cut at 60 s. The next entry holds the
+  judge duration. Check after the ship, on a real first turn whose message holds a run brief:
+  - `docker logs coach-coach-agent 2>&1 | grep 'step=gate_judge' | tail -5`: the turn's line shows `demoted=`
+    at or near 0 **and** `failopen=0`. `demoted=0` with `failopen=1` is no success: nothing was checked.
+  - The reply does not ask back what the brief already says.
+  - `docker logs coach-coach-agent 2>&1 | grep 'step=llm_subprocess' | grep 'kind=judge' | tail -5`: `ms=` stays
+    under 60000 and there is no `error=TimeoutExpired`.
+- **Judge duration on a first turn with a run brief (task t-473922ba, host, 2026-12-31): the block on the coach
+  ship is lifted for the time limit, with one false demotion accepted by the lead. Needs a coach ship.** PR #295
+  blocked the ship: 5 of 5 judge calls passed 60 s and the reply went out ungated. With the shorter judge
+  instructions (`2a606e9`), same question and brief, ten turns per side, alternating with the code from before the
+  user's message was a source (`e301d01`):
+
+  | | before (`e301d01`) | new (`2a606e9`) |
+  |---|---|---|
+  | judge call, median / longest | 41.0 s / cut at 60.1 s | 20.5 s / 32.2 s |
+  | timeouts, each with `failopen=1` | 2 of 10 | 0 of 10 |
+  | judge output tokens, median / most | 2,100 / 3,751 (8 calls) | 1,381 / 2,188 |
+  | median turn, good turns only | 43.1 s | 33.9 s |
+
+  The other sets on `2a606e9`: `message_eval` 45 calls, no false accept, no false demotion, no timeout, longest
+  33.1 s; harness 8 of 8; four briefs the wording was not tuned on, 12 calls, no miss; `score_calibration` 7 of 18,
+  as in PR #294 (it has no bar).
+  - Known miss: 1 false demotion in those ten turns. "Your calf went tight from km 12 onward, which is exactly where
+    your pace started falling apart", with three right lap paces, was retyped as an interpretation and became a
+    question. The judge accepted nearly the same sentence in four other turns.
+  - Not run: the same on production, which has another CLI version, perhaps another default reasoning effort (this
+    host sets it to high), real memory and doctrine, and longer briefs.
+  - What a real first turn with a run brief must show after the ship: one `step=gate_judge` line with `failopen=0`,
+    and its `step=llm_subprocess` line with `kind=judge`, `ms=` under 60000 and no `error=TimeoutExpired` (the
+    commands are in the entry above). One turn proves little: look at the first ten.
+- **Known gap, not fixed: the coach sometimes cites `D2`, which does not exist.** All doctrine of a turn is the
+  single source `D1`, so a right general claim citing `D2` is demoted to a question. Seen in 2 of the ten new turns
+  above, whose doctrine held two principles. Cause not checked. To see it: a `D2` cite in a raw draft.
+- **A turn without doctrine (O2, decisions 2026-12-24): needs a coach ship.** Tested only with a fake agent, never
+  with the real model (`turn_timing` always supplies two principles). Check after the ship: find a turn with
+  `docker logs coach-coach-agent 2>&1 | grep 'step=doctrine_retrieve' | grep 'chunks=0'`; its reply answers
+  normally and does not mention the knowledge base.
 
 ## Docs known stale (code is the truth)
 

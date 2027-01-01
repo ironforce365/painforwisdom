@@ -9,7 +9,15 @@ from __future__ import annotations
 
 from typing import Optional
 
-from .types import KIND_DOCTRINE, KIND_MEMORY, Action, ClaimType, Decision, Verdict
+from .types import (
+    KIND_DOCTRINE,
+    KIND_MEMORY,
+    KIND_USER_MESSAGE,
+    Action,
+    ClaimType,
+    Decision,
+    Verdict,
+)
 
 
 def decide(
@@ -21,19 +29,22 @@ def decide(
 ) -> Decision:
     """Pure routing. ``source_kinds`` maps source id -> kind.
 
-    TYPED MODE (any source is ``doctrine`` or ``memory``): a FACT about the user
-    may be asserted only if a MEMORY source entails it (doctrine can't ground
-    biography); a CONCEPTUAL claim may be asserted if any source entails it.
+    TYPED MODE (any source is ``doctrine``, ``memory`` or ``user_message``): a FACT
+    about the user may be asserted only if a MEMORY or USER_MESSAGE source entails
+    it (doctrine can't ground biography); a CONCEPTUAL claim only if a source that
+    is present and is not the USER_MESSAGE entails it (the user saying a general
+    thing does not make it true, and the judge can invent an id).
     LEGACY MODE (no typed kinds / no map): trust ``verdict.grounded`` as before.
     """
     dt = verdict.derived_type
     typed = bool(source_kinds) and any(
-        k in (KIND_DOCTRINE, KIND_MEMORY) for k in source_kinds.values()
+        k in (KIND_DOCTRINE, KIND_MEMORY, KIND_USER_MESSAGE) for k in source_kinds.values()
     )
     if dt is ClaimType.FACT:
         if typed:
             grounded = any(
-                source_kinds.get(sid) == KIND_MEMORY for sid in verdict.grounded_by
+                source_kinds.get(sid) in (KIND_MEMORY, KIND_USER_MESSAGE)
+                for sid in verdict.grounded_by
             )
         else:
             grounded = verdict.grounded
@@ -42,7 +53,10 @@ def decide(
         return Decision(claim_id=verdict.claim_id, action=action)
     if dt is ClaimType.CONCEPTUAL:
         if typed:
-            grounded = bool(verdict.grounded_by)
+            grounded = any(
+                sid in source_kinds and source_kinds[sid] != KIND_USER_MESSAGE
+                for sid in verdict.grounded_by
+            )
         else:
             grounded = verdict.grounded
         # HARD FLOOR -- temperature ignored.
