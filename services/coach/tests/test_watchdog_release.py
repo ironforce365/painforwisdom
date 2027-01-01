@@ -5,16 +5,15 @@ Temporary release folders; docker, systemctl and sleep are stubs that log their 
 from __future__ import annotations
 
 import fcntl
-import json
 import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from scripts import check_env_file
 from watchdog import runner
 from watchdog.logic import Action, WatchdogState
 
@@ -57,6 +56,10 @@ def releases(tmp_path, monkeypatch) -> Path:
     monkeypatch.setattr(runner, "ENV_FILE", tmp_path / "coach.env")
     monkeypatch.setattr(runner, "COMPOSE_PROJECT", "coach")
     monkeypatch.setattr(runner, "_no_release_alerted", False)
+    # Settings as after a good start; how they are read is in test_watchdog_env_file.py.
+    monkeypatch.setattr(runner, "_settings", runner.Settings("http://127.0.0.1:1/", "bot", 300, 60.0, "", ""))
+    # No test here may reach a docker daemon, whatever it forgets to stub.
+    monkeypatch.setenv("DOCKER_HOST", f"unix://{tmp_path}/no-daemon.sock")
     return folder
 
 
@@ -71,18 +74,18 @@ def alerts(monkeypatch) -> list[str]:
 def probes(monkeypatch) -> list[str]:
     """Every probe is counted and answers "agent down, bot fine"."""
     seen: list[str] = []
-    monkeypatch.setattr(runner, "probe_agent", lambda: (seen.append("agent"), (False, None, None))[1])
-    monkeypatch.setattr(runner, "probe_bot", lambda: (seen.append("bot"), True)[1])
+    monkeypatch.setattr(runner, "probe_agent", lambda _url: (seen.append("agent"), (False, None, None))[1])
+    monkeypatch.setattr(runner, "probe_bot", lambda *_: (seen.append("bot"), True)[1])
     return seen
 
 
 @pytest.fixture
 def docker_log(tmp_path, monkeypatch, releases) -> Path:
-    """Stub docker: logs arguments, the image variables it sees, and the lock's state."""
+    """Stub docker: logs arguments, the names of its environment, and the lock's state."""
     log = tmp_path / "docker.log"
     _stub(tmp_path / "bin/docker",
           f'echo "args: $*" >> {log}\n'
-          f'echo "image: [$COACH_IMAGE] [$COACH_MEM0_IMAGE]" >> {log}\n'
+          f'echo "env:" $(env | cut -d= -f1 | sort) >> {log}\n'
           f"if flock -n {releases}/deploy.lock true; then echo lock: free; "
           f"else echo lock: held; fi >> {log}")
     monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
@@ -138,16 +141,20 @@ def test_settings_come_from_the_environment_with_the_shared_defaults(tmp_path, o
                    "-f", str(release / "docker-compose.yml"), "ps"]
 
 
-def test_recreate_never_builds_and_exported_images_never_reach_compose(
+def test_recreate_never_builds_and_compose_gets_only_what_it_needs_itself(
         releases, docker_log, alerts, monkeypatch):
-    monkeypatch.setenv("COACH_IMAGE", "coach:dev")
-    monkeypatch.setenv("COACH_MEM0_IMAGE", "coach-mem0:dev")
+    for name in [x for x in os.environ if x.startswith("DOCKER_") and x != "DOCKER_HOST"]:
+        monkeypatch.delenv(name)
+    for name in ("COACH_IMAGE", "COACH_MEM0_IMAGE", "COACH_API_TOKEN", "COMPOSE_FILE", "ANY_OTHER"):
+        monkeypatch.setenv(name, "exported")
     runner.execute(Action(kind="recreate", services=["telegram-bot"]))
     runner.execute(Action(kind="restart", services=["mem0-api"]))
     recreate, restart = [x for x in docker_log.read_text().splitlines() if x.startswith("args")]
     assert recreate.endswith("up -d --no-build --force-recreate --no-deps telegram-bot")
     assert restart.endswith("restart mem0-api")
-    assert docker_log.read_text().count("image: [] []") == 2
+    shells_own = {"_", "PWD", "OLDPWD", "SHLVL"}
+    assert [set(x.split()[1:]) - shells_own for x in docker_log.read_text().splitlines() if x.startswith("env:")] == [
+        {"PATH", "HOME", "DOCKER_HOST"}] * 2
     assert alerts == []
 
 
@@ -179,7 +186,7 @@ def test_the_lock_is_held_during_a_heal_and_free_after_it(releases, docker_log, 
 
 
 def test_the_lock_is_released_after_a_cycle_that_raises(releases, monkeypatch):
-    def broken_probe():
+    def broken_probe(_url):
         assert not _lock_is_free(releases)
         raise OSError("boom")
 
@@ -201,7 +208,8 @@ def _run_loop(monkeypatch, cycles: int) -> None:
         if next(left, None) is None:
             raise _LoopEnd
 
-    monkeypatch.setattr(runner.time, "sleep", fake_sleep)
+    # Only the runner's name: subprocess waits for a slow child with the global time.sleep.
+    monkeypatch.setattr(runner, "time", SimpleNamespace(sleep=fake_sleep))
     with pytest.raises(_LoopEnd):
         runner.main()
 
@@ -257,63 +265,15 @@ def test_no_usable_current_alerts_once_and_never_heals(
     assert len(alerts) == 2
 
 
-@pytest.mark.parametrize("env, want", [
-    ({"COACH_AGENT_PORT": "9901"}, "http://localhost:9901/health/deep"),
-    ({"COACH_AGENT_PORT": ""}, "http://localhost:8800/health/deep"),
-    ({}, "http://localhost:8800/health/deep"),
-    ({"COACH_AGENT_PORT": "9901", "COACH_AGENT_DEEP_URL": "http://x:1/deep"}, "http://x:1/deep"),
-])
-def test_the_agent_is_probed_on_the_port_of_the_env_file(env, want):
-    base = {k: v for k, v in os.environ.items() if not k.startswith("COACH_")}
-    out = subprocess.run(
-        [sys.executable, "-c", "from watchdog import runner; print(runner.AGENT_DEEP_URL)"],
-        env=base | {"PYTHONPATH": str(COACH)} | env, capture_output=True, text=True, check=True).stdout
-    assert out.strip() == want
-
-
-@pytest.mark.parametrize("line, port", [
-    ("", "8800"), ("COACH_AGENT_PORT=", "8800"), ("COACH_AGENT_PORT=9901", "9901"), ("COACH_AGENT_PORT='9901'", "9901"),
-    ("export COACH_AGENT_PORT=9901", None), ("COACH_AGENT_PORT: 9901", None), ("COACH_AGENT_PORT=9901 # moved", None),
-])
-def test_one_env_file_gives_the_probe_and_every_heal_the_deployed_port(tmp_path, line, port):
-    """The unit's environment is what systemd reads from the file, not what a test sets."""
-    if not shutil.which("docker") or subprocess.run(["docker", "compose", "version"], capture_output=True).returncode:
-        pytest.skip("docker compose is not installed")
-    env_file = tmp_path / "coach.env"
-    env_file.write_text(f"VAULT_HOST_PATH=/v\nCOACH_CORPUS_HOST_PATH=/c\nCOACH_ACCESS_HOST_PATH=/a\n{line}\n")
-    release = _make_release(tmp_path / "releases", "v0.0.1")
-    accepted = subprocess.run([sys.executable, "-I", str(COACH / "scripts/check_env_file.py"), str(env_file)],
-                              capture_output=True).returncode == 0
-    assert accepted is (port is not None)
-
-    host = {k: v for k, v in os.environ.items() if not k.startswith(("COACH_", "COMPOSE_"))}
-    host |= {"COACH_ENV_FILE": str(env_file), "COACH_RELEASES_DIR": str(tmp_path / "releases")}
-    unit = host | check_env_file.systemd_reads(env_file.read_bytes())
-
-    def compose_port(env: dict[str, str]) -> set[str]:
-        r = subprocess.run(["bash", str(COACH / "scripts/coach-compose.sh"), "--release", str(release),
-                            "config", "--format", "json"], env=env, capture_output=True, text=True)
-        return {p["published"] for p in json.loads(r.stdout)["services"]["coach-agent"]["ports"]} if r.stdout else set()
-
-    deployed = compose_port(host)
-    probe = subprocess.run([sys.executable, "-c", "from watchdog import runner; print(runner.AGENT_DEEP_URL)"],
-                           env=unit | {"PYTHONPATH": str(COACH)}, capture_output=True, text=True, check=True).stdout.strip()
-    same = deployed == compose_port(unit) and probe == f"http://localhost:{''.join(deployed)}/health/deep"
-    assert same is accepted  # the refused lines do break it
-    assert not accepted or deployed == {port}
-
-
 # --- the unit and its installer -----------------------------------------------
 
 
-def test_the_unit_runs_the_current_release_and_carries_no_image_digests():
-    unit = (COACH / "systemd" / UNIT).read_text()
-    assert "COACH_COMPOSE_DIR" not in unit and "images.env" not in unit
-    lines = unit.splitlines()
+def test_the_unit_runs_the_current_release_and_sets_no_environment():
+    """systemd reads the env file otherwise than compose, and its reading would win in a heal."""
+    lines = (COACH / "systemd" / UNIT).read_text().splitlines()
     assert [x for x in lines if x.startswith("ExecStart=")] == [
         "ExecStart=/usr/bin/python3 %h/.coach-releases/current/watchdog/runner.py"]
-    assert [x for x in lines if x.startswith("EnvironmentFile=")] == [
-        "EnvironmentFile=%h/workspace/painforwisdom-live/services/coach/.env.coach"]
+    assert [x for x in lines if "Environment" in x and not x.startswith("#")] == []
 
 
 @pytest.fixture

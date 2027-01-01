@@ -8,7 +8,8 @@
 # line per step; the first failed check ends the run. After every deploy, good or bad, the
 # marker in each of the four volumes and the volumes' creation times must be unchanged.
 #
-# The agent port is only in the env file, as in production: the deploy has to find it there.
+# The two host ports are only in the env file, as in production: deploy and watchdog have to
+# find them there.
 #
 # Kept away from production:
 #   - The project is coach-rehearsal-<random>. COACH_COMPOSE_PROJECT may name another, but
@@ -27,6 +28,11 @@ PROJECT="${COACH_COMPOSE_PROJECT-coach-rehearsal-$$-$RANDOM}"
   echo "REFUSED: project name '$PROJECT' does not have the form coach-rehearsal-<name>" >&2
   exit 1
 }
+
+# On GitHub's runner the real systemd reads the env file in step 10, elsewhere the port of its
+# parser in check_env_file.py: that needs root, and a rehearsal asks nobody for it.
+REAL_SYSTEMD=()
+[ "${GITHUB_ACTIONS:-}" != true ] || REAL_SYSTEMD=(--real-systemd)
 
 # The environment beats --env-file: nothing the caller exported may reach the stack.
 for name in $(compgen -e); do
@@ -78,8 +84,9 @@ REGISTRY_PORT="$(free_port)"
 COACH_AGENT_PORT="$(free_port)"
 COACH_MONITOR_PORT="$(free_port)"
 
-REHEARSAL_DOCKER="$(command -v docker)"
-export REHEARSAL_DOCKER REHEARSAL_PROJECT="$PROJECT" REHEARSAL_CALLS="$WORK/calls.log"
+# For the two wrappers. DOCKER_*, because the watchdog passes nothing else on to docker.
+DOCKER_REHEARSAL_DOCKER="$(command -v docker)"
+export DOCKER_REHEARSAL_DOCKER DOCKER_REHEARSAL_PROJECT="$PROJECT" DOCKER_REHEARSAL_CALLS="$WORK/calls.log"
 export PATH="$FIXTURES/bin:$PATH" PYTHONDONTWRITEBYTECODE=1
 export HOME="$WORK/home"
 LIVE="$HOME/workspace/painforwisdom-live/services/coach"
@@ -88,7 +95,6 @@ export COACH_COMPOSE_PROJECT="$PROJECT"
 export COACH_RELEASES_DIR="$HOME/.coach-releases"
 export COACH_ENV_FILE="$LIVE/.env.coach"
 export COACH_IMAGE_REPO="127.0.0.1:$REGISTRY_PORT/$PROJECT"
-export COACH_MONITOR_PORT
 AGENT_HEALTH_URL="http://127.0.0.1:$COACH_AGENT_PORT/health"  # not exported: for the checks here
 export COACH_SKIP_WATCHDOG=1  # emptied by first_deploy and in step 7
 # For watchdog cycles. Nothing listens on port 1, so a cycle that probes sees a dead agent.
@@ -132,7 +138,7 @@ clean_up() {
     printf 'FAIL: left behind:\n%s\n' "$left" >&2
     [ "$rc" != 0 ] || rc=1
   fi
-  [ "$rc" != 0 ] || echo "==> rehearsal passed: ten steps, ${SECONDS}s, nothing left behind"
+  [ "$rc" != 0 ] || echo "==> rehearsal passed: eleven steps, ${SECONDS}s, nothing left behind"
   exit "$rc"
 }
 trap clean_up EXIT
@@ -249,9 +255,9 @@ PY
 TWO_CYCLES='for _ in range(2): runner.run_once(state)'  # it heals at the second failing one
 
 calls_after() {  # <line count>: the systemctl and compose calls logged since, in order
-  tail -n "+$(($1 + 1))" "$REHEARSAL_CALLS" | grep -E '^(systemctl|docker compose) ' || true
+  tail -n "+$(($1 + 1))" "$DOCKER_REHEARSAL_CALLS" | grep -E '^(systemctl|docker compose) ' || true
 }
-calls_count() { wc -l < "$REHEARSAL_CALLS"; }
+calls_count() { wc -l < "$DOCKER_REHEARSAL_CALLS"; }
 
 # ---- the way back of the first ship ------------------------------------------------------
 
@@ -292,6 +298,7 @@ wait_registry() {
 
 mkdir -p "$LIVE" "$UNITS" "$WORK/vault" "$WORK/corpus"
 echo '{}' > "$WORK/access.json"
+# No chat id: the watchdog must not call Telegram from here.
 cat > "$COACH_ENV_FILE" <<ENV
 MEM0_PG_USER=rehearsal
 MEM0_PG_PASSWORD=dummy
@@ -300,9 +307,10 @@ OPENAI_API_KEY=dummy
 ANTHROPIC_API_KEY=dummy
 CLAUDE_CODE_OAUTH_TOKEN=dummy
 TELEGRAM_COACH_BOT_TOKEN=dummy
-TELEGRAM_COACH_ALERT_CHAT_ID=dummy
+TELEGRAM_COACH_ALERT_CHAT_ID=
 COACH_API_TOKEN=dummy
 COACH_AGENT_PORT=$COACH_AGENT_PORT
+COACH_MONITOR_PORT=$COACH_MONITOR_PORT
 VAULT_HOST_PATH=$WORK/vault
 COACH_CORPUS_HOST_PATH=$WORK/corpus
 COACH_ACCESS_HOST_PATH=$WORK/access.json
@@ -318,9 +326,9 @@ for n in 1 2 3 4 5 6; do
 done
 [ -z "$(rehearsal_images)" ] || fail "published images are still on this host"
 
-# ---- the ten steps -----------------------------------------------------------------------
+# ---- the eleven steps --------------------------------------------------------------------
 
-step "1/10 old scheme: the v0.1.19 compose file runs, a marker in each volume, way back saved"
+step "1/11 old scheme: the v0.1.19 compose file runs, a marker in each volume, way back saved"
 image_context "$LIVE" "$FIXTURES/v0.1.19/docker-compose.yml"
 # v0.1.19 has its two host ports written in; they alone change, to free ports.
 sed -i "s/:8800:8800\"/:$COACH_AGENT_PORT:8800\"/; s/:8810:8810\"/:$COACH_MONITOR_PORT:8810\"/" \
@@ -364,11 +372,11 @@ first_deploy() {  # <vX.Y.Z>: over the old scheme, with the watchdog
   check_watchdog_restarted "$before"
 }
 
-step "2/10 first deploy over the old scheme: data intact, new watchdog unit enabled and restarted"
+step "2/11 first deploy over the old scheme: data intact, new watchdog unit enabled and restarted"
 first_deploy v0.0.1
 pass
 
-step "3/10 way back to the old scheme in order, the watchdog then recreates nothing, --rollback never goes to the abandoned v0.0.1"
+step "3/11 way back to the old scheme in order, the watchdog then recreates nothing, --rollback never goes to the abandoned v0.0.1"
 before="$(calls_count)"
 way_back
 want="systemctl --user stop $UNIT
@@ -400,7 +408,7 @@ deploy ok v0.0.1
 check_runs v0.0.1
 pass
 
-step "4/10 v0.0.2, then --rollback to v0.0.1 with the registry stopped"
+step "4/11 v0.0.2, then --rollback to v0.0.1 with the registry stopped"
 deploy ok v0.0.2
 check_runs v0.0.2
 docker stop "$REGISTRY" >/dev/null
@@ -411,7 +419,7 @@ docker start "$REGISTRY" >/dev/null
 wait_registry
 pass
 
-step "5/10 a version that is not in the registry is refused, no container changes"
+step "5/11 a version that is not in the registry is refused, no container changes"
 before="$(containers)"
 deploy fails v0.0.9
 output_has "cannot pull $COACH_IMAGE_REPO:v0.0.9"
@@ -419,7 +427,7 @@ output_has "cannot pull $COACH_IMAGE_REPO:v0.0.9"
 check_runs v0.0.1
 pass
 
-step "6/10 a host path with a comment after it, which only compose strips, is refused, no container changes"
+step "6/11 a host path with a comment after it, which only compose strips, is refused, no container changes"
 cp "$COACH_ENV_FILE" "$WORK/env.good"
 sed -i 's|^COACH_ACCESS_HOST_PATH=.*|& # allowlist|' "$COACH_ENV_FILE"
 before="$(containers)"
@@ -432,7 +440,7 @@ cp "$WORK/env.good" "$COACH_ENV_FILE"
 check_runs v0.0.1
 pass
 
-step "7/10 a version whose /health never answers fails, v0.0.1 runs again with its watchdog restarted"
+step "7/11 a version whose /health never answers fails, v0.0.1 runs again with its watchdog restarted"
 history="$(cat "$COACH_RELEASES_DIR/history")"
 echo 0.0.3 > "$SILENT"
 before="$(calls_count)"
@@ -445,7 +453,7 @@ check_runs v0.0.1
 [ ! -e "$COACH_RELEASES_DIR/v0.0.3" ] || fail "the folder of the failed version is still there"
 pass
 
-step "8/10 exactly three versions remain, the images of the old scheme are still there"
+step "8/11 exactly three versions remain, the images of the old scheme are still there"
 deploy ok v0.0.4
 deploy ok v0.0.5
 check_runs v0.0.5
@@ -459,7 +467,7 @@ sed 's/^/    kept /' <<<"$got"
 [ "$(old_images)" = "$OLD_IMAGES" ] || fail "the images of the old scheme changed"
 pass
 
-step "9/10 the watchdog skips its cycle during a deploy; without one it heals on the deployed digest"
+step "9/11 the watchdog skips its cycle during a deploy; without one it heals on the deployed digest"
 before="$(containers)"
 # A redeploy of the running version changes no container, so any change is the watchdog's.
 bash "$COACH_DIR/scripts/deploy-live.sh" v0.0.5 > "$WORK/background" 2>&1 &
@@ -491,7 +499,42 @@ check_runs v0.0.5
 check_data "the heals"
 pass
 
-step "10/10 a failed redeploy of the running version leaves its release in place, --rollback then works"
+step "10/11 a heal resolves every variable as the deploy does, also lines that systemd reads otherwise"
+env_forms() { python3 "$COACH_DIR/tests/fixtures/env_forms.py" "$@" "${REAL_SYSTEMD[@]}"; }
+mkdir "$WORK/forms"
+env_forms compare "$COACH_DIR" "$WORK/forms" > "$OUT" 2>&1 || { cat "$OUT" >&2; fail "deploy and heal differ"; }
+sed 's/^/    /' "$OUT"
+
+# The same for real containers, with the lines that broke the bot after a heal.
+bot_env() { docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$PROJECT-telegram-bot-1" | sort; }
+cp "$COACH_ENV_FILE" "$WORK/env.good"
+sed -i 's/^COACH_API_TOKEN=.*/COACH_API_TOKEN=rotated # by hand/' "$COACH_ENV_FILE"
+cat >> "$COACH_ENV_FILE" <<'ENV'
+COACH_QUOTA_LIMIT=7 # cap
+COACH_OUTREACH_TICK_MIN: 31
+export COACH_QUOTA_TZ=Europe/Madrid
+ENV
+deploy ok v0.0.5
+check_runs v0.0.5
+deployed="$(bot_env)"
+for want in COACH_API_TOKEN=rotated COACH_QUOTA_LIMIT=7 COACH_OUTREACH_TICK_MIN=31 COACH_QUOTA_TZ=Europe/Madrid; do
+  grep -qxF "$want" <<<"$deployed" || fail "the deployed bot does not have $want"
+done
+before="$(docker inspect --format '{{.Id}}' "$PROJECT-telegram-bot-1")"
+env_forms unit-env "$COACH_ENV_FILE" > "$WORK/unit-env"
+grep -qzxF 'COACH_API_TOKEN=rotated # by hand' "$WORK/unit-env" || fail "systemd reads the token line like compose"
+(
+  while IFS= read -r -d '' pair; do export "${pair?}"; done < "$WORK/unit-env"
+  watchdog "$COACH_RELEASES_DIR/current" 'runner.execute(runner.Action("recreate", ["telegram-bot"]))'
+)
+[ "$(docker inspect --format '{{.Id}}' "$PROJECT-telegram-bot-1")" != "$before" ] || fail "the bot was not recreated"
+[ "$(bot_env)" = "$deployed" ] || fail "the healed bot has another environment than the deployed one"
+[ "$(in_service coach-agent printenv COACH_API_TOKEN)" = rotated ] || fail "agent and bot have different tokens"
+check_data "the heal of the bot"
+cp "$WORK/env.good" "$COACH_ENV_FILE"
+pass
+
+step "11/11 a failed redeploy of the running version leaves its release in place, --rollback then works"
 echo 0.0.5 > "$SILENT"
 deploy fails v0.0.5
 output_has "deploy-live.sh --rollback"
