@@ -203,9 +203,15 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
     answers the older version, and users' memories are intact.
   - Watchdog path: `painforwisdom-coach-watchdog.service` is active under the real systemd, runs from
     `~/.coach-releases/current`, and runs the new release's code after the next ship.
-  - The env file as the real systemd reads it: `check_env_file.py` ports systemd's parser from its source
-    (v253 to main) and its manual; no real unit was compared with it. After the first ship, a watchdog that stays
-    quiet on a healthy agent shows that it has the right port.
+- **The coach watchdog reads the env file through docker compose (task t-4f7c74ea, decisions 2026-12-31): needs
+  a coach ship; v0.1.20 and older keep the old reading until then.** Proven in CI: for every variable of
+  `docker-compose.yml`, in four forms, a heal resolves the same as the deploy, and a healed stand-in bot has the
+  environment of the deployed one. There a transient unit of the runner's real systemd reads the same files and
+  is compared with the port of its parser in `check_env_file.py`; only for those forms and that systemd version.
+  Not exercised: a heal of the production bot, and the installed unit under `systemd --user`. Check after the ship:
+  - `systemctl --user show -p EnvironmentFiles painforwisdom-coach-watchdog.service` is empty, and the log of the
+    unit says `settings read from`.
+  - The watchdog stays quiet on a healthy agent, which shows that it has the right port.
 - **Coach agent loop trim (task t-95738b2e, decisions 2026-12-09): needs a coach ship, then a look at
   production.** Tested only with a stand-in agent CLI and fake retrieval. Check after the ship:
   - `agent_roundtrips=<n>` on `perf step=agent_stream` and `step=agent_total` lines: its spread (mostly
