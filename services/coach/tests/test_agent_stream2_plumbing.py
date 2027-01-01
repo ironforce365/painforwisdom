@@ -48,18 +48,19 @@ def test_retrieve_for_turn_still_two_tuple():
     assert slugs == ["s1"]
 
 
-def test_retrieve_doctrine_for_turn_returns_block_slugs_text():
+def test_retrieve_doctrine_for_turn_returns_block_slugs_sources():
     r.set_doctrine_retriever_for_tests(
         _FakeRetriever([
             _FakeNode("Pain that quiets under load can mask damage.", "body-literacy", 1.0),
             _FakeNode("Recovery is a strategy, not a concession.", "recovery", 0.7),
         ])
     )
-    block, slugs, joined = r.retrieve_doctrine_for_turn("achilles")
+    block, slugs, sources = r.retrieve_doctrine_for_turn("achilles")
     assert "<doctrine>" in block and "mask damage." in block
     assert "teaching material" in block.lower()  # framed as doctrine, not biography
     assert slugs == ["body-literacy", "recovery"]
-    assert "Pain that quiets" in joined and "<doctrine>" not in joined
+    assert sources == [("D1", "Pain that quiets under load can mask damage."),
+                       ("D2", "Recovery is a strategy, not a concession.")]
 
 
 def test_retrieve_doctrine_for_turn_swallows_errors():
@@ -68,9 +69,9 @@ def test_retrieve_doctrine_for_turn_swallows_errors():
             raise RuntimeError("no doctrine index")
 
     r.set_doctrine_retriever_for_tests(_Boom())
-    assert r.retrieve_doctrine_for_turn("x") == ("", [], "")
+    assert r.retrieve_doctrine_for_turn("x") == ("", [], [])
     stats: dict = {}
-    assert r.retrieve_doctrine_for_turn("x", stats=stats) == ("", [], "")
+    assert r.retrieve_doctrine_for_turn("x", stats=stats) == ("", [], [])
     assert stats == {"chunks": 0, "error": "RuntimeError"}
 
 
@@ -103,7 +104,11 @@ def test_compose_system_prompt_with_claims_appends_contract():
     assert full.startswith(compose_system_prompt(claims=False))
     assert "[[claim" in full
     assert "conf=" in full
-    # doctrine/memory world: facts cite M1 (memory), principles cite D1 (doctrine)
+    # doctrine/memory world: facts cite M1 (memory), principles cite the id that the
+    # <doctrine> block shows (D1, D2, ...)
     assert "cite=M1" in full
     assert "cite=D1" in full
+    words = " ".join(full.split())
+    assert "Each principle in it opens with its id: `[D1]`, `[D2]`, ..." in words
+    assert "Never cite an id that is not shown." in words
     assert "<about_this_user>" in full and "<doctrine>" in full

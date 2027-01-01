@@ -272,7 +272,7 @@ def test_doctrine_perf_line_carries_error_class_on_failure(monkeypatch, perf_lin
         out = asyncio.run(asyncio.to_thread(svc._retrieve_doctrine_timed, "secret user words"))
     finally:
         retrieval.set_doctrine_retriever_for_tests(None)
-    assert out == ("", [], "")  # behaviour unchanged: the turn goes on without doctrine
+    assert out == ("", [], [])  # behaviour unchanged: the turn goes on without doctrine
     (line,) = _doctrine_perf(perf_lines)
     assert " chunks=0" in line
     assert " error=RuntimeError" in line
@@ -307,13 +307,13 @@ class _Boom:
 def _no_stats_retrieval(text):
     """A retrieval function without the stats= parameter (an old or swapped-in
     implementation): calling it with stats= raises TypeError."""
-    return "<doctrine>\nnever injected\n</doctrine>", ["s1"], "never injected"
+    return "<doctrine>\nnever injected\n</doctrine>", ["s1"], [("D1", "never injected")]
 
 
 def test_doctrine_retrieval_without_stats_param_degrades(monkeypatch, perf_lines):
     monkeypatch.setattr(svc, "retrieve_doctrine_for_turn", _no_stats_retrieval)
     out = asyncio.run(asyncio.to_thread(svc._retrieve_doctrine_timed, "secret user words"))
-    assert out == ("", [], "")
+    assert out == ("", [], [])
     (line,) = _doctrine_perf(perf_lines)
     assert " chunks=0" in line and " error=TypeError" in line
     assert "secret" not in line

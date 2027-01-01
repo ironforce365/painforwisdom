@@ -29,7 +29,7 @@ def _wire_retrieval(monkeypatch, svc):
     monkeypatch.setattr(
         svc, "retrieve_doctrine_for_turn",
         lambda text, **kw: ("<doctrine>\nteaching material\nPain that quiets under load can mask damage.\n</doctrine>",
-                      ["body-literacy"], "Pain that quiets under load can mask damage."),
+                      ["body-literacy"], [("D1", "Pain that quiets under load can mask damage.")]),
     )
     monkeypatch.setattr(
         svc, "read_user_memory",

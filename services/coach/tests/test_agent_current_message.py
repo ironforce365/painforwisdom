@@ -200,7 +200,7 @@ def test_general_claim_grounded_only_by_the_message_is_demoted(coach, endpoint):
 @pytest.mark.parametrize("endpoint", ENDPOINTS)
 def test_message_stands_beside_doctrine_and_memory(coach, monkeypatch, endpoint):
     monkeypatch.setattr(svc, "retrieve_doctrine_for_turn",
-                        lambda text, **kw: ("<doctrine>\nd\n</doctrine>", ["slug-a"], "Rest 2 days."))
+                        lambda text, **kw: ("<doctrine>\nd\n</doctrine>", ["slug-a"], [("D1", "Rest 2 days.")]))
     monkeypatch.setattr(svc, "read_user_memory",
                         lambda user_id, text, **kw: ("<about_this_user>\nm\n</about_this_user>", "Ran 9 races."))
     coach.draft = (
