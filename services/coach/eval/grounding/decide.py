@@ -28,18 +28,26 @@ def decide(
     confidence: Optional[int],
     temperature: int,
     source_kinds: Optional[dict[str, str]] = None,
+    label: Optional[ClaimType] = None,
 ) -> Decision:
-    """Pure routing. ``source_kinds`` maps source id -> kind.
+    """Pure routing. ``source_kinds`` maps source id -> kind; ``label`` is the type the
+    coach gave the claim.
 
     TYPED MODE (any source is ``doctrine``, ``memory`` or the user's own words, that
     is ``user_message`` or ``earlier_user_message``): a FACT about the user may be
     asserted only if a MEMORY source or the user's own words entail it (doctrine
     can't ground biography); a CONCEPTUAL claim only if a source that is present and
     is not the user's own words entails it (the user saying a general thing does not
-    make it true, and the judge can invent an id).
+    make it true, and the judge can invent an id). A claim the coach labelled
+    CONCEPTUAL and the judge calls a FACT must pass both rules: when the user said a
+    general thing, the judge tends to call the claim a fact the user stated.
     LEGACY MODE (no typed kinds / no map): trust ``verdict.grounded`` as before.
     """
     dt = verdict.derived_type
+    general = any(
+        sid in (source_kinds or {}) and source_kinds[sid] not in USER_WORDS_KINDS
+        for sid in verdict.grounded_by
+    )
     typed = bool(source_kinds) and any(
         k == KIND_DOCTRINE or k in _GROUNDS_A_FACT for k in source_kinds.values()
     )
@@ -47,20 +55,14 @@ def decide(
         if typed:
             grounded = any(
                 source_kinds.get(sid) in _GROUNDS_A_FACT for sid in verdict.grounded_by
-            )
+            ) and (general or label is not ClaimType.CONCEPTUAL)
         else:
             grounded = verdict.grounded
         # HARD FLOOR -- temperature ignored.
         action = Action.ASSERT if grounded else Action.DEMOTE
         return Decision(claim_id=verdict.claim_id, action=action)
     if dt is ClaimType.CONCEPTUAL:
-        if typed:
-            grounded = any(
-                sid in source_kinds and source_kinds[sid] not in USER_WORDS_KINDS
-                for sid in verdict.grounded_by
-            )
-        else:
-            grounded = verdict.grounded
+        grounded = general if typed else verdict.grounded
         # HARD FLOOR -- temperature ignored.
         action = Action.ASSERT if grounded else Action.DEMOTE
         return Decision(claim_id=verdict.claim_id, action=action)

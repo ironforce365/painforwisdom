@@ -230,8 +230,9 @@ def _wait_ready(agent: Agent, proc: subprocess.Popen, coach_dir: Path) -> None:
 
 
 @contextlib.contextmanager
-def running_agent(coach_dir: Path):
-    """The coach of ``coach_dir`` on a free local port; stopped on the way out, always."""
+def running_agent(coach_dir: Path, command=None):
+    """The coach of ``coach_dir`` on a free local port; stopped on the way out, always.
+    ``command`` replaces ``agent_command``."""
     with tempfile.TemporaryDirectory(prefix="coach-turn-timing-") as tmp:
         scratch = Path(tmp)
         cwd = scratch / "cwd"  # empty, so the CLI loads no project settings or CLAUDE.md
@@ -240,7 +241,7 @@ def running_agent(coach_dir: Path):
         with _free_socket() as sock, log.open("wb") as out:
             port = sock.getsockname()[1]
             proc = subprocess.Popen(
-                agent_command(sock.fileno()), env=agent_env(coach_dir, scratch, token), cwd=cwd,
+                (command or agent_command)(sock.fileno()), env=agent_env(coach_dir, scratch, token), cwd=cwd,
                 stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
                 pass_fds=(sock.fileno(),), start_new_session=True,
             )
@@ -255,7 +256,7 @@ def running_agent(coach_dir: Path):
 # ---- One run -----------------------------------------------------------------
 
 
-def ask(agent: Agent, user_id: str) -> tuple[dict, float]:
+def ask(agent: Agent, user_id: str, text: str = MESSAGE) -> tuple[dict, float]:
     """Send the question; ``(last line of the stream, seconds until it came)``."""
     import httpx
 
@@ -264,7 +265,7 @@ def ask(agent: Agent, user_id: str) -> tuple[dict, float]:
     with httpx.stream(
         "POST", f"{agent.url}/turn/stream", timeout=READ_TIMEOUT_S, trust_env=False,
         headers={"Authorization": f"Bearer {agent.token}"},
-        json={"user_id": user_id, "text": MESSAGE, "channel": "test"},
+        json={"user_id": user_id, "text": text, "channel": "test"},
     ) as r:
         r.raise_for_status()
         for line in r.iter_lines():
