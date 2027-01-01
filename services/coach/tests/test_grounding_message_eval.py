@@ -168,7 +168,8 @@ def test_case_file_holds_the_11_types_and_an_expected_action_for_every_claim():
         assert claims and {x.id for x in claims} == set(c["expect"]), c["id"]
         assert set(c["expect"].values()) <= actions, c["id"]
         assert [s.id for s in c["sources"] if s.kind == "user_message"] == ["M0"], c["id"]
-        # D1 and M1 are cut at 400 characters before the judge sees them.
+        # Short enough to be whole in front of any judge: until 2026-12-31 every source but
+        # the message was cut at 400 characters, and old commits are compared with this file.
         assert all(len(s.text) <= 400 for s in c["sources"] if s.kind != "user_message"), c["id"]
 
 
