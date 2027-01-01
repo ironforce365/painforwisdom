@@ -65,7 +65,7 @@ def test_an_existing_project_is_left_alone(stub, env: dict[str, str]) -> None:
     ("image prune --filter label=x", False),
 ])
 def test_the_docker_wrapper_refuses_prune_and_other_projects(stub, tmp_path: Path, args: str, allowed: bool) -> None:
-    r, calls = stub("bash", str(WRAPPER), *args.split(), REHEARSAL_PROJECT="coach-rehearsal-1",
-                    REHEARSAL_DOCKER=str(tmp_path / "bin/docker"), REHEARSAL_CALLS=str(tmp_path / "calls"))
+    r, calls = stub("bash", str(WRAPPER), *args.split(), DOCKER_REHEARSAL_PROJECT="coach-rehearsal-1",
+                    DOCKER_REHEARSAL_DOCKER=str(tmp_path / "bin/docker"), DOCKER_REHEARSAL_CALLS=str(tmp_path / "calls"))
     assert calls == ([args] if allowed else [])
     assert (r.returncode == 0) is allowed
