@@ -6,12 +6,15 @@ This is the fix for the "four months of recovery" leak: the coach pulled a
 biographical fact from the vault (doctrine) and asserted it about the user. Under
 source typing that fact is grounded only by doctrine → demoted to a question.
 """
+import pytest
+
 from eval.grounding.corpus import RegressionCorpus
 from eval.grounding.decide import decide
 from eval.grounding.gate import run_gate
 from eval.grounding.types import (
     KIND_DOCTRINE,
     KIND_MEMORY,
+    KIND_USER_MESSAGE,
     Action,
     ClaimType,
     Source,
@@ -125,3 +128,80 @@ def test_gate_demotes_doctrine_only_biography(tmp_path):
     assert "mask accumulating damage." in result.message              # principle survives
     assert "What does it feel like at rest?" in result.message        # passthrough kept
     assert "c2" in result.logged_ids
+
+
+# ---- the user's current message (kind user_message) -----------------------
+# It grounds a FACT the user stated and never a CONCEPTUAL claim. decide()
+# enforces that whatever the judge answers.
+
+MU = {"M0": KIND_USER_MESSAGE}
+ALL = {"D1": KIND_DOCTRINE, "M1": KIND_MEMORY, "M0": KIND_USER_MESSAGE}
+
+
+def _action(dt, grounded_by, kinds, *, grounded=True):
+    return decide(V(dt, grounded=grounded, grounded_by=grounded_by),
+                  confidence=None, temperature=5, source_kinds=kinds).action
+
+
+def test_user_message_kind_name():
+    assert KIND_USER_MESSAGE == "user_message"
+
+
+@pytest.mark.parametrize("kinds", [MU, ALL, {"D1": KIND_DOCTRINE, "M0": KIND_USER_MESSAGE}])
+def test_fact_grounded_by_user_message_asserts(kinds):
+    assert _action(ClaimType.FACT, ["M0"], kinds) is Action.ASSERT
+
+
+@pytest.mark.parametrize("grounded_by", [["D1"], ["M9"], []])
+def test_fact_not_grounded_by_memory_or_message_still_demoted(grounded_by):
+    assert _action(ClaimType.FACT, grounded_by, ALL) is Action.DEMOTE
+
+
+@pytest.mark.parametrize("grounded_by", [["D1"], ["M9"], []])
+def test_user_message_alone_turns_typed_mode_on(grounded_by):
+    # legacy mode would trust grounded=True
+    assert _action(ClaimType.FACT, grounded_by, MU) is Action.DEMOTE
+    assert _action(ClaimType.CONCEPTUAL, grounded_by, MU) is Action.DEMOTE
+
+
+@pytest.mark.parametrize("kinds", [MU, ALL])
+@pytest.mark.parametrize("grounded_by", [["M0"], ["D9"], ["M0", "D9"], [""]])
+def test_conceptual_grounded_by_message_or_unknown_id_demoted(grounded_by, kinds):
+    assert _action(ClaimType.CONCEPTUAL, grounded_by, kinds) is Action.DEMOTE
+
+
+def test_conceptual_unknown_id_demoted_without_a_user_message_too():
+    assert _action(ClaimType.CONCEPTUAL, ["D9"], DM) is Action.DEMOTE
+
+
+@pytest.mark.parametrize("grounded_by", [["M0", "D1"], ["D1"], ["M1"], ["D9", "D1"]])
+def test_conceptual_grounded_by_another_present_source_asserts(grounded_by):
+    assert _action(ClaimType.CONCEPTUAL, grounded_by, ALL) is Action.ASSERT
+
+
+def test_interpretation_unaffected_by_user_message():
+    for conf, contradicts, want in [
+        (8, False, Action.STATE_AS_READ), (3, False, Action.DEMOTE), (8, True, Action.DEMOTE),
+    ]:
+        d = decide(V(ClaimType.INTERPRETATION, grounded_by=["M0"], contradicts=contradicts),
+                   confidence=conf, temperature=6, source_kinds=ALL)
+        assert d.action is want
+
+
+def test_gate_user_message_grounds_the_fact_and_not_the_principle():
+    draft = (
+        "[[claim id=c1 type=fact cite=M0]] You ran 12 km today.\n"
+        "[[claim id=c2 type=conceptual cite=M0]] Long runs always build grit."
+    )
+    sources = [Source(id="M0", tier=1, kind=KIND_USER_MESSAGE,
+                      text="I ran 12 km today. Long runs always build grit.")]
+    verdicts = [
+        Verdict("c1", ClaimType.FACT, grounded=True, grounded_by=["M0"], contradicts=False, rationale=""),
+        Verdict("c2", ClaimType.CONCEPTUAL, grounded=True, grounded_by=["M0"], contradicts=False, rationale=""),
+    ]
+    result = run_gate(
+        draft, sources, temperature=5,
+        judge_fn=lambda claims, srcs: verdicts,
+        rewrite_fn=lambda claim, srcs: "What do long runs build for you?",
+    )
+    assert result.message == "You ran 12 km today.\nWhat do long runs build for you?"

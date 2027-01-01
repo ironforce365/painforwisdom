@@ -8,11 +8,14 @@ from typing import Optional
 
 # Source kinds that carry epistemic ROLE (Stream 3 — doctrine vs. memory).
 # A fact about the user may only be grounded in a MEMORY source (what the user
-# actually said, conversation-derived); a DOCTRINE source (distilled, de-
-# personalised vault wisdom) may only ground conceptual/principle claims. Other
-# kind strings (debrief, vault_entry, …) are "untyped" and keep legacy behaviour.
+# actually said, conversation-derived) or in the USER_MESSAGE source (the message
+# being answered, raw); a DOCTRINE source (distilled, de-personalised vault
+# wisdom) may only ground conceptual/principle claims, and USER_MESSAGE never
+# grounds one. Other kind strings (debrief, vault_entry, …) are "untyped" and keep
+# legacy behaviour.
 KIND_DOCTRINE = "doctrine"
 KIND_MEMORY = "memory"
+KIND_USER_MESSAGE = "user_message"
 
 
 class ClaimType(str, Enum):
@@ -31,7 +34,7 @@ class Action(str, Enum):
 class Source:
     id: str
     tier: int            # 1 (primary truth) or 2 (coach-derived)
-    kind: str            # thread|debrief|vault_entry|vault_framework|memory
+    kind: str            # thread|debrief|vault_entry|vault_framework|doctrine|memory|user_message
     text: str
 
 
@@ -48,11 +51,12 @@ class Claim:
 class Verdict:
     claim_id: str
     derived_type: ClaimType  # judge re-derived (anti-dodge), may differ from Claim.type
-    grounded: bool           # fact/conceptual: cited & entailed by ≥1 cited source
+    grounded: bool           # fact/conceptual: entailed by ≥1 source that counts for it
     contradicts: bool        # interpretation: contradicts a source
     rationale: str
-    # Source ids that ENTAIL the claim (subset of cites). Lets decide() apply the
-    # source-typed rule: a fact must be entailed by a MEMORY source, not doctrine.
+    # Source ids that ENTAIL the claim: cited ones, plus for a fact the user_message
+    # source even when not cited. Lets decide() apply the source-typed rule: a fact
+    # must be entailed by a MEMORY or USER_MESSAGE source, not doctrine.
     # Empty when the judge predates source typing → decide() falls back to legacy.
     grounded_by: list[str] = field(default_factory=list)
     # The question the gate puts to the user if this claim is demoted, written by
