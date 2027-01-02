@@ -276,3 +276,18 @@ def test_the_gate_passes_the_label_of_the_coach(kind):
         rewrite_fn=lambda claim, srcs: "What does heat do to you?",
     )
     assert result.message == "What does heat do to you?"
+
+
+# ---- a fact the judge rejects, whatever ids it lists -----------------------
+
+
+@pytest.mark.parametrize("label", [None, ClaimType.FACT, ClaimType.CONCEPTUAL])
+@pytest.mark.parametrize("grounded_by", [["M0"], ["M11"], ["M1"], ["M0", "M11", "M1", "D1"]])
+def test_a_fact_the_judge_calls_not_grounded_is_demoted_whatever_it_lists(grounded_by, label):
+    def action(grounded):
+        return decide(V(ClaimType.FACT, grounded=grounded, grounded_by=grounded_by), confidence=None,
+                      temperature=1, source_kinds=ALL_LATER, label=label).action
+
+    assert action(False) is Action.DEMOTE
+    if label is not ClaimType.CONCEPTUAL:
+        assert action(True) is Action.ASSERT

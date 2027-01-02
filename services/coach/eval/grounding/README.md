@@ -43,6 +43,13 @@ The coach emits each claim tagged (adopted in Stream 2):
 `type` ∈ {fact, interpretation, conceptual}; `cite` required for fact/conceptual;
 `conf` 1–10 required for interpretation. Untagged lines pass through.
 
+The ids come from the coach model and can repeat. The gate matches verdicts by id, so when
+two ids of a draft are equal, ignoring case, each later claim gets a new one (`c1-2`,
+`c1-3`, never an id the draft already has) before the judge sees it. The records carry
+that id, and a draft without equal ids is judged by the same prompt as before. If the
+judge gives one id several verdicts, the strictest holds: the claim is asserted only if
+all of them allow it.
+
 **Stream 2 (built, flag-gated):** with `COACH_GROUNDING_GATE=1` the coach's
 system prompt appends `coach_prompt_claims.md` (the tagging contract — `cite=S1`
 = the supplied vault context), retrieval plumbs real chunk text into the judge's
@@ -85,11 +92,14 @@ warrants, and makes the gate enforce the split:
   on `/outreach`. The service keeps them in memory (`agent/service.py:_user_messages`).
 
 `decide()` runs in *typed mode* whenever a source of one of these kinds is
-present: a FACT must be entailed by a memory or by the user's own words, that is
-`M0` or an earlier message (else demote); a CONCEPTUAL claim by a source that is
-present and is not the user's own words. A claim the coach labelled conceptual
-and the judge calls a fact must pass both rules: in the evaluation the judge did
-that with a general thing the user had said, and it would have been asserted.
+present: a FACT must be called grounded by the judge and be entailed by a memory or by
+the user's own words, that is `M0` or an earlier message (else demote). Both, because
+the judge can answer `grounded=false` and still list the message, as for "You ran 18 km
+today" from a message of three days ago. A CONCEPTUAL claim must be entailed by a source
+that is present and is not the user's own words; its `grounded` is not read. A claim the
+coach labelled conceptual and the judge calls a fact must pass both rules: in the
+evaluation the judge did that with a general thing the user had said, and it would have
+been asserted.
 Untyped sources keep legacy behaviour. The claim contract
 (`coach_prompt_claims.md`) cites `M0` for facts from anything the user wrote in
 this conversation, `M1` for facts from memory, and for a principle the id shown in

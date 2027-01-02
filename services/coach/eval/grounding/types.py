@@ -63,7 +63,8 @@ class Verdict:
     rationale: str
     # Source ids that ENTAIL the claim: cited ones, plus for a fact the user's own
     # messages even when not cited. Lets decide() apply the source-typed rule: a fact
-    # must be entailed by a MEMORY source or the user's own words, not doctrine.
+    # must be entailed by a MEMORY source or the user's own words, not doctrine. For a
+    # fact they count only with ``grounded``: the judge can reject it and still list ids.
     # Empty when the judge predates source typing → decide() falls back to legacy.
     grounded_by: list[str] = field(default_factory=list)
     # The question the gate puts to the user if this claim is demoted, written by
