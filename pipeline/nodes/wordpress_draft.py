@@ -3,7 +3,8 @@
 Runs after both ``notion_blog`` (for the Notion page id round-trip) and
 ``extract_image`` (for the featured image). Bundles the post into a
 WP-ready form in every mode, writes the C9 package unless the mode is ``off``,
-then follows the mode table (spec 2026-11-03-console-operability §1.3).
+then follows the mode table (spec 2026-11-03-console-operability §1.3). In an
+activity run ``auto`` counts as ``manual`` (spec 2027-01-01-activity-source 1.1).
 
 Skip rules:
   - ``validator_verdict == "FAIL"`` (replay-aware).
@@ -23,6 +24,8 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from pipeline import post_override
+from pipeline.activity.inputs import is_activity_run
+from pipeline.activity.short import package_mode
 from pipeline.contracts import assert_inputs
 from pipeline.publish import package as publish_package
 from pipeline.publish import blog, run_target, specs
@@ -74,6 +77,16 @@ def _tags(state: State, default_tags: list[str]) -> list[str]:
     return [t for t in tags if not (t.lower() in seen or seen.add(t.lower()))]
 
 
+def _mode(state: State, existing: Optional[Dict[str, Any]], configured: str) -> str:
+    return package_mode(configured) if is_activity_run(state) else publish_package.replay_mode(existing, configured)
+
+
+def _kept(state: State, existing: Optional[Dict[str, Any]], fresh: Dict[str, Any]) -> Dict[str, Any]:
+    """`kept_on_replay`, except that in an activity run no package keeps an `auto` from before."""
+    kept = publish_package.kept_on_replay(existing, fresh)
+    return {**kept, "mode": fresh["mode"]} if is_activity_run(state) else kept
+
+
 def _blog_package(state: State, run_dir: Path, title: str, post_md: str) -> None:
     """The blog target's package, beside WordPress's: same post, own mode (OPERATIONS.md §9).
 
@@ -84,7 +97,7 @@ def _blog_package(state: State, run_dir: Path, title: str, post_md: str) -> None
     if mode == "off" or (existing and existing["status"] in {"published", "publishing"}):
         return
     fip = state.get("featured_image_path", "")
-    fresh = blog.new_package(publish_package.replay_mode(existing, mode), title=title, body=post_body(post_md),
+    fresh = blog.new_package(_mode(state, existing, mode), title=title, body=post_body(post_md),
                              excerpt=post_excerpt(post_md),
                              tags=_tags(state, []), youtube_url=state.get("youtube_url", ""),
                              date=state.get("video_date", "")[:10], notion_blog_page_id=state.get("notion_blog_page_id", ""),
@@ -92,7 +105,7 @@ def _blog_package(state: State, run_dir: Path, title: str, post_md: str) -> None
     override = post_override.package_copy(run_dir)
     if override:  # validate_fields (the console Publish confirm) sees the package, not the run
         fresh = {**fresh, "non_post_override": override}
-    kept = publish_package.kept_on_replay(existing, fresh)
+    kept = _kept(state, existing, fresh)
     refused = publish_package.non_post_errors(kept["fields"])
     if refused and not publish_package.non_post_errors(kept["fields"], post_override.fingerprints(run_dir)):
         print(f"[wordpress-draft] blog package: {post_override.note(post_override.load(run_dir) or {})}")
@@ -155,7 +168,7 @@ def node_wordpress_draft(state: State) -> Dict[str, Any]:
         return {"wordpress_skipped": True, "wordpress_skip_reason": "publishing", "wordpress_bundle_path": str(out_dir)}
 
     config = load(current_profile())["wordpress"]
-    mode = publish_package.replay_mode(existing, config["mode"])
+    mode = _mode(state, existing, config["mode"])
     body_md = _strip_title_line(body_md_full)
     date_mmddyy = _yyyymmdd_to_mmddyy(video_date)
     excerpt = state.get("blog_post_excerpt", "") or first_50_words(body_md)
@@ -195,7 +208,7 @@ def node_wordpress_draft(state: State) -> Dict[str, Any]:
 
     if mode != "off":
         override = post_override.package_copy(run_dir)
-        publish_package.write(run_dir, publish_package.kept_on_replay(existing, {**publish_package.new_package(
+        publish_package.write(run_dir, _kept(state, existing, {**publish_package.new_package(
             "wordpress",
             mode,
             {
