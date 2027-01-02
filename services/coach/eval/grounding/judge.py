@@ -115,11 +115,14 @@ _MARK_RULES = {
     ),
 }
 # Only when a message has no known send time. The time it was received says no day, however
-# exact: it may have waited for hours.
+# exact: it may have waited for hours. Nor does it say which message is newer: an edit can
+# read "received minutes ago" above the later correction, "sent 9 h ago".
 _UNKNOWN_TIME = "sent at an unknown time"
 _UNKNOWN_RULES = (
     f"'{_UNKNOWN_TIME}': it can be older than the time since it was received, so \"about "
-    "three days ago\" does not follow from it either.\n"
+    "three days ago\" does not follow from it either. Nor does that time say which message "
+    "is newer: the order of the list does, and the user_message is newer than all of them "
+    "unless a mark says otherwise.\n"
 )
 # Only when one of them is newer than the message being answered: its turn gave up while
 # this one still waited. It can be the correction of this one.
@@ -217,7 +220,7 @@ _USER_TEXT_TAIL = 4000
 _SOURCE_BYTES = 6000
 _SOURCES_BYTES = 36000
 # The user's earlier messages share what the message being answered leaves of its own
-# worst case, so the whole prompt is never longer than without them. All in bytes of
+# worst case, so only their rules can make the worst prompt longer. All in bytes of
 # the escaped text. Newest first: each message takes at most _EARLIER_MESSAGE_BYTES (a
 # normal run brief is 2 to 4 KB and arrives whole), all lines together at most
 # _EARLIER_BYTES and EARLIER_MESSAGES_MAX messages; the first one that does not fit and
@@ -308,16 +311,25 @@ def _time_words(sent: datetime, now: datetime) -> str:
     return _MAY_REPEAT if abs(now - sent) <= SAME_SITTING else _NOT_CERTAIN
 
 
-def _ordered_at(s: Source) -> Optional[datetime]:
-    """Which of two messages is the newer one goes by this."""
+def _known_at(s: Source) -> Optional[datetime]:
+    """What an age counts from: the send time, else the arrival."""
     return s.sent_at or s.received_at
+
+
+def _is_newer(s: Source, asked: Source) -> bool:
+    """Whether ``s`` was sent after ``asked``: by send time when both have one, else by
+    arrival. Never one against the other: an edit without a send time that came in before
+    the correction being answered can have come in after that was sent."""
+    if s.sent_at and asked.sent_at:
+        return s.sent_at > asked.sent_at
+    return (s.received_at or s.sent_at) > (asked.received_at or asked.sent_at)
 
 
 def _now(asked: Optional[Source]) -> Optional[datetime]:
     """The moment every age counts to: when ``asked``, the message being answered, is
     answered. Not when it was sent: two messages of 20:00 and 21:30 delivered at 08:00 are
     both of the day before."""
-    return asked and (asked.answered_at or _ordered_at(asked))
+    return asked and (asked.answered_at or _known_at(asked))
 
 
 def _is_old(asked: Optional[Source]) -> bool:
@@ -329,13 +341,13 @@ def _is_old(asked: Optional[Source]) -> bool:
 def _fmt_age(s: Source, asked: Optional[Source]) -> str:
     """How long before the answer to ``asked`` a message was sent, or was received when its
     send time is not known, and what may be said of its day."""
-    now, at = _now(asked), _ordered_at(s)
+    now, at = _now(asked), _known_at(s)
     if at is None or now is None:
         return f"{_UNKNOWN_TIME}; {_NOT_CERTAIN}"
     age = now - at
     hours = round(age / timedelta(hours=1))
     verb = "sent" if s.sent_at else "received"
-    if at > _ordered_at(asked):
+    if s is not asked and _is_newer(s, asked):
         text = _SENT_LATER
     elif age < timedelta(hours=48):
         text = f"{verb} {hours} h ago" if hours else f"{verb} minutes ago"

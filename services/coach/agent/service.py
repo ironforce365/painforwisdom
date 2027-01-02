@@ -76,10 +76,6 @@ class _UserMessage(NamedTuple):
     received: datetime
     sent: datetime | None = None  # None: not known, and ``received`` can be hours later
 
-    @property
-    def ordered_at(self) -> datetime:
-        return self.sent or self.received
-
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
@@ -245,6 +241,23 @@ def _message(t: "Turn", received: datetime) -> _UserMessage:
     return _UserMessage(t.text, received, sent and min(sent, received))
 
 
+def _in_order(messages: Sequence[_UserMessage]) -> list[_UserMessage]:
+    """Oldest first. By send time where it is known. An arrival says nothing next to a send
+    time: with the bot busy or down, a message comes in long after the next one was sent. So
+    a message without a send time stands by arrival: before all that came in after it."""
+    def key(m: _UserMessage) -> tuple[datetime, datetime]:
+        if m.sent:
+            return m.sent, m.received
+        return min([m.received, *(n.sent for n in messages if n.sent and n.received > m.received)]), m.received
+
+    return sorted(messages, key=key)
+
+
+def _apart(a: _UserMessage, b: _UserMessage) -> timedelta:
+    """The time between two messages, both by send time or both by arrival."""
+    return abs(a.sent - b.sent if a.sent and b.sent else a.received - b.received)
+
+
 def _take_message(user_id: str, message: _UserMessage) -> tuple[_UserMessage, ...]:
     """Keep the message of a turn and return the user's other messages, oldest first.
 
@@ -252,8 +265,8 @@ def _take_message(user_id: str, message: _UserMessage) -> tuple[_UserMessage, ..
     whatever becomes of the turn: a correction sent in one that fails counts later. A
     reset takes the same lock, so it drops the message. A turn that gives up its wait for
     the lock calls it too, and then it may be kept before an older one whose turn still
-    waits. So the order is that of the send times (of the arrival for a message without
-    one), and what is returned can hold a message newer than this one: the judge is told.
+    waits. So the order is that of `_in_order`, and what is returned can hold a message newer
+    than this one: the judge is told.
 
     The same text again within _RESENT_WITHIN is the same message, sent again because the turn
     failed: it says nothing the first one did not. It is kept once, as the newer of the two,
@@ -262,14 +275,11 @@ def _take_message(user_id: str, message: _UserMessage) -> tuple[_UserMessage, ..
     if not gate_enabled() or not message.text.strip():
         return ()
     message = message._replace(text=cut_earlier_message(message.text))
-    kept = _user_messages.get(user_id, ())
-    same = [m for m in kept if m.text == message.text
-            and abs(message.ordered_at - m.ordered_at) <= _RESENT_WITHIN]
-    others = [m for m in kept if m not in same]
-    newest = max([message, *same], key=lambda m: m.ordered_at)
+    ordered = _in_order([*_user_messages.get(user_id, ()), message])
+    same = [m for m in ordered if m.text == message.text and _apart(m, message) <= _RESENT_WITHIN]
     _user_messages[user_id] = collections.deque(
-        sorted([*others, newest], key=lambda m: m.ordered_at), maxlen=EARLIER_MESSAGES_MAX + 1)
-    return tuple(others)
+        (m for m in ordered if m not in same or m is same[-1]), maxlen=EARLIER_MESSAGES_MAX + 1)
+    return tuple(m for m in ordered if m not in same)
 
 
 def _store_session(user_id: str, sid: str) -> None:

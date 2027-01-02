@@ -135,7 +135,9 @@ cannot change it: `[M11] (tier1,earlier_user_message, sent 12 h ago; its day is 
 `NOW: ... UTC` stands above the sources. It is the moment of the answer, when the service
 hands the draft to the gate, and the ages count to it: two messages of 20:00 and 21:30
 delivered together at 08:00 are 12 and 10 hours old, not 1.5 hours apart. Which of two
-messages is newer goes by their send times. The judge has one rule for words bound to a time, in any
+messages is newer goes by their send times, or by their arrivals when one of them has no send
+time, never by the one against the other: an edit, which has none, can arrive after the next
+message was sent. The judge has one rule for words bound to a time, in any
 language: they count from when their message was sent. The time zone of the user is not
 known, and with it their midnight, so an age nearly always leaves two days possible: 18.5
 hours are the same day from 05:00 to 23:30, and 29 hours are the second day from 20:00 to
@@ -183,10 +185,10 @@ Size in bytes of the whole judge prompt without the claims, with five principles
 | all at their budget, only characters that escape to six bytes | 111,251 | 107,600 |
 
 The prompt is one process argument and may have 131,071 bytes, so the worst case leaves
-19,820 bytes for the claims on a first turn and over 22,800 on a later one, whatever the ages of its
-messages. The rules for an old `M0` take about 1,000 bytes on a first turn and 150 on a later one. The claims are
+19,820 bytes for the claims on a first turn. On a later one it leaves about 18,300: that takes control
+characters everywhere else and earlier messages that fill their 23,000 bytes to the last one. The rules for an old `M0` take about 1,000 bytes on a first turn and 150 on a later one. The claims are
 not bounded. The earlier messages take less than what the message being answered gives
-up, so they can never make the worst case worse (`test_grounding_judge.py`). More principles
+up; only their rules come on top, at most about 1,500 bytes over the worst first turn. More principles
 do not change the last two rows by more than their line prefixes.
 
 The 60 s limit: on 2026-12-31 the judge took 14.0 to 25.1 s on 51,128 characters of prose
@@ -243,7 +245,9 @@ judge gave, and every failed call. Options:
   correction, words bound to a time, forged line, hidden instruction, question, over budget, said only by the
   coach).
   A message in a case may have `age_hours`, how long before the answer it was sent
-  (default 0), and `"send_time": "unknown"`, which makes that the time it was received. The cases of type `time` are about words such as "today".
+  (default 0), `received_hours`, how long before it the message was received (default the
+  same), and `"send_time": "unknown"`, which leaves only the second. The cases of type
+  `time` are about words such as "today".
 - `--without-earlier-messages` drops the `earlier_user_message` sources: what the judge
   got before 2027-01-01.
 - `--without-user-message` drops the `user_message` sources: what the judge got

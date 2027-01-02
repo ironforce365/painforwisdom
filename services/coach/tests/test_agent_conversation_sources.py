@@ -557,6 +557,47 @@ def test_a_send_time_that_cannot_be_is_no_send_time_and_fails_no_turn(coach, clo
         assert coach.judge.ages == [f"received minutes ago, sent at an unknown time; {NO_DAY}"]
 
 
+@pytest.mark.parametrize("late", [timedelta(0), timedelta(hours=9)], ids=["bot_busy", "bot_down"])
+@pytest.mark.parametrize("endpoint", ENDPOINTS)
+def test_an_edit_does_not_overrule_the_correction_sent_after_it(coach, clock, endpoint, late):
+    """The bot hands over one message at a time and gives an edit no send time: it comes in
+    after the next message was sent, and is still the older one."""
+    def turn(text, arrives, draft="Good.", **more):
+        clock(NIGHT + late + timedelta(seconds=arrives))
+        return ask(coach, endpoint, text, draft, **more)
+
+    turn("I ran 18 km.", 1, sent_at=NIGHT)
+    turn("I ran 19 km.", 60)
+    turn("Sorry, it was 21 km.", 120, fact("You ran 21 km."), sent_at=NIGHT + timedelta(seconds=15))
+    assert len(coach.judge.ages) == 2 and not any("AFTER" in age for age in coach.judge.ages)
+    turn("Too much?", 180, fact("You ran 21 km."), sent_at=NIGHT + late + timedelta(seconds=175))
+    assert [text for _, text in coach.user_sources()] == [
+        "I ran 18 km.", "I ran 19 km.", "Sorry, it was 21 km.", "Too much?"]
+
+
+def test_the_order_of_messages_with_and_without_a_send_time(coach):
+    def at(s):
+        return None if s is None else NIGHT + timedelta(seconds=s)
+
+    def take(text, received, sent=None):
+        others = svc._take_message("runner", svc._UserMessage(text, at(received), at(sent)))
+        return [m.text for m in others], kept()
+
+    take("a", 1, 0)
+    take("edit", 60)
+    take("edit 2", 70)
+    assert take("b", 120, 15) == (["a", "edit", "edit 2"], ["a", "edit", "edit 2", "b"])
+    # Its turn gave up, so it is kept before the message that came in before it.
+    take("gave up", 200)
+    assert take("waited", 190, 30) == (["a", "edit", "edit 2", "b", "gave up"],
+                                       ["a", "edit", "edit 2", "b", "waited", "gave up"])
+    # No order fits all three here: "b" came in before "gave up", that before "late", and "late"
+    # was sent before "b". A message without a send time stays before all that came in after it.
+    assert take("late", 210, 10)[1] == ["a", "edit", "edit 2", "gave up", "late", "b", "waited"]
+    # The same text, once with a send time and once without: 20 seconds apart by arrival.
+    assert take("gave up", 220, 205)[1] == ["a", "edit", "edit 2", "late", "b", "waited", "gave up"]
+
+
 def test_a_repeat_is_told_by_the_send_times(coach):
     def take(text, sent):
         svc._take_message("runner", svc._UserMessage(text, MORNING, sent))
@@ -569,6 +610,12 @@ def test_a_repeat_is_told_by_the_send_times(coach):
     # Again, without a send time: the newer copy counts, so no day is known of it.
     assert take("Too much?", MORNING - 5 * MINUTES)[-1] == ("Too much?", MORNING - 5 * MINUTES)
     assert take("Too much?", None)[2:] == [("Too much?", None)]
+
+
+def test_a_repeat_without_a_send_time_is_told_by_the_arrivals(coach):
+    for received, sent in ((MORNING, NIGHT), (MORNING + MINUTES, None)):
+        svc._take_message("runner", svc._UserMessage("Ran 8 km.", received, sent))
+    assert [m.sent for m in svc._user_messages["runner"]] == [None]  # one minute, not ten hours
 
 
 @pytest.mark.parametrize("endpoint", ENDPOINTS)

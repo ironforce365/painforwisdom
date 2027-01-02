@@ -116,8 +116,9 @@ and a fact counts whichever of the user's messages states it.
 Earlier messages (owner decision 2027-01-01) are kept only with the gate on, and only in the memory of the
 process (`agent/service.py:_user_messages`), each with the time it was sent and the time it was received, until a `/reset` or a
 restart, which drop the session too. A message is kept as its turn starts, so a turn that fails keeps it as
-well: a correction sent in it counts. Their order is that of the send times. The same text sent again within six hours takes the place of the first one,
-so a retry fills no room. A turn that reports another session id than the one it resumed drops the older
+well: a correction sent in it counts. Their order is that of the send times; a message without one
+stands before all that arrived after it. The same text sent again within six hours takes the place of
+the first one, so a retry fills no room. A turn that reports another session id than the one it resumed drops the older
 messages. A session the CLI no longer finds is not dropped: every turn fails until a `/reset` or a
 restart. Per user at most 21 messages of at most 6,000 bytes each (126,000 bytes). Never kept: coach
 replies, the outreach directive, the composed prompt, a message the crisis filter answered.
@@ -140,8 +141,9 @@ follows the same rule for its time words, also on a first turn. `sent_at` is opt
 | up to 48 hours old | used as it is. Telegram keeps an undelivered message 24 hours; the rest is for one that waits in the bot behind a backlog |
 | missing, without a zone, not ISO 8601, further ahead or older | no send time; a value that was there is logged as ignored |
 
-Without a send time the arrival gives the age and the order, but no day word of that message is ever
-repeated to the user later, not within two hours either. The facts in it stay usable. While such a message is
+Without a send time the arrival gives the age, and the message is ordered by its arrival against the
+arrival of the others, never against a send time. No day word of it is ever repeated to the user later,
+not within two hours either. The facts in it stay usable. While such a message is
 itself being answered its words stand, however late it came: a known limit. The bot sends no time for an
 edited message, because its words can be of the first text or of the last change.
 

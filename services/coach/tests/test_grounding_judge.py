@@ -930,6 +930,31 @@ def test_a_time_of_arrival_is_an_age_but_never_a_day(monkeypatch, received, labe
     assert gj._UNKNOWN_RULES not in _real_prompt(monkeypatch, [_late(received, received, n=11), _late(0)])
 
 
+@pytest.mark.parametrize("earlier, asked, newer", [
+    # (sent, received) in hours before the answer. Came in first, after the other was sent.
+    ((None, 0.02), (0.03, 0.01), False),
+    ((None, 9), (10, 8.9), False),  # the same after a backlog
+    ((0.03, 0.02), (None, 0.01), False),
+    ((None, 0.01), (0.03, 0.02), True),  # came in last: its turn gave up
+    ((0.03, 0.01), (None, 0.02), True),
+    ((None, 0.01), (None, 0.02), True),
+    ((None, 0.02), (None, 0.01), False),
+])
+def test_an_arrival_is_never_compared_with_a_send_time(monkeypatch, earlier, asked, newer):
+    sources = [_late(*earlier, n=11, text="I ran 19 km."), _late(*asked, text="Sorry, it was 21 km.")]
+    line = next(ln for ln in gj._fmt_sources(sources).split("\n") if ln.startswith("[M11]"))
+    assert ("sent AFTER the user_message" in line) is newer
+    assert (gj._LATER_RULES in _real_prompt(monkeypatch, sources)) is newer
+
+
+def test_the_judge_is_told_that_an_arrival_does_not_say_which_message_is_newer(monkeypatch):
+    """An edit above the correction sent after it, both delivered late: its age looks younger."""
+    sources = [_late(None, 0.2, n=11, text="I ran 19 km."), _late(9, 0.1, n=12, text="It was 21 km."), _late(0)]
+    prompt = _real_prompt(monkeypatch, sources)
+    assert prompt.index("received minutes ago") < prompt.index("sent 9 h ago")
+    assert prompt.count("Nor does that time say which message is newer: the order of the list does") == 1
+
+
 def test_without_a_send_time_the_words_of_the_message_being_answered_stand(monkeypatch):
     """The known limit: nothing tells that it waited."""
     assert gj._fmt_sources([_late(None, 9)]) == '[M0] (tier1,user_message) "I ran 18 km today."'

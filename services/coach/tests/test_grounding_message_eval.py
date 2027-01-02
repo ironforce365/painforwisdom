@@ -238,10 +238,19 @@ def test_conversation_cases_cover_every_type_and_expect_an_action_for_every_clai
     ("k28_two_old_messages_answered_together", "sent 12 h ago; its day is not certain, no time word of it holds now"),
     ("k29_message_without_a_send_time",
      "received 1 h ago, sent at an unknown time; its day is not certain, no time word of it holds now"),
+    ("k30_edit_received_after_the_correction_was_sent",
+     "received minutes ago, sent at an unknown time; its day is not certain, no time word of it holds now"),
+    ("k31_edit_and_correction_delivered_late_in_a_later_turn",
+     "sent 9 h ago; its day is not certain, no time word of it holds now"),
     ("k25_today_of_66_hours_ago", "sent about 3 days ago; its day is not certain, no time word of it holds now"),
 ])
 def test_the_judge_reads_the_age_a_case_gives_its_message(case, age):
     assert f"(tier1,earlier_user_message, {age}) " in _fmt_sources(_conversation_cases()[case]["sources"])
+
+
+def test_only_the_case_with_a_newer_message_marks_one_as_newer():
+    marked = [name for name, c in _conversation_cases().items() if "sent AFTER" in _fmt_sources(c["sources"])]
+    assert marked == ["k21_correction_sent_while_the_answered_message_waited"]
 
 
 @pytest.mark.parametrize("case, kind", [
