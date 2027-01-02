@@ -37,7 +37,7 @@ function outputEl(d, names) {
   const state = d.decision ?? 'unknown';
   return el('li', { class: 'in-output', 'data-testid': `inputs-output-${d.stage}`, 'data-state': state },
     icon({ skip: 'dash', use: 'tick' }[state] ?? 'warn'), el('strong', {}, d.content), el('span', {}, d.reason),
-    ...(d.source ? [el('span', { class: 'muted', 'data-testid': `inputs-chosen-${d.stage}` }, `Made from ${names(d.source)}.`)] : []),
+    ...(d.source ? [el('span', { class: 'muted', 'data-testid': `inputs-chosen-${d.stage}` }, `Made from ${[d.source].flat().map(names).join(', ')}.`)] : []),
     ...(d.complete || state === 'unknown' ? [] : [el('span', { class: 'muted', 'data-testid': `inputs-silent-${d.stage}` }, SILENT)]),
     ...(d.rejected.length ? [el('ul', { class: 'in-rejected', 'data-testid': `inputs-rejected-${d.stage}` },
       ...d.rejected.map((r) => el('li', {}, `${names(r.id)}: ${r.reason}`)))] : []));

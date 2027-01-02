@@ -56,7 +56,8 @@ def test_nothing_to_say_about_a_clean_text(tmp_path):  # [DT-P15]
 
 @pytest.mark.parametrize("text", ["On the Ridge of Ash Loop I slept.", "RIDGE OF ASH LOOP", "Ridgé  of\nAsh Loop.",
                                   "ridge-of-ash-loop", "#RidgeOfAshLoop", "ridge_of_ash_loop", "Ridge\u00ad of Ash Lo\u200bop",
-                                  "**Ridge** of *Ash* Loop"])
+                                  "**Ridge** of *Ash* Loop", "Ridge of&nbsp;Ash Loop", "Ridge&#32;of&amp;nbsp;Ash Loop",
+                                  "https://example.invalid/?q=Ridge%20of%20Ash%20Loop", "R&#105;dge of Ash L%6Fop"])
 def test_the_title_in_a_field(tmp_path, text):  # [DT-P15]
     assert _check(_run(tmp_path), body=text) == ([], ["body: contains the activity's title, “Ridge of Ash Loop”."])
 
@@ -71,6 +72,17 @@ def test_each_field_that_holds_a_private_name_is_named(tmp_path):  # [DT-P15]
     assert _check(rd, body="brannoc waited", tags=["hills", "Brannoc"], slug="to-val-d-ombre")[1] == [
         "body: contains a private name, “Brannoc”.", "tags: contains a private name, “Brannoc”.",
         "slug: contains a private name, “Väl d'Ombre”."]
+
+
+@pytest.mark.parametrize("text", ["V&auml;l waited", "V&#xE4;l waited", "V&amp;auml;l waited", "Va&#776;l waited",
+                                  "[there](https://example.invalid/V%C3%A4l)", "https://example.invalid/V%25C3%25A4l"])
+def test_a_private_name_written_with_escapes(tmp_path, text):  # [DT-P15]
+    assert _check(_run(tmp_path, terms=["Väl"]), body=text) == ([], ["body: contains a private name, “Väl”."])
+
+
+def test_a_name_that_holds_an_escape_is_found_as_written(tmp_path):
+    rd = _run(tmp_path, terms=["Brannoc &amp; Väl"])
+    assert _check(rd, body="Brannoc &amp; Väl waited")[1] == ["body: contains a private name, “Brannoc &amp; Väl”."]
 
 
 @pytest.mark.parametrize("text", ["Brannocs", "subBrannoc", "brannoc2"])

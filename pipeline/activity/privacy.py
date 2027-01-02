@@ -49,6 +49,13 @@ def _fold(text: str) -> str:
     return "".join(c for c in plain if not unicodedata.combining(c) and unicodedata.category(c) != "Cf")
 
 
+def _plain(text: str) -> str:
+    """The text as a reader gets it: HTML entities and percent escapes undone."""
+    for _ in range(3):  # escaped twice is still readable once rendered
+        text = unquote(html.unescape(text))
+    return text
+
+
 def _words(text: str) -> List[str]:
     return re.findall(r"[^\W_]+", _fold(text))
 
@@ -113,10 +120,8 @@ def _names(data: Mapping[str, Any], terms: Sequence[str]) -> Iterator[Tuple[str,
 
 
 def _link_text(text: str) -> str:
-    """The text as a browser would follow it: entities, percent escapes and Markdown's backslashes undone."""
-    for _ in range(3):  # escaped twice is still a link once rendered
-        text = unquote(html.unescape(text))
-    return _fold(re.sub(r"\\([!-/:-@\[-`{-~])", r"\1", text))
+    """The text as a browser would follow it: Markdown's backslashes undone too."""
+    return _fold(re.sub(r"\\([!-/:-@\[-`{-~])", r"\1", _plain(text)))
 
 
 def _host_forms(host: str) -> Iterable[str]:
@@ -194,16 +199,16 @@ def _name_warnings(data: Mapping[str, Any], terms: Sequence[str], fields: Mappin
     names = [(what, name, _term(name)) for what, name in _names(data, terms)]
     found = []
     for field, text in _field_texts(fields):
-        folded = _fold(text)
+        forms = {_fold(text), _fold(_plain(text))}  # as written too: a name may itself hold what looks like an escape
         found += [f"{field}: contains {what}, “{decisions.one_line(name)}”." for what, name, pattern in names
-                  if pattern and pattern.search(folded)]
+                  if pattern and any(pattern.search(form) for form in forms)]
     return found
 
 
 def _place_warnings(fields: Mapping[str, Any]) -> List[str]:
     found = []
     for field, text in _field_texts(fields):
-        plain = unquote(html.unescape(text))
+        plain = _plain(text)
         matches = (m for p in _COORDINATES for m in p.finditer(plain))
         found += [f"{field}: contains what looks like coordinates, “{decisions.one_line(m.group(0))}”." for m in matches]
     place = decisions.one_line(" ".join(_texts(fields.get("location"))))

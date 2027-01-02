@@ -71,6 +71,18 @@ test.describe('the Inputs section', () => {
     await expect(t(page, 'inputs-missing-C2')).toHaveText('Missing: download failed: 404');
   });
 
+  for (const [what, source, text] of [
+    ['one clip', ['M1'], 'Made from M1 (M1.mp4).'],
+    ['clips joined', ['M1', 'M2'], 'Made from M1 (M1.mp4), M2 (M2.jpg).'],
+    ['a part of the video', 'V1', 'Made from V1.'],
+  ]) {
+    test(`[DT-D13] a Short made from ${what} names its source`, async ({ page }) => {
+      patch(file(ALONE, 'decisions', 'youtube_metadata.json'), { decision: 'use', source, rejected: [] });
+      await open(page, ALONE, 'inputs');
+      await expect(t(page, 'inputs-made').getByTestId('inputs-chosen-youtube_metadata')).toHaveText(text);
+    });
+  }
+
   test('[DT-D12] the text of an activity is shown as text, never as markup', async ({ page }) => {
     await open(page, ALONE, 'inputs');
     await expect(t(page, 'inputs-text-N1')).toContainText('<b data-injected>');
