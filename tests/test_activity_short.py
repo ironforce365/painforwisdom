@@ -336,13 +336,39 @@ def test_a_failed_build_is_a_skip_and_takes_an_earlier_attempt_with_it(run, llm,
     _no_short(state)
 
 
-def test_a_published_short_survives_a_later_skip(run, llm):
-    llm.replies = [_reply("M1"), _reply(None, reason="nothing")]
+def test_a_rerun_with_another_source_takes_its_own_text(run, llm, built):
+    llm.replies = [_reply("M1", title="first thought"), _reply("M3", title="second thought", description="another clip")]
+    state = _both(run())
+    run_dir = Path(state["run_dir"])
+    edited = package.read(run_dir, "youtube")
+    package.write(run_dir, {**edited, "fields": {**edited["fields"], "title": "edited for M1"}})
+    _both(state)
+    pkg = package.read(run_dir, "youtube")
+    assert built == [["M1"], ["M3"]] and _decision(state)["source"] == ["M3"]
+    assert pkg["fields"]["title"] == "second thought" and pkg["fields"]["description"].startswith("another clip")
+
+
+@pytest.mark.parametrize("status", ["published", "publishing"])
+@pytest.mark.parametrize("verdict", ["PASS", "FAIL"])
+def test_a_rerun_leaves_a_held_short_with_its_own_clip_and_text(run, llm, built, status, verdict):
+    llm.replies = [_reply("M1"), _reply("M3", title="another thought")]
+    state = _both(run())
+    run_dir = Path(state["run_dir"])
+    package.write(run_dir, {**package.read(run_dir, "youtube"), "status": status, "result": {"id": "7", "url": "u"}})
+    files = [package.package_path(run_dir, "youtube"), short.file_for(run_dir), run_dir / "youtube-upload" / "metadata.json"]
+    before = [p.read_bytes() for p in files]
+    _both({**state, "validator_verdict": verdict})
+    assert [p.read_bytes() for p in files] == before and built == [["M1"]] and len(llm.calls) == 1
+    assert verdict == "FAIL" or _decision(state)["source"] == ["M1"]
+
+
+def test_a_rerun_after_publishing_still_reports_the_link(run, llm):
+    llm.replies = [_reply("M1")]
     state = _both(run())
     run_dir = Path(state["run_dir"])
     package.write(run_dir, {**package.read(run_dir, "youtube"), "status": "published", "result": {"id": "7", "url": "u"}})
     _both(state)
-    assert package.read(run_dir, "youtube")["status"] == "published" and short.file_for(run_dir).is_file()
+    assert (state["youtube_video_id"], state["youtube_url"], state["youtube_skipped"]) == ("7", "u", False)
 
 
 def test_a_failed_verdict_skips_both_nodes(run, llm):

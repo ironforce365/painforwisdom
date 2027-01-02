@@ -41,11 +41,19 @@ def skip_reason(state: State) -> Optional[str]:
     return None if video and Path(video).is_file() else "no video"
 
 
-def drop_stale(run_dir: Path) -> None:
-    """A skipped Short leaves no package and no file, also not the ones of an attempt before this one. What a publisher
-    holds or has published stays."""
+HELD = "the Short is published or being published, leaving it alone"
+
+
+def _held(run_dir: Path) -> bool:
+    """A publisher holds the package or has published it: its text and its file belong together and stay."""
     existing = publish_package.read(run_dir, "youtube")
-    if existing and existing["status"] in {"published", "publishing"}:
+    return bool(existing) and existing["status"] in {"published", "publishing"}
+
+
+def drop_stale(run_dir: Path) -> None:
+    """Remove the package and files of an attempt before this one: a skip leaves none, and a new choice must not meet the
+    text of the old one (`kept_on_replay` would keep it). What is held stays."""
+    if _held(run_dir):
         return
     for path in (publish_package.package_path(run_dir, "youtube"), short.file_for(run_dir),
                  run_dir / "youtube-upload" / "metadata.json"):
@@ -208,6 +216,12 @@ def _activity_short(state: State, data: Dict[str, Any], t0: float) -> Dict[str, 
     if state.get("validator_verdict") == "FAIL":
         decisions.record_skip(run_dir, stage, content, "validator FAIL", data)
         return _skip(state, t0, "validator FAIL")
+    if _held(run_dir):  # another choice would put another clip behind a text that is online, or about to be
+        append_metric(run_telemetry_path(state["run_dir"]), "youtube-metadata", duration_s=round(time.time() - t0, 2),
+                      skipped=True, reason=HELD)
+        print(f"[youtube-metadata] {HELD}")
+        return {"youtube_metadata_path": str(run_dir / "youtube-upload" / "metadata.json"),
+                "short_video_path": str(short.file_for(run_dir)), "youtube_skipped": False, "youtube_skip_reason": ""}
     config = load(current_profile())["youtube"]
     found, rejected = short.on_disk(run_dir, data, config["kind"])
     print(f"[youtube-metadata] candidates={len(found)} rejected={len(rejected)}")
@@ -222,6 +236,7 @@ def _activity_short(state: State, data: Dict[str, Any], t0: float) -> Dict[str, 
     usage["cost_usd"] = round(usage["cost_usd"], 6)
     video: Optional[Path] = None
     if chosen:
+        drop_stale(run_dir)
         try:
             video = short.build(run_dir, chosen)
         except short.ShortError as exc:
