@@ -17,6 +17,11 @@ eight steps at a time are eight calls, and sixteen for two calls per step.
 
 ``--dry-run`` only says how many calls a run makes. When the usage limit of the account is
 reached, the run stops and the round it happened in counts for no arm.
+
+A call that fails for another reason than the time limit (an overloaded API, a reply that is
+no JSON) says nothing about the time: its step is in no time figure. The pass marks that need
+it then say INCOMPLETE, never PASS. To fill the gap, run a few more steps into a second
+``--out`` file and give both files to ``--report``.
 """
 from __future__ import annotations
 
@@ -89,12 +94,19 @@ def _source(s: dict) -> Source:
 
 
 def drafts_of_records(paths: list[Path]) -> list[Draft]:
-    """TIMING: turn 2 of the run brief without planted claims. TALK: every later turn with them."""
+    """TIMING: turn 2 of the run brief without planted claims. TALK: every later turn with them.
+    A turn whose judge was cut is in: its draft is as slow as they come."""
     out: list[Draft] = []
+    lost = 0
     for path in paths:
         for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             row = json.loads(line)
-            if row["turn"] == 1 or not row.get("draft") or not parse_draft(row["draft"])[0]:
+            if row["turn"] == 1:
+                continue
+            if not row.get("draft"):
+                lost += 1
+                continue
+            if not parse_draft(row["draft"])[0]:
                 continue
             if "judge_input" not in row:
                 raise SystemExit(f"{path}, line {n}: no judge_input; record it with this conversation_eval.py")
@@ -106,6 +118,8 @@ def drafts_of_records(paths: list[Path]) -> list[Draft]:
                 continue
             name = f"{path.name} line {n}: {row['conversation']}, turn {row['turn']}"
             out.append(Draft(part, name, row["draft"], [_source(s) for s in row["judge_input"]], expect))
+    if lost:
+        print(f"NOT IN THE SAMPLE: {lost} recorded turns have no draft, they failed before the gate")
     return out
 
 
@@ -223,10 +237,11 @@ def run(rounds: list[list[Draft]], arms: list[str], *, workers: int, temperature
                 if stop.is_set():
                     return rows, f"the usage limit was reached in round {n + 1} of {len(rounds)}; that round is dropped"
                 of_round += [{"round": n + 1, **row} for row in block]
-                if all(r["errors"] and not r["outcomes"] and not any(c["timeout"] for c in r["calls"]) for r in block):
+                if all(r["errors"] and not r["outcomes"] and not _cut(r) for r in block):
                     return rows, f"no call of a whole block worked ({block[0]['errors'][0]}); that round is dropped"
                 print(f"round {n + 1} of {len(rounds)}, {arm}: {len(block)} steps, "
-                      f"{sum(any(c['timeout'] for c in r['calls']) for r in block)} with a cut call", file=sys.stderr, flush=True)
+                      f"{sum(map(_cut, block))} with a cut call, {sum(map(_broken, block))} not measured",
+                      file=sys.stderr, flush=True)
             rows += of_round
             if out:
                 with out.open("a", encoding="utf-8") as f:
@@ -278,6 +293,27 @@ def _cut(row: dict) -> bool:
     return any(c["timeout"] for c in row["calls"])
 
 
+def _failed_otherwise(row: dict) -> int:
+    """Failed calls of the step that were not cut by the time limit."""
+    return len(row["errors"]) - sum(c["timeout"] for c in row["calls"])
+
+
+def _broken(row: dict) -> bool:
+    """Not a measured step: a call failed early, so its time is not that of a judgement. A step
+    with a cut call is measured whatever the other call did: the user waited for the limit."""
+    return _failed_otherwise(row) > 0 and not _cut(row)
+
+
+def _judged_too_little(rows: list[dict], repeat: int) -> bool:
+    """A claim with a known outcome got one in fewer than ``repeat`` runs: a right answer that
+    nobody gave must not count as one."""
+    seen: dict[tuple[str, str], int] = {}
+    for r in rows:
+        for cid in r["expect"]:
+            seen[r["draft"], cid] = seen.get((r["draft"], cid), 0) + (cid in r["outcomes"])
+    return not seen or min(seen.values()) < repeat
+
+
 def _tokens(rows: list[dict], key: str) -> str:
     """Per judge step, both calls together. A cut call reports none, so its step is not in it."""
     sums = [sum(c[key] for c in r["calls"]) for r in rows if r["calls"] and all(key in c for c in r["calls"])]
@@ -290,10 +326,18 @@ def _rejected_with_a_source(rows: list[dict], kind: str) -> str:
     return f"{len(odd)} of {len(of_kind)}, {odd.count(me.ASSERT)} asserted"
 
 
-def format_report(rows: list[dict], arms: list[str], *, steps: int) -> tuple[str, bool]:
-    """The table, what went wrong, and the pass marks: (text, all marks of (a) passed)."""
+PASS, FAIL, INCOMPLETE = "PASS", "FAIL", "INCOMPLETE"
+
+
+def _mark(failed: bool, complete: bool) -> str:
+    return FAIL if failed else PASS if complete else INCOMPLETE
+
+
+def format_report(rows: list[dict], arms: list[str], *, steps: int, repeat: int) -> tuple[str, str]:
+    """The table, what went wrong, and the pass marks: (text, the worst mark of (a))."""
     by_arm = {arm: [r for r in rows if r["arm"] == arm] for arm in arms}
-    timing = {arm: [r for r in mine if r["part"] == TIMING] for arm, mine in by_arm.items()}
+    asked = {arm: [r for r in mine if r["part"] == TIMING] for arm, mine in by_arm.items()}
+    timing = {arm: [r for r in mine if not _broken(r)] for arm, mine in asked.items()}
     lines: list[tuple[str, list[str]]] = []
 
     def line(title, cell, of=by_arm):
@@ -302,7 +346,8 @@ def format_report(rows: list[dict], arms: list[str], *, steps: int) -> tuple[str
     def of_times(figure):
         return lambda mine: f"{figure([r['s'] for r in mine]):.1f} s" if mine else "-"
 
-    line("judge steps", lambda mine: str(len(mine)), timing)
+    line("judge steps measured", lambda mine: str(len(mine)), timing)
+    line("steps not measured: a call failed otherwise", lambda mine: str(sum(map(_broken, mine))), asked)
     line("median of the step", of_times(statistics.median), timing)
     line("95th percentile of the step", of_times(percentile_95), timing)
     line("longest step", of_times(max), timing)
@@ -320,14 +365,13 @@ def format_report(rows: list[dict], arms: list[str], *, steps: int) -> tuple[str
         line(f"wrong assertions: {part}", lambda mine: str(len(wrong_assertions(mine))), of_part)
         line(f"wrong demotions: {part}", lambda mine: str(len(wrong_demotions(mine))), of_part)
     line("all parts: steps with a cut call", lambda mine: str(sum(map(_cut, mine))))
-    line("all parts: calls that failed otherwise", lambda mine: str(sum(
-        len(r["errors"]) - sum(c["timeout"] for c in r["calls"]) for r in mine)))
+    line("all parts: calls that failed otherwise", lambda mine: str(sum(map(_failed_otherwise, mine))))
     line("facts with grounded=false and a source", lambda mine: _rejected_with_a_source(mine, "fact"))
     line("general claims with grounded=false and a source", lambda mine: _rejected_with_a_source(mine, "conceptual"))
 
     out = ["| | " + " | ".join(ARMS[a].title for a in arms) + " |", "|---" * (len(arms) + 1) + "|"]
     out += [f"| {title} | " + " | ".join(cells) + " |" for title, cells in lines]
-    out += ["", "A cut call counts with the time at which it was cut. The first nine rows are the "
+    out += ["", "A cut call counts with the time at which it was cut. The first ten rows are the "
             f"{TIMING}. Agreement compares what the gate does with a claim, over every pair of runs on the "
             "same draft; for the current code it is the agreement with itself.", "", "WRONG OUTCOMES, by claim"]
     found = {}
@@ -340,23 +384,29 @@ def format_report(rows: list[dict], arms: list[str], *, steps: int) -> tuple[str
     errors = [f"- {arm}, {r['draft']}: {e}" for arm in arms for r in by_arm[arm] for e in r["errors"]]
     out += ["", f"FAILED CALLS ({len(errors)}, the first 20)", *(errors[:20] or ["(none)"])]
 
-    passed = True
+    worst = INCOMPLETE  # without the split arm there is nothing to pass
     out += ["", "PASS MARKS"]
     for arm in arms:
         mine, late = timing[arm], [r for r in by_arm[arm] if LATE_CASES.match(r["draft"])]
-        p95 = percentile_95([r["s"] for r in mine]) if mine else None
+        enough = 0 < steps <= len(mine)
+        both_parts = {FIXED, TALK} <= {r["part"] for r in by_arm[arm]}
         marks = [
-            (f"no timeout in {steps} steps", len(mine) >= steps and not any(map(_cut, mine))),
-            (f"95th percentile under {LIMIT_S:.0f} s", p95 is not None and p95 < LIMIT_S),
-            ("0 wrong assertions", any(r["expect"] for r in by_arm[arm]) and not wrong_assertions(by_arm[arm])),
+            (f"no timeout in {steps} steps", _mark(any(map(_cut, mine)), enough)),
+            (f"95th percentile under {LIMIT_S:.0f} s",
+             _mark(bool(mine) and percentile_95([r["s"] for r in mine]) >= LIMIT_S, enough)),
+            ("0 wrong assertions", _mark(bool(wrong_assertions(by_arm[arm])),
+                                         both_parts and not _judged_too_little(by_arm[arm], repeat))),
             ("k27 to k31 without a false accept or a false demotion",
-             len({r["draft"] for r in late}) == 5 and not any(r["errors"] for r in late)
-             and not wrong_assertions(late) and not wrong_demotions(late)),
+             _mark(bool(wrong_assertions(late) or wrong_demotions(late)),
+                   len({r["draft"] for r in late}) == 5 and not _judged_too_little(late, repeat))),
         ]
-        out += [f"- {ARMS[arm].title}: {what}: {'PASS' if ok else 'FAIL'}" for what, ok in marks]
+        out += [f"- {ARMS[arm].title}: {what}: {mark}" for what, mark in marks]
         if arm == "split":
-            passed = all(ok for _, ok in marks)
-    return "\n".join(out), passed
+            worst = next(m for m in (FAIL, INCOMPLETE, PASS) if m in {mark for _, mark in marks})
+    if any(x.endswith(INCOMPLETE) for x in out):
+        out += ["", "INCOMPLETE: nothing measured breaks the mark, but fewer than "
+                f"{steps} steps were measured, or a claim with a known outcome was judged in fewer than {repeat} runs."]
+    return "\n".join(out), worst
 
 
 def _main() -> int:
@@ -370,13 +420,13 @@ def _main() -> int:
     ap.add_argument("--workers", type=int, default=8, help="judge steps at a time")
     ap.add_argument("--temperature", type=int, default=5)
     ap.add_argument("--out", type=Path, metavar="FILE", help="write every step as a JSON line; a new file per run")
-    ap.add_argument("--report", type=Path, metavar="FILE", help="only print the table of a saved --out file")
+    ap.add_argument("--report", type=Path, nargs="+", metavar="FILE", help="only print the table of saved --out files")
     ap.add_argument("--dry-run", action="store_true", help="only say how many judge calls the run makes")
     args = ap.parse_args()
     logging.getLogger("coach.perf").setLevel(logging.WARNING)
     logging.getLogger("eval.grounding").setLevel(logging.ERROR)
     if args.report:
-        rows, why = [json.loads(x) for x in args.report.read_text(encoding="utf-8").splitlines()], ""
+        rows, why = [json.loads(x) for f in args.report for x in f.read_text(encoding="utf-8").splitlines()], ""
     else:
         for name in ("COACH_LLM_EFFORT", "COACH_LLM_TIMEOUT_S"):
             if os.environ.get(name):
@@ -398,9 +448,10 @@ def _main() -> int:
         print(f"\nSTOPPED: {why}")
     if not rows:
         return 2
-    text, passed = format_report(rows, [a for a in args.arms if any(r["arm"] == a for r in rows)], steps=args.steps)
+    text, worst = format_report(rows, [a for a in args.arms if any(r["arm"] == a for r in rows)],
+                                steps=args.steps, repeat=args.repeat)
     print(f"\n{text}")
-    return 2 if why else 0 if passed else 1
+    return 2 if why else {PASS: 0, FAIL: 1, INCOMPLETE: 2}[worst]
 
 
 if __name__ == "__main__":

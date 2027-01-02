@@ -189,10 +189,22 @@ def _record_gate() -> None:
             unjudged.update(getattr(out, "unjudged", ()))
             return out
 
-        result = real(draft, sources, judge_fn=judge, rewrite_fn=rewrite, **kw)
+        result = None
+        try:
+            result = real(draft, sources, judge_fn=judge, rewrite_fn=rewrite, **kw)
+        except Exception:
+            # The judge gave no verdicts at all, or the gate broke: every tagged claim is left out.
+            # Recorded all the same: a draft that is too slow to judge is the one judge_timing needs.
+            unjudged.update(c.id for c in judged)
+            raise
+        finally:
+            write_record(draft, sources, kw["user_id"], judged, unjudged, rewritten, result)
+        return result
+
+    def write_record(draft, sources, user_id, judged, unjudged, rewritten, result):
         # The claims as the judge got them: the gate renames a repeated id, and older code let
         # two claims share one, so the decisions are taken in order and never looked up by id.
-        decisions = iter(result.decisions)
+        decisions = iter(result.decisions if result else ())
         kinds = {s.id: s.kind for s in sources}
         claims = []
         for c in judged:
@@ -210,14 +222,13 @@ def _record_gate() -> None:
             claims.append(row)
         # One write: the topic guard logs from another thread at the same time.
         sys.stdout.write("\n" + _RECORD + json.dumps({
-            "session": agent.service._sessions.get(kw["user_id"]),
+            "session": agent.service._sessions.get(user_id),
             "sources": [[s.id, s.kind, len(s.text)] for s in sources],
             "judge_input": [asdict(s) for s in sources],
             "draft": draft,
             "claims": claims,
         }, default=lambda time: time.isoformat()) + "\n")
         sys.stdout.flush()
-        return result
 
     integration.run_gate = run_gate
 

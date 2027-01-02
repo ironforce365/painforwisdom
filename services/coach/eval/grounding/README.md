@@ -387,7 +387,7 @@ It also prints the times and the judge prompt per turn, and `--records` keeps ev
 with the draft, all the judge returned for it (type, grounded, by which sources, reason),
 the rule of `decide` that demoted it and whether the judge or the rewriter wrote the
 question. Each record also holds the sources as the judge got them (`judge_input`), which
-`judge_timing` needs. The summary counts the demotions by rule, and the judge steps, judge calls,
+`judge_timing` needs, also when the judge was cut. The summary counts the demotions by rule, and the judge steps, judge calls,
 rewrite calls, claims left out and replies sent unchecked. A claim whose judge call failed is `left out`
 and in no other count. To compare with an older coach, copy both files
 into its export; `--other NAME DIR` adds one more version as a column of its own:
@@ -412,17 +412,21 @@ Judges fixed drafts again with three arms: `current` (one call), `split` (two ca
 and `low` (one call at `--effort low`). No coach model and no rewriter. The drafts are those of
 `conversation_eval --records`: for the time the turn after the run brief without planted claims
 (`--steps 240`, `--workers 8` at a time), for the accuracy every later turn with them, and the case files.
-It prints one table, every wrong outcome with its case, and a PASS or FAIL for each pass mark. Exit code:
-0 when `split` passes all, 1 when not, 2 when the run was stopped.
+It prints one table, every wrong outcome with its case, and PASS, FAIL or INCOMPLETE for each pass mark.
+Exit code: 0 when `split` passes all, 1 when it fails one, 2 when the run was stopped or is incomplete.
 
 - The whole run makes about 1,560 judge calls. `--dry-run` says how many, `--arms` leaves an arm out.
 - The arms take turns in blocks of 24 steps, one arm at a time. Eight steps at a time are sixteen calls
   for `split`.
 - A cut call counts with the time at which it was cut. Its claims are in no accuracy figure.
+- A call that failed for another reason (overload, a reply that is no JSON) ends early, so its step is in no
+  time figure and has its own row. A mark that then has fewer than `--steps` measured steps, or a claim
+  judged in fewer than `--repeat` runs, is INCOMPLETE. To fill the gap, run a few steps into a second
+  `--out` file and give both to `--report`.
 - "Agreement" of `current` is with its own other runs: the judge does not always agree with itself, so
   read the other arms against that figure and not against 100%.
 - When the usage limit of the account is reached the run stops, and the round it was in counts for no
-  arm. `--report steps.jsonl` prints the table of a saved run again.
+  arm. `--report steps.jsonl` prints the table of saved runs again.
 - It sets no effort for `current` and `split`, so they run at the default of the host.
 
 ## Run the tests (offline, monkeypatched LLM)

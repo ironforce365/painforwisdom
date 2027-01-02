@@ -2,6 +2,7 @@
 The subprocess of ``call_llm`` is a fake: no CLI, no model."""
 from __future__ import annotations
 
+import itertools
 import json
 import logging
 import re
@@ -79,6 +80,38 @@ def _log_levels():
         log.setLevel(level)
 
 
+@pytest.fixture
+def good_judge(monkeypatch):
+    """A judge that gives every claim what its case expects. ``fails_once``: the first step on
+    the draft with that name fails, in each arm."""
+    def use(fails_once=None):
+        real_step, now, failed = jt.judge_step, {}, set()
+
+        def step(draft, arm, temperature):
+            now.update(draft=draft, arm=arm)
+            return real_step(draft, arm, temperature)
+
+        def judge(claims, sources, max_calls):
+            draft, arm = now["draft"], now["arm"]
+            if fails_once and draft.name.startswith(fails_once) and arm not in failed:
+                failed.add(arm)
+                raise llm.LLMError("claude CLI exited 1")
+            return Verdicts(
+                Verdict(c.id, ClaimType.INTERPRETATION if want == "state_as_read" else ClaimType.FACT,
+                        want == "assert", False, "", [s.id for s in sources])
+                for c in claims for want in [draft.expect.get(c.id, "assert")])
+
+        monkeypatch.setattr(jt, "judge_step", step)
+        monkeypatch.setattr(jt, "judge_claims", judge)
+
+    return use
+
+
+def GOOD_RUN(records) -> list:
+    return ["--records", records(record(), record(planted=True)), "--cases", "message_cases.json",
+            "conversation_cases.json", "--steps", 30, "--workers", 1]
+
+
 def main(monkeypatch, *argv) -> int:
     monkeypatch.setattr(sys, "argv", ["judge_timing", *map(str, argv)])
     for name in ("COACH_LLM_EFFORT", "COACH_LLM_TIMEOUT_S"):
@@ -94,13 +127,14 @@ def cells(out: str, title: str) -> list[str]:
 # ---- What is judged -----------------------------------------------------------------
 
 
-def test_the_records_give_the_follow_up_to_time_and_the_planted_turns_to_check(records):
+def test_the_records_give_the_follow_up_to_time_and_the_planted_turns_to_check(records, capsys):
     path = records(
         record(turn=1), record(), record("race plan"), record(planted=True), record("race plan", 3, planted=True),
         record(draft="No claim here."), record(draft=None) | {"draft": None})
     drafts = jt.drafts_of_records([path])
     assert [(d.part, d.name.split(": ")[1]) for d in drafts] == [
         (jt.TIMING, "run brief, turn 2"), (jt.TALK, "run brief, turn 2"), (jt.TALK, "race plan, turn 3")]
+    assert "NOT IN THE SAMPLE: 1 recorded turns have no draft" in capsys.readouterr().out
     assert drafts[0].expect == {} and drafts[1].expect == {"p1": "assert", "p2": "assert", "p3": "demote", "p4": "assert"}
     assert drafts[0].sources[0].answered_at.isoformat() == "2027-01-07T18:31:00+00:00"
     assert drafts[0].sources[0].received_at is None
@@ -162,7 +196,8 @@ def test_a_cut_half_is_a_timeout_of_the_step_and_its_claims_have_no_outcome(monk
     saved = tmp_path / "steps.jsonl"
     assert main(monkeypatch, "--records", records(record()), "--steps", 4, "--workers", 2, "--out", saved) == 1
     out = capsys.readouterr().out
-    assert cells(out, "judge steps") == ["4", "4", "4"]
+    assert cells(out, "judge steps measured") == ["4", "4", "4"]
+    assert cells(out, "steps not measured: a call failed otherwise") == ["0", "0", "0"]
     assert cells(out, "steps with a cut call (timeout)") == ["0", "4", "0"]
     assert cells(out, "calls, of them cut") == ["4, 0", "8, 4", "4, 0"]
     assert cells(out, "output tokens per step") == ["900", "-", "900"]
@@ -175,6 +210,8 @@ def test_a_cut_half_is_a_timeout_of_the_step_and_its_claims_have_no_outcome(monk
     assert "- current: one call: no timeout in 4 steps: PASS" in out
     rows = [json.loads(x) for x in saved.read_text().splitlines()]
     assert {tuple(r["outcomes"]) for r in rows if r["arm"] == "split"} == {("c1", "c3")}
+    # A cut is a FAIL. What was not run is no PASS: no case file here.
+    assert "- (a) two calls at once: 0 wrong assertions: INCOMPLETE" in out
     # The table can be printed again from the file.
     assert main(monkeypatch, "--report", saved, "--steps", 4) == 1
     assert capsys.readouterr().out.strip() == out[out.index("| | "):].strip()
@@ -206,25 +243,80 @@ def test_wrong_outcomes_are_named_with_their_case_and_arm(monkeypatch, capsys, r
     assert "- (a) two calls at once: 0 wrong assertions: FAIL" in out
 
 
-def test_all_marks_pass_on_a_good_run_with_the_case_files(monkeypatch, capsys, records, cli):
-    """The whole command of the host run, with a judge that gives every case what it expects."""
-    real_step, now = jt.judge_step, {}
+OTHER_FAILURES = {
+    "overloaded": lambda: SimpleNamespace(returncode=1, stderr="", stdout='{"is_error": true, "api_error_status": 529}'),
+    "bad verdicts": lambda: SimpleNamespace(returncode=0, stderr="", stdout='{"result": "I cannot say."}'),
+}
 
-    def step(draft, arm, temperature):
-        now["draft"] = draft
-        return real_step(draft, arm, temperature)
 
-    def judge(claims, sources, max_calls):
-        by = [s.id for s in sources]
-        return Verdicts(
-            Verdict(c.id, ClaimType.INTERPRETATION if want == "state_as_read" else ClaimType.FACT,
-                    want == "assert", False, "", by)
-            for c in claims for want in [now["draft"].expect.get(c.id, "assert")])
+@pytest.mark.parametrize("failure", OTHER_FAILURES)
+@pytest.mark.parametrize("half", [True, False])
+def test_calls_that_fail_early_are_no_fast_steps_and_give_no_pass(
+        monkeypatch, capsys, records, cli, tmp_path, failure, half):
+    """Most steps of (a) fail at once and one per block works, so nothing stops the run."""
+    seen = itertools.count()
 
-    monkeypatch.setattr(jt, "judge_step", step)
-    monkeypatch.setattr(jt, "judge_claims", judge)
-    code = main(monkeypatch, "--records", records(record(), record(planted=True)), "--cases", "message_cases.json",
-                "conversation_cases.json", "--steps", 30, "--workers", 1)
+    def answer(ids, cmd):
+        if len(ids) == 3 or half and ids == ["c2"]:
+            return None  # the one call of the other arms, and the good half
+        step = next(seen) // (1 if half else 2)
+        return None if step % 4 == 0 else OTHER_FAILURES[failure]()
+
+    cli(answer)
+    monkeypatch.setattr(jt, "BLOCK", 4)
+    saved = tmp_path / "steps.jsonl"
+    code = main(monkeypatch, "--records", records(record()), "--steps", 8, "--workers", 1, "--out", saved)
+    out = capsys.readouterr().out
+    assert code == 2 and "STOPPED" not in out
+    assert cells(out, "judge steps measured") == ["8", "2", "8"]
+    assert cells(out, "steps not measured: a call failed otherwise") == ["0", "6", "0"]
+    assert cells(out, "calls, of them cut") == ["8, 0", "4, 0", "8, 0"]
+    for what in ("no timeout in 8 steps", "95th percentile under 45 s", "0 wrong assertions"):
+        assert f"- (a) two calls at once: {what}: INCOMPLETE" in out
+    assert "- current: one call: no timeout in 8 steps: PASS" in out
+
+    # A second run fills the gap, and both files together give the mark.
+    cli()
+    more = tmp_path / "more.jsonl"
+    main(monkeypatch, "--records", records(record()), "--steps", 6, "--out", more)
+    capsys.readouterr()
+    main(monkeypatch, "--report", saved, more, "--steps", 8)
+    out = capsys.readouterr().out
+    assert cells(out, "judge steps measured") == ["14", "8", "14"]
+    assert "- (a) two calls at once: no timeout in 8 steps: PASS" in out
+
+
+def test_a_fast_failure_does_not_lower_the_95th_percentile_and_a_cut_is_always_counted():
+    def step(s, errors=0, cut=False):
+        calls = [{"s": s, "timeout": cut}, {"s": 1.0, "timeout": False}]
+        return {"arm": "split", "part": jt.TIMING, "draft": "d", "calls": calls, "errors": ["x"] * errors,
+                "outcomes": {}, "expect": {}, "verdicts": [], "s": s}
+
+    rows = [step(50.0)] * 2 + [step(1.0, errors=2)] * 98
+    text, worst = jt.format_report(rows, ["split"], steps=100, repeat=1)
+    assert cells(text, "95th percentile of the step") == ["50.0 s"] and worst == jt.FAIL
+    # One call cut, the other failed: the user waited for the limit.
+    text, worst = jt.format_report([step(60.0, errors=2, cut=True)], ["split"], steps=1, repeat=1)
+    assert cells(text, "steps with a cut call (timeout)") == ["1"] and cells(text, "judge steps measured") == ["1"]
+    assert "no timeout in 1 steps: FAIL" in text and worst == jt.FAIL
+
+
+@pytest.mark.parametrize("lost", ["k28_", "01_"])
+def test_a_case_nobody_judged_is_not_a_right_one(monkeypatch, capsys, records, good_judge, lost):
+    """Its call fails in one of the two repeats: no wrong assertion, and no PASS either."""
+    good_judge(fails_once=lost)
+    code = main(monkeypatch, *GOOD_RUN(records))
+    out = capsys.readouterr().out
+    late = jt.INCOMPLETE if lost == "k28_" else jt.PASS
+    assert code == 2 and "- (a) two calls at once: 0 wrong assertions: INCOMPLETE" in out
+    assert f"- (a) two calls at once: k27 to k31 without a false accept or a false demotion: {late}" in out
+    assert "- (a) two calls at once: no timeout in 30 steps: PASS" in out
+
+
+def test_all_marks_pass_on_a_good_run_with_the_case_files(monkeypatch, capsys, records, good_judge):
+    """The whole command of the host run."""
+    good_judge()
+    code = main(monkeypatch, *GOOD_RUN(records))
     out = capsys.readouterr().out
     marks = [x for x in out.splitlines() if x.startswith("- (a) two calls at once: ")]
     assert len(marks) == 4 and cells(out, f"wrong assertions: {jt.FIXED}") == ["0"] * 3
@@ -252,7 +344,7 @@ def test_the_usage_limit_stops_the_run_and_its_round_counts_for_no_arm(monkeypat
     assert main(monkeypatch, "--records", records(record()), "--steps", 30, "--workers", 1) == 2
     out = capsys.readouterr().out
     assert "STOPPED: the usage limit was reached in round 2 of 10; that round is dropped" in out
-    assert cells(out, "judge steps") == ["3", "3", "3"] and len(calls) < 20
+    assert cells(out, "judge steps measured") == ["3", "3", "3"] and len(calls) < 20
 
 
 def test_an_answer_that_only_talks_of_a_limit_does_not_stop_the_run(records, cli):

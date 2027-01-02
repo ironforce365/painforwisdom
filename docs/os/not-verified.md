@@ -540,6 +540,17 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
     step 3 is strict and fails on it, so that one is for the lead to decide.
   - Step 3 misses a mark on (a) and passes all on (b), and (b) agrees with `current` at least as often as (a): the choice is reversed (decision of 2027-01-01). Both
     miss: neither is a fix; take the figures to the client.
+  - `INCOMPLETE` in step 3 is no PASS and no verdict on (a): nothing measured breaks the mark, but calls failed for another reason
+    than the time limit (overload, 5xx, a reply that is no JSON), so too few steps were measured or a claim was not judged in every
+    repeat. Such a step is in no time figure. Few of them: fill the gap with a small second run and read both files together, about
+    200 judge calls. Many: run step 3 again at another hour.
+    ```bash
+    python3 -m eval.grounding.judge_timing --records "$OUT/b.jsonl" "$OUT/a.jsonl" --steps 24 --repeat 1 \
+      --cases message_cases.json conversation_cases.json --arms split --out "$OUT/more.jsonl"
+    python3 -m eval.grounding.judge_timing --report "$OUT/steps.jsonl" "$OUT/more.jsonl"
+    ```
+  - `NOT IN THE SAMPLE: N recorded turns` at the start of step 3: those turns failed before the gate. A turn whose judge was cut is in
+    the sample. With more than one or two missing, run steps 1 and 2 again.
   - Read the wrong demotions of `split` against those of `current` for claims that refer to the one before them ("That was ..."): in
     the split the judge may not see that one.
   - Write down the rows "grounded=false and a source" of step 3 for facts and for general claims (known limit below).

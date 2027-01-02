@@ -151,6 +151,8 @@ def test_a_turn_whose_judge_was_cut_says_so_and_its_call_counts_in_the_times(fak
     rows = ce.converse(ce.tt.COACH_DIR, "race plan")
     assert len(rows) == 2 and "JUDGE FAILED" in rows[1]["status"] and "session" not in rows[1]["status"]
     assert [c["timeout"] for c in rows[1]["judge_calls"]] == [True, True]
+    assert {c["action"] for c in rows[1]["claims"]} == {ce.LEFT_OUT} and len(rows[1]["claims"]) == 4
+    assert ce.own_claims(rows[1]) == ce.planted_claims(rows[1]) == []
     rows[1]["judge_calls"][0]["s"] = 60.1
     line = next(x for x in ce.format_summary({"after": rows}).splitlines() if x.startswith("| 2 | after |"))
     assert "| 0 of 1 |" in line and line.count("60.1") == 2
@@ -206,6 +208,23 @@ def test_a_record_is_judged_again_with_the_same_sources(fake_agent, tmp_path):
         assert [[s.id, s.kind, len(s.text)] for s in d.sources] == row["sources"]
         shown = _fmt_sources(d.sources)
         assert "sent minutes ago" in shown and "NOW: " in shown
+
+
+@pytest.mark.parametrize("planted", [True, False])
+def test_the_draft_of_a_turn_whose_judge_was_cut_is_in_the_sample_of_judge_timing(
+        fake_agent, tmp_path, capsys, planted):
+    """It is the slowest kind of draft: without it every arm would look faster."""
+    from eval.grounding import judge_timing as jt
+
+    fake_agent(judge_times_out_on=2, **({} if planted else {"no_planted": True}))
+    rows = ce.converse(ce.tt.COACH_DIR, "run brief")
+    assert "JUDGE FAILED" in rows[1]["status"]
+    path = tmp_path / "r.jsonl"
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    (draft,) = jt.drafts_of_records([path])
+    assert draft.part == (jt.TALK if planted else jt.TIMING) and "You own a boat." in draft.text
+    assert [[s.id, s.kind, len(s.text)] for s in draft.sources] == rows[1]["sources"]
+    assert "NOT IN THE SAMPLE" not in capsys.readouterr().out
 
 
 def test_a_process_that_dies_at_start_is_a_failed_conversation(monkeypatch):
