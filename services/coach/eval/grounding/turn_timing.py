@@ -27,6 +27,7 @@ import sys
 import tempfile
 import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 COACH_DIR = Path(__file__).resolve().parents[2]
@@ -257,7 +258,7 @@ def running_agent(coach_dir: Path, command=None):
 
 
 def ask(agent: Agent, user_id: str, text: str = MESSAGE) -> tuple[dict, float]:
-    """Send the question; ``(last line of the stream, seconds until it came)``."""
+    """Send the question as a message sent now, which is what the bot does; ``(last line of the stream, seconds until it came)``."""
     import httpx
 
     last: dict = {}
@@ -265,7 +266,9 @@ def ask(agent: Agent, user_id: str, text: str = MESSAGE) -> tuple[dict, float]:
     with httpx.stream(
         "POST", f"{agent.url}/turn/stream", timeout=READ_TIMEOUT_S, trust_env=False,
         headers={"Authorization": f"Bearer {agent.token}"},
-        json={"user_id": user_id, "text": text, "channel": "test"},
+        # An agent from before the field ignores it.
+        json={"user_id": user_id, "text": text, "channel": "test",
+              "sent_at": datetime.now(timezone.utc).isoformat()},
     ) as r:
         r.raise_for_status()
         for line in r.iter_lines():

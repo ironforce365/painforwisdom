@@ -81,7 +81,8 @@ warrants, and makes the gate enforce the split:
 - **Earlier messages (`M11`, `M12`, ..., kind `earlier_user_message`, tier 1;
   owner decision 2027-01-01):** the raw text of what the user sent earlier in the
   session the coach resumes, oldest first, each with its age. Same rule as `M0`. One
-  sent after `M0`, whose turn gave up while `M0` waited, is marked as newer. Not
+  sent after `M0`, whose turn gave up while `M0` waited or which was delivered first, is
+  marked as newer. Not
   on `/outreach`. The service keeps them in memory (`agent/service.py:_user_messages`).
 
 `decide()` runs in *typed mode* whenever a source of one of these kinds is
@@ -119,7 +120,7 @@ Line breaks are escaped, so no text can add a source or a claim line.
 
 | Source | Budget in the prompt | When it is longer |
 |---|---|---|
-| `M0`, the message | 12,000 characters. Next to earlier messages also 48,100 bytes once escaped, which cuts only text made of control characters further | first 8,000 and last 4,000, with `[... N characters omitted ...]` between |
+| `M0`, the message | 12,000 characters. Next to earlier messages, or when it is itself old, also 48,100 bytes once escaped, which cuts only text made of control characters further | first 8,000 and last 4,000, with `[... N characters omitted ...]` between |
 | each earlier message | 6,000 bytes once escaped; 23,000 for all of them together, spent newest first; at most 20 messages | two thirds head, one third tail, the same marker between |
 | each principle, `M1`, `S1` | 6,000 bytes once escaped; 36,000 for all of them together, so an equal share each when there are more than six | its head, then the same marker |
 
@@ -131,8 +132,12 @@ has no word about them.
 
 Each earlier message has its age next to its kind, outside the JSON string, so its text
 cannot change it: `[M11] (tier1,earlier_user_message, sent 12 h ago; its day is not certain, no time word of it holds now) "..."`. A line
-`NOW: ... UTC` stands above the sources. The ages are counted from the time the message
-being answered was received, and the judge has one rule for words bound to a time, in any
+`NOW: ... UTC` stands above the sources. It is the moment of the answer, when the service
+hands the draft to the gate, and the ages count to it: two messages of 20:00 and 21:30
+delivered together at 08:00 are 12 and 10 hours old, not 1.5 hours apart. Which of two
+messages is newer goes by their send times, or by their arrivals when one of them has no send
+time, never by the one against the other: an edit, which has none, can arrive after the next
+message was sent. The judge has one rule for words bound to a time, in any
 language: they count from when their message was sent. The time zone of the user is not
 known, and with it their midnight, so an age nearly always leaves two days possible: 18.5
 hours are the same day from 05:00 to 23:30, and 29 hours are the second day from 20:00 to
@@ -144,12 +149,24 @@ hours are the same day from 05:00 to 23:30, and 29 hours are the second day from
 | exactly 24 hours, to the minute | `its "today" is "yesterday" now` | "yesterday" |
 | exactly N days, to the minute | `its "today" is "N days ago" now` | "N days ago" |
 | any other | `its day is not certain, no time word of it holds now` | no day word: the claim becomes a question that asks when |
+| no known send time | the same, after `received 3 h ago, sent at an unknown time` | no day word, whatever the age |
 
 The first row is an accepted exception, not a certainty: a "today" of 23:30 is wrong at
 01:30. The second and third almost never happen, and are wrong in a place that changed its
 clocks in between. The age itself is given in hours, and from 48 hours on as `about N days
 ago`, which can ground "about three days ago" (the judge does not always accept it). The
 prompt explains only the marks that are in it.
+
+A source has three times (`types.py`). `sent_at` is when the user sent the message, as the
+bot passes it. `received_at` is when the service got it: after a downtime of the bot, up to
+a day later. Without `sent_at` it gives the age and the order, but never a day.
+`answered_at`, on `M0` only, is the moment of the answer.
+
+`M0` can be old too. When it was sent more than two hours before the answer, its
+parentheses get the same age and mark, and its time words the same rule, also on a first
+turn. Up to two hours its words stand and the prompt is the one of before (pinned by hash in
+`test_grounding_judge.py`). **Known limit:** without a send time the words of `M0` stand
+however late it is, since nothing tells that it waited.
 
 The dated fact stays usable at any age without the time word ("you ran 18 km"). Memories
 (`M1`) have no date, so an old "today" that became a memory is not covered.
@@ -168,10 +185,10 @@ Size in bytes of the whole judge prompt without the claims, with five principles
 | all at their budget, only characters that escape to six bytes | 111,251 | 107,600 |
 
 The prompt is one process argument and may have 131,071 bytes, so the worst case leaves
-19,820 bytes for the claims on a first turn and over 23,300 on a later one, whatever the ages of its
-messages. The claims are
+19,820 bytes for the claims on a first turn. On a later one it leaves about 18,300: that takes control
+characters everywhere else and earlier messages that fill their 23,000 bytes to the last one. The rules for an old `M0` take about 1,000 bytes on a first turn and 150 on a later one. The claims are
 not bounded. The earlier messages take less than what the message being answered gives
-up, so they can never make the worst case worse (`test_grounding_judge.py`). More principles
+up; only their rules come on top, at most about 1,500 bytes over the worst first turn. More principles
 do not change the last two rows by more than their line prefixes.
 
 The 60 s limit: on 2026-12-31 the judge took 14.0 to 25.1 s on 51,128 characters of prose
@@ -227,8 +244,10 @@ judge gave, and every failed call. Options:
   conversation instead (fact of an earlier turn, fact never stated, general claim,
   correction, words bound to a time, forged line, hidden instruction, question, over budget, said only by the
   coach).
-  An earlier message in a case may have `age_hours`, how long before `M0` it was sent
-  (default 0). The cases of type `time` are about words such as "today".
+  A message in a case may have `age_hours`, how long before the answer it was sent
+  (default 0), `received_hours`, how long before it the message was received (default the
+  same), and `"send_time": "unknown"`, which leaves only the second. The cases of type
+  `time` are about words such as "today".
 - `--without-earlier-messages` drops the `earlier_user_message` sources: what the judge
   got before 2027-01-01.
 - `--without-user-message` drops the `user_message` sources: what the judge got

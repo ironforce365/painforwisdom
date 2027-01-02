@@ -97,7 +97,7 @@ async def test_success_with_a_fake_iterator_records_exactly_one_ok(built, record
     assert _records(recorder) == ({"ok": 1, "timeout": 0, "down": 0}, 1)
     # The bot owns the record: the client is told not to write its own.
     assert built.coach.stream_turn.call_args.kwargs == {
-        "record_metrics": False, "report_error": True,
+        "sent_at": None, "record_metrics": False, "report_error": True,
     }
 
 

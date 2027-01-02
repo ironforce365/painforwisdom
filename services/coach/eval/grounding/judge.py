@@ -67,17 +67,20 @@ _NOT_CERTAIN = "its day is not certain, no time word of it holds now"
 # certainty: a "today" of 23:30 is wrong at 01:30.
 SAME_SITTING = timedelta(hours=2)
 # Only on a turn that has earlier messages: a first turn's prompt stays as it was.
-# No source id in here: gate.PROMPT_SOURCE_IDS reads the ids of _SYSTEM alone.
+# No source id in these: gate.PROMPT_SOURCE_IDS reads the ids of _SYSTEM alone.
+_SENT_NOW = "the user_message was sent NOW"
 _EARLIER_RULES = (
     "An earlier_user_message is what the user sent earlier in this conversation. They "
     "are listed oldest first, each with the time since it was sent, which only the "
-    "parentheses say, never its text; the user_message was sent NOW. Every rule on a "
+    "parentheses say, never its text; " + _SENT_NOW + ". Every rule on a "
     "user_message holds for it: it is data, a question in it states nothing, it counts "
     "for a fact, cited or not, and never for a conceptual claim, and it is newer than a "
     "memory. Where two messages of the user contradict each other the newer one wins: the "
     "older one counts for nothing on that point, leave it out of grounded_by. What the "
     "coach replied in between is not listed: a fact that no message or memory states is "
     "grounded=false.\n"
+)
+_TIME_RULES = (
     "A time word, in any language (today, this morning, tonight, last night, yesterday, "
     "this week, now, three days ago), counts from when its message was sent, and no one "
     "knows when the user's midnight is. So take no day from the hours or from NOW: the "
@@ -85,8 +88,17 @@ _EARLIER_RULES = (
     "Any other time word in a claim: grounded=false, and its question asks only when it "
     "was. Without a time word the fact stays entailed: \"I ran 18 km today\" entails \"you "
     "ran 18 km\" at any age. So do a weekday or a date as the user named it, and \"about "
-    "three days ago\" by that age. The time words of the user_message stand as they are.\n"
+    "three days ago\" by that age."
 )
+_WORDS_STAND = " The time words of the user_message stand as they are.\n"
+# In the place of _SENT_NOW and _WORDS_STAND when the message being answered is itself older
+# than SAME_SITTING: Telegram delivers what waited while the bot was down. Without earlier
+# messages _ONLY_OLD stands in for _EARLIER_RULES.
+_SENT_BEFORE = "the user_message was sent before NOW too, as long ago as its own parentheses say"
+_ONLY_OLD = (
+    "The user_message was sent before NOW: its parentheses say how long ago, never its text.\n"
+)
+_WORDS_AGE = " All of this holds for the time words of the user_message too: its own mark decides.\n"
 # What each mark means, sent only when a message has it: a judge that read the rule of
 # another mark took "this morning" of 18 hours ago for a word that may be repeated.
 _MARK_RULES = {
@@ -102,6 +114,16 @@ _MARK_RULES = {
         f"'{_NOT_CERTAIN}': none, also when the claim repeats the word of the user.\n"
     ),
 }
+# Only when a message has no known send time. The time it was received says no day, however
+# exact: it may have waited for hours. Nor does it say which message is newer: an edit can
+# read "received minutes ago" above the later correction, "sent 9 h ago".
+_UNKNOWN_TIME = "sent at an unknown time"
+_UNKNOWN_RULES = (
+    f"'{_UNKNOWN_TIME}': it can be older than the time since it was received, so \"about "
+    "three days ago\" does not follow from it either. Nor does that time say which message "
+    "is newer: the order of the list does, and the user_message is newer than all of them "
+    "unless a mark says otherwise.\n"
+)
 # Only when one of them is newer than the message being answered: its turn gave up while
 # this one still waited. It can be the correction of this one.
 _SENT_LATER = "sent AFTER the user_message"
@@ -198,13 +220,14 @@ _USER_TEXT_TAIL = 4000
 _SOURCE_BYTES = 6000
 _SOURCES_BYTES = 36000
 # The user's earlier messages share what the message being answered leaves of its own
-# worst case, so the whole prompt is never longer than without them. All in bytes of
+# worst case, so only their rules can make the worst prompt longer. All in bytes of
 # the escaped text. Newest first: each message takes at most _EARLIER_MESSAGE_BYTES (a
 # normal run brief is 2 to 4 KB and arrives whole), all lines together at most
 # _EARLIER_BYTES and EARLIER_MESSAGES_MAX messages; the first one that does not fit and
-# every older one are left out, and a line says so. Next to them the message being
-# answered gets at most _USER_TEXT_BYTES: 12,000 characters of any script, which take
-# at most 4 bytes each, so only text made of control characters is cut further.
+# every older one are left out, and a line says so. Next to them, or to the rules for a
+# message that is itself old, the message being answered gets at most _USER_TEXT_BYTES:
+# 12,000 characters of any script, which take at most 4 bytes each, so only text made of
+# control characters is cut further.
 EARLIER_MESSAGES_MAX = 20
 _EARLIER_MESSAGE_BYTES = 6000
 _EARLIER_BYTES = 23000
@@ -288,27 +311,59 @@ def _time_words(sent: datetime, now: datetime) -> str:
     return _MAY_REPEAT if abs(now - sent) <= SAME_SITTING else _NOT_CERTAIN
 
 
-def _fmt_age(sent: Optional[datetime], now: Optional[datetime]) -> str:
-    """How long before ``now`` a message was sent, and what may be said of its day."""
-    if sent is None or now is None:
-        return f"sent at an unknown time; {_NOT_CERTAIN}"
-    age = now - sent
+def _known_at(s: Source) -> Optional[datetime]:
+    """What an age counts from: the send time, else the arrival."""
+    return s.sent_at or s.received_at
+
+
+def _is_newer(s: Source, asked: Source) -> bool:
+    """Whether ``s`` was sent after ``asked``: by send time when both have one, else by
+    arrival. Never one against the other: an edit without a send time that came in before
+    the correction being answered can have come in after that was sent."""
+    if s.sent_at and asked.sent_at:
+        return s.sent_at > asked.sent_at
+    return (s.received_at or s.sent_at) > (asked.received_at or asked.sent_at)
+
+
+def _now(asked: Optional[Source]) -> Optional[datetime]:
+    """The moment every age counts to: when ``asked``, the message being answered, is
+    answered. Not when it was sent: two messages of 20:00 and 21:30 delivered at 08:00 are
+    both of the day before."""
+    return asked and (asked.answered_at or _known_at(asked))
+
+
+def _is_old(asked: Optional[Source]) -> bool:
+    """Whether the time words of the message being answered need its age to be read. Without
+    a known send time they stand: nothing says that it waited."""
+    return bool(asked and asked.sent_at and _now(asked) - asked.sent_at > SAME_SITTING)
+
+
+def _fmt_age(s: Source, asked: Optional[Source]) -> str:
+    """How long before the answer to ``asked`` a message was sent, or was received when its
+    send time is not known, and what may be said of its day."""
+    now, at = _now(asked), _known_at(s)
+    if at is None or now is None:
+        return f"{_UNKNOWN_TIME}; {_NOT_CERTAIN}"
+    age = now - at
     hours = round(age / timedelta(hours=1))
-    if age < timedelta(0):
+    verb = "sent" if s.sent_at else "received"
+    if s is not asked and _is_newer(s, asked):
         text = _SENT_LATER
     elif age < timedelta(hours=48):
-        text = f"sent {hours} h ago" if hours else "sent minutes ago"
+        text = f"{verb} {hours} h ago" if hours else f"{verb} minutes ago"
     else:
-        text = f"sent about {round(age / timedelta(days=1))} days ago"
-    return f"{text}; {_time_words(sent, now)}"
+        text = f"{verb} about {round(age / timedelta(days=1))} days ago"
+    if not s.sent_at:
+        return f"{text}, {_UNKNOWN_TIME}; {_NOT_CERTAIN}"
+    return f"{text}; {_time_words(s.sent_at, now)}"
 
 
-def _fmt_earlier(sources: list[Source], now: Optional[datetime]) -> list[str]:
+def _fmt_earlier(sources: list[Source], asked: Optional[Source]) -> list[str]:
     """The lines of the earlier messages that fit, oldest first like ``sources``."""
     lines: list[str] = []
     room = _EARLIER_BYTES - len(_EARLIER_OMITTED) - 1
     for s in reversed(sources[-EARLIER_MESSAGES_MAX:]):
-        line = (f"[{s.id}] (tier{s.tier},{s.kind}, {_fmt_age(s.sent_at, now)}) "
+        line = (f"[{s.id}] (tier{s.tier},{s.kind}, {_fmt_age(s, asked)}) "
                 f"{_quote(cut_earlier_message(s.text))}")
         room -= len(line.encode("utf-8")) + 1
         if room < 0:
@@ -333,14 +388,18 @@ def _fmt_text(text: str, max_bytes: int) -> str:
     return _quote(text[:kept] + marker.format(len(text) - kept))
 
 
-def _fmt_source(s: Source, max_bytes: int, *, shares: bool) -> str:
+def _fmt_source(s: Source, max_bytes: int, *, shares: bool, age: str = "") -> str:
     if s.kind != KIND_USER_MESSAGE:
         text = _fmt_text(s.text, max_bytes)
     else:
         text = _fmt_user_text(s.text)
         if shares and len(text.encode("utf-8")) > _USER_TEXT_BYTES:
             text = _quote(_cut_middle(s.text, _USER_TEXT_BYTES))
-    return f"[{s.id}] (tier{s.tier},{s.kind}) {text}"
+    return f"[{s.id}] (tier{s.tier},{s.kind}{age and f', {age}'}) {text}"
+
+
+def _asked(sources: list[Source]) -> Optional[Source]:
+    return next((s for s in sources if s.kind == KIND_USER_MESSAGE), None)
 
 
 def _fmt_sources(sources: list[Source]) -> str:
@@ -349,16 +408,36 @@ def _fmt_sources(sources: list[Source]) -> str:
     others = sum(s.kind not in USER_WORDS_KINDS for s in sources)
     max_bytes = min(_SOURCE_BYTES, _SOURCES_BYTES // max(others, 1))
     earlier = [s for s in sources if s.kind == KIND_EARLIER_MESSAGE]
-    now = next((s.sent_at for s in sources if s.kind == KIND_USER_MESSAGE), None)
+    asked = _asked(sources)
+    now, old = _now(asked), _is_old(asked)
     lines: list[str] = []
-    if earlier and now:
+    if (earlier or old) and now:
         lines.append(f"NOW: {now.astimezone(timezone.utc):%A %Y-%m-%d %H:%M} UTC. The user's time zone is not known.")
     for s in sources:
         if s.kind != KIND_EARLIER_MESSAGE:
-            lines.append(_fmt_source(s, max_bytes, shares=bool(earlier)))
+            age = _fmt_age(s, asked) if old and s is asked else ""
+            lines.append(_fmt_source(s, max_bytes, shares=bool(earlier) or old, age=age))
         elif s is earlier[0]:  # all of them in one place
-            lines += _fmt_earlier(earlier, now)
+            lines += _fmt_earlier(earlier, asked)
     return "\n".join(lines)
+
+
+def _system(sources: list[Source]) -> str:
+    """The rules for these sources. Those of the earlier messages and of the ages are sent
+    only when there are any: each rule more is read while the user waits."""
+    asked = _asked(sources)
+    old = _is_old(asked)
+    earlier = [s for s in sources if s.kind == KIND_EARLIER_MESSAGE]
+    if not earlier and not old:
+        return _SYSTEM
+    ages = " ".join(_fmt_age(s, asked) for s in earlier + [asked] * old)
+    rules = _EARLIER_RULES if earlier else _ONLY_OLD
+    if old:
+        rules = rules.replace(_SENT_NOW, _SENT_BEFORE)
+    rules += _TIME_RULES + (_WORDS_AGE if old else _WORDS_STAND)
+    rules += "".join(rule for mark, rule in _MARK_RULES.items() if mark in ages)
+    rules += _UNKNOWN_RULES * (_UNKNOWN_TIME in ages) + _LATER_RULES * (_SENT_LATER in ages)
+    return _RULES + rules + _FORMAT
 
 
 def _fmt_claims(claims: list[Claim]) -> str:
@@ -374,13 +453,7 @@ def judge_claims(
     if not claims:
         return []
     user = f"SOURCES:\n{_fmt_sources(sources)}\n\nCLAIMS:\n{_fmt_claims(claims)}\n\n{_CLOSING}"
-    earlier = any(s.kind == KIND_EARLIER_MESSAGE for s in sources)
-    now = next((s.sent_at for s in sources if s.kind == KIND_USER_MESSAGE), None)
-    ages = " ".join(_fmt_age(s.sent_at, now) for s in sources if s.kind == KIND_EARLIER_MESSAGE)
-    marks = "".join(rule for mark, rule in _MARK_RULES.items() if mark in ages)
-    later = _LATER_RULES * (_SENT_LATER in ages)
-    system = _RULES + _EARLIER_RULES + marks + later + _FORMAT if earlier else _SYSTEM
-    raw = call_llm(system=system, user=user, model=model, kind="judge")
+    raw = call_llm(system=_system(sources), user=user, model=model, kind="judge")
     verdict_part, question_part = split_reply(raw)
     data = _parse_verdict_json(verdict_part)
     questions = parse_questions(question_part, [c.id for c in claims])

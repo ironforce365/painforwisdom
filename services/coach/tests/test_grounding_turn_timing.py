@@ -11,6 +11,7 @@ import json
 import os
 import sys
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -119,6 +120,8 @@ def test_a_run_sends_a_test_turn_to_the_stream_and_counts_its_perf_lines(fake_ag
     assert 0.01 <= row["gate_s"] <= row["wall_s"]  # the stand-in judge takes 20 ms
 
     assert seen["path"] == "/turn/stream"
+    sent = datetime.fromisoformat(seen["body"].pop("sent_at"))  # a message sent now, as from the bot
+    assert abs(datetime.now(timezone.utc) - sent) < timedelta(minutes=1)
     assert seen["body"] == {"user_id": row["user_id"], "text": tt.MESSAGE, "channel": "test"}
     assert tt.DOCTRINE[0] in seen["query"] and "<about_this_user>" not in seen["query"]
     assert seen["env"]["COACH_GROUNDING_GATE"] == seen["env"]["COACH_TOPIC_GUARD"] == "1"
