@@ -35,12 +35,14 @@ def decide(
 
     TYPED MODE (any source is ``doctrine``, ``memory`` or the user's own words, that
     is ``user_message`` or ``earlier_user_message``): a FACT about the user may be
-    asserted only if a MEMORY source or the user's own words entail it (doctrine
-    can't ground biography); a CONCEPTUAL claim only if a source that is present and
-    is not the user's own words entails it (the user saying a general thing does not
-    make it true, and the judge can invent an id). A claim the coach labelled
-    CONCEPTUAL and the judge calls a FACT must pass both rules: when the user said a
-    general thing, the judge tends to call the claim a fact the user stated.
+    asserted only if the judge calls it grounded AND a MEMORY source or the user's own
+    words entail it (doctrine can't ground biography). Both, because the judge rejects
+    a fact whose time word no longer holds and may still list the message it came from.
+    A CONCEPTUAL claim only if a source that is present and is not the user's own words
+    entails it (the user saying a general thing does not make it true, and the judge can
+    invent an id). A claim the coach labelled CONCEPTUAL and the judge calls a FACT must
+    pass both rules: when the user said a general thing, the judge tends to call the
+    claim a fact the user stated.
     LEGACY MODE (no typed kinds / no map): trust ``verdict.grounded`` as before.
     """
     dt = verdict.derived_type
@@ -53,7 +55,7 @@ def decide(
     )
     if dt is ClaimType.FACT:
         if typed:
-            grounded = any(
+            grounded = verdict.grounded and any(
                 source_kinds.get(sid) in _GROUNDS_A_FACT for sid in verdict.grounded_by
             ) and (general or label is not ClaimType.CONCEPTUAL)
         else:
