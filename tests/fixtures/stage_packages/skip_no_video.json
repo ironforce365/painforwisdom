@@ -1,0 +1,34 @@
+{
+ "metadata": {
+  "youtube_skipped": true,
+  "youtube_skip_reason": "no video"
+ },
+ "upload": {
+  "youtube_skipped": true,
+  "youtube_skip_reason": "no video"
+ },
+ "picture": {
+  "image_extraction_failed": true
+ },
+ "rows": [
+  {
+   "stage": "youtube-metadata",
+   "skipped": true,
+   "reason": "no video"
+  },
+  {
+   "stage": "youtube-upload",
+   "skipped": true,
+   "reason": "no video"
+  }
+ ],
+ "files": {
+  "youtube-upload": {
+   "SKIPPED.md": "YouTube upload skipped: no video.\n"
+  },
+  "wordpress-draft": {
+   "IMAGE_SKIPPED.md": "Image extraction skipped: video_path missing or not a file (got '').\n",
+   "featured.jpg": "jpeg"
+  }
+ }
+}

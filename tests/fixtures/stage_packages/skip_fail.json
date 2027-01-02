@@ -1,0 +1,34 @@
+{
+ "metadata": {
+  "youtube_skipped": true,
+  "youtube_skip_reason": "validator FAIL"
+ },
+ "upload": {
+  "youtube_skipped": true,
+  "youtube_skip_reason": "validator FAIL"
+ },
+ "picture": {
+  "image_extraction_failed": true
+ },
+ "rows": [
+  {
+   "stage": "youtube-metadata",
+   "skipped": true,
+   "reason": "validator FAIL"
+  },
+  {
+   "stage": "youtube-upload",
+   "skipped": true,
+   "reason": "validator FAIL"
+  }
+ ],
+ "files": {
+  "youtube-upload": {
+   "SKIPPED.md": "YouTube upload skipped: validator FAIL.\n"
+  },
+  "wordpress-draft": {
+   "IMAGE_SKIPPED.md": "Image extraction skipped: validator_verdict=FAIL\n",
+   "featured.jpg": "jpeg"
+  }
+ }
+}
