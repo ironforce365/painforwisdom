@@ -457,7 +457,9 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
     is not told the ages, so it may write such a claim and get a question. A memory (`M1`) has no date. A message that
     arrives while a `/reset` still waits for an earlier turn, and then gives up its own wait, is dropped by that reset. The
     same text again after more than six hours counts as a second message. A message the crisis filter answers is not kept.
-    When the session id changes, only the newest message stays. What the coach does not tag is never checked, and after a
+    When the session id changes, only the newest message stays. A claim tag alone on its line that touches a text on one
+    side only is taken as the tag of that text, and the text beyond the blank line on its other side is not checked.
+    What the coach does not tag is never checked, and after a
     failed judge it may refer to a sentence that is gone. An `/outreach` with a failed judge can be only the request to
     say more.
   - Not run: production, real memories and doctrine, conversations longer than three turns or over several days with the

@@ -96,11 +96,17 @@ TAG = "[[claim id=c1 type=fact cite=M0]]"
     (f"Hi.\n\n{RAN}\n{TAG}\n\nHow was it?", RAN, "Hi.\nHow was it?"),
     (f"Hi.\n{RAN} {TAG}\n\nHow was it?", RAN, "Hi.\nHow was it?"),
     (f"Hi.\n\n{TAG}\n{RAN}\n\nHow was it?", RAN, "Hi.\nHow was it?"),
-    (f"Hi.\n\n{TAG}\n\n{RAN}\nHow was it?", RAN, "Hi.\nHow was it?"),
+    (f"{TAG}\n\n{RAN}\nHow was it?", RAN, "How was it?"),
     (f"Hi.\n{RAN}\n\n{TAG}", RAN, "Hi."),
     (f"Hi.\n\n[[claim id=c1 type=fact\ncite=M0]]\n{RAN}", RAN, "Hi."),
     # It touches both: which one is meant cannot be told, so both are judged.
     (f"Good work.\n{TAG}\n{RAN}\nHow was it?", f"Good work. {RAN}", "How was it?"),
+    # It touches neither: the same.
+    (f"Hi.\n{RAN}\n\n{TAG}\n\nHow was it?\nBye.", f"{RAN} How was it?", "Hi.\nBye."),
+    # A line without words is no claim: the text behind it is.
+    (f"Hi.\n{RAN}\n---\n{TAG}\n\nHow was it?", f"{RAN} ---", "Hi.\nHow was it?"),
+    (f"Hi.\n\n{TAG}\n---\n{RAN}\nHow was it?", f"--- {RAN}", "Hi.\nHow was it?"),
+    (f"Hi.\n{RAN}\n\n---\n{TAG}\n---\n\nHow was it?", f"{RAN} --- --- How was it?", "Hi."),
 ])
 def test_a_tag_with_no_words_on_its_line_takes_the_text_it_touches(draft, claim, rest):
     claims, passthrough, broken = parse_draft(draft)
@@ -140,3 +146,33 @@ def test_what_is_left_of_a_broken_tag_goes_with_its_claim(draft):
 ])
 def test_text_that_only_looks_like_a_tag_stays(line):
     assert parse_draft(f"Hi.\n{line}") == ([], f"Hi.\n{line}", 0)
+
+
+@pytest.mark.parametrize("gap", ["\n", "\n\n"])
+def test_no_paragraph_next_to_a_lone_tag_goes_unchecked(gap):
+    """P1, tag, P2, tag, Q: no reading of it leaves a claim without a judge."""
+    claims, rest, broken = parse_draft(gap.join(["You ran 30 km.", TAG, "You slept badly.", TAG, "What next?"]))
+    assert " ".join(c.text for c in claims) == "You ran 30 km. You slept badly. What next?"
+    assert (rest, broken) == ("", 0)
+    draft = gap.join(["You ran 30 km.", TAG, "What next?"])
+    assert "30" not in without_claims(draft)[0]
+
+
+def test_a_lone_tag_looks_no_further_than_another_tag():
+    draft = f"Hi.\n\n[[claim id=c1 type=fact]] {RAN}\n\n[[claim id=c2 type=fact]]\n\nYou ate.\n\nBye."
+    claims, rest, broken = parse_draft(draft)
+    assert ([c.text for c in claims], rest, broken) == ([RAN, "You ate."], "Hi.\nBye.", 0)
+
+
+@pytest.mark.parametrize("attrs, type_, cites, conf", [
+    ("type=interpretation cite= conf=8", ClaimType.INTERPRETATION, [], 8),
+    ("cite= type=fact", ClaimType.FACT, [], None),
+    ("cite=\ntype=conceptual", ClaimType.CONCEPTUAL, [], None),
+    ("cite=M0, type=conceptual", ClaimType.CONCEPTUAL, ["M0"], None),
+    ("cite=, type=conceptual conf=3", ClaimType.CONCEPTUAL, [], 3),
+    ("type=fact cite= M0 conf=8", ClaimType.FACT, ["M0"], 8),
+    ("type=fact conf=8 cite=", ClaimType.FACT, [], 8),
+])
+def test_an_empty_cite_takes_no_other_attribute(attrs, type_, cites, conf):
+    (claim,), _, broken = parse_draft(f"[[claim id=c1 {attrs}]] {RAN}")
+    assert (claim.type, claim.cites, claim.confidence, claim.text, broken) == (type_, cites, conf, RAN, 0)

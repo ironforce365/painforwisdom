@@ -46,10 +46,12 @@ def strip_claim_tags(draft: str) -> str:
 
 def _on_one_line(draft: str) -> str:
     """Closes up the tags: one that runs over a line break is put on one line, and a space
-    after a comma of its cite list is taken out. A tag over a line break that holds
-    anything but ``key=value`` stays as it is: its brackets may belong to other text."""
+    within a cite list is taken out. What follows an empty ``cite=`` is the next attribute,
+    not its value. A tag over a line break that holds anything but ``key=value`` stays as it
+    is: its brackets may belong to other text."""
     def close_up(m: re.Match) -> str:
-        opening, body = m.group(1), re.sub(r"\s*([,=])\s*", r"\1", m.group(2))
+        opening, body = m.group(1), re.sub(r"\s*,\s*(?!\w+\s*=)", ",", m.group(2))
+        body = re.sub(r"=\s+(?!\w+\s*=)", "=", body)
         if len(m.group().splitlines()) > 1 and not all("=" in tok for tok in body.split()):
             return m.group()
         return " ".join(f"{opening} {body}".split()) + "]]"
@@ -68,9 +70,10 @@ def _pieces(draft: str) -> collections.deque[tuple[int, str]]:
     return out
 
 
-def _has_words(text: str) -> bool:
-    """Whether there is more in it than the inside of a tag."""
-    return any(any(ch.isalnum() for ch in tok) and not _TAG_TOKEN.fullmatch(tok) for tok in text.split())
+def _has_words(text: str, *, in_tag: bool) -> bool:
+    """Whether it has words; with ``in_tag``, other ones than the inside of a tag."""
+    return any(any(ch.isalnum() for ch in tok) and not (in_tag and _TAG_TOKEN.fullmatch(tok))
+               for tok in text.split())
 
 
 def _attrs(blob: str) -> dict[str, str]:
@@ -92,9 +95,9 @@ def parse_draft(draft: str) -> tuple[list[Claim], str, int]:
 
     A tag with no words after it on its line has its claim around it: the words it touches,
     before it on that line or on the line above (the coach writes it below a paragraph now
-    and then), and on the line below. Both are taken when both are there, because which one
-    is meant cannot be told, and a claim that is not judged must not go out. When it touches
-    none, the next text is the claim, or the one before."""
+    and then), and on the line below. When it touches none, the nearest text above and the
+    nearest below, up to another tag. Both sides are taken when both are there: which one is
+    meant cannot be told, and a claim that is not judged must not go out."""
     claims: list[Claim] = []
     passthrough: list[tuple[int, str]] = []
     broken = 0
@@ -103,16 +106,19 @@ def parse_draft(draft: str) -> tuple[list[Claim], str, int]:
 
     tagged: set[int] = set()  # the lines with a tag
 
-    def take_before(n: int, lines: int) -> str:
-        """The untagged text that ends at most ``lines`` above line ``n``."""
-        if not passthrough or passthrough[-1][0] < n - lines or passthrough[-1][0] in tagged - {n}:
-            return ""
-        return passthrough.pop()[1].strip()
+    def take_before(n: int, lines: int, in_tag: bool) -> str:
+        """The untagged text above line ``n`` or before its tag: back to the first words,
+        over steps of at most ``lines``, never past another tag."""
+        text, top = "", max(tagged - {n}, default=-1)
+        while not _has_words(text, in_tag=in_tag) and passthrough and passthrough[-1][0] >= max(n - lines, top + 1):
+            n, line = passthrough.pop()
+            text = f"{line.strip()} {text}".strip()
+        return text
 
-    def take_after(n: int, lines: int) -> str:
-        """The next untagged text, at most ``lines`` below line ``n``."""
+    def take_after(n: int, lines: int, in_tag: bool) -> str:
+        """The same below line ``n``."""
         text = ""
-        while not _has_words(text) and pieces and pieces[0][0] <= n + lines:
+        while not _has_words(text, in_tag=in_tag) and pieces and pieces[0][0] <= n + lines:
             line = pieces[0][0]
             if _TAG_ANYWHERE_PREFIX.match(pieces[0][1]) or (len(pieces) > 1 and pieces[1][0] == line):
                 break  # the words of another tag
@@ -133,10 +139,12 @@ def parse_draft(draft: str) -> tuple[list[Claim], str, int]:
         a = _attrs(m.group(1)) if m else {}
         text = m.group(2).strip() if m else piece[opening.end():]
         tagged.add(n)
-        if not _has_words(text):
-            far = len(draft)
-            text = f"{take_before(n, 1)} {take_after(n, 1)}".strip() or take_after(n, far) or take_before(n, far)
-        if not m or a.get("type", "interpretation") not in types or not text or _TAG_REMAINS.search(text):
+        for lines in (1, len(draft)):  # what it touches, else the nearest
+            if not _has_words(text, in_tag=not m):
+                around = take_before(n, lines, not m), text, take_after(n, lines, not m)
+                text = " ".join(t.strip() for t in around if t.strip())
+        if (not m or a.get("type", "interpretation") not in types or not _has_words(text, in_tag=not m)
+                or _TAG_REMAINS.search(text)):
             broken += 1
             continue
         cites = [c for c in a.get("cite", "").split(",") if c]
