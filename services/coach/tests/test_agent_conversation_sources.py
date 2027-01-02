@@ -64,6 +64,7 @@ class _Judge:
         listed = {sid: (kind, json.loads(text)) for sid, kind, text in
                   re.findall(r"^\[([^\]]+)\] \(tier\d,(\w+)[^)]*\) (.+)$", block, re.MULTILINE)}
         self.ages = re.findall(r"^\[M1\d\] \(tier1,earlier_user_message, ([^)]*)\) ", block, re.MULTILINE)
+        self.asked = re.findall(r"^\[M0\] \(tier1,user_message(?:, ([^)]*))?\) ", block, re.MULTILINE)
         self.now = re.findall(r"^NOW: (.+) UTC", block, re.MULTILINE)
         self.calls.append(listed)
         verdicts = []
@@ -174,9 +175,12 @@ def post(path, **body):
     return asyncio.run(_post(path, **body))
 
 
-def ask(coach, endpoint, text, draft, user="runner") -> str:
+def ask(coach, endpoint, text, draft, user="runner", **more) -> str:
+    """``sent_at`` in ``more``: the send time the bot passes, a datetime or any other value."""
     coach.draft = draft
-    r = post(endpoint, user_id=user, text=text, channel="test")
+    if isinstance(more.get("sent_at"), datetime):
+        more["sent_at"] = more["sent_at"].isoformat()
+    r = post(endpoint, user_id=user, text=text, channel="test", **more)
     assert r.status_code == 200
     if endpoint == "/turn":
         return r.json()["reply"]
@@ -276,7 +280,7 @@ def test_the_same_words_on_another_day_are_another_message(coach, monkeypatch):
     start = datetime(2027, 1, 4, 18, tzinfo=timezone.utc)
     for day in (0, 3):
         monkeypatch.setattr(svc, "_now", lambda day=day: start + timedelta(days=day))
-        ask(coach, "/turn", "I ran 18 km today.", fact("You ran 18 km."))
+        ask(coach, "/turn", "I ran 18 km today.", fact("You ran 18 km."), sent_at=svc._now())
     assert kept() == ["I ran 18 km today."] * 2
     assert coach.judge.ages == ['sent about 3 days ago; its "today" is "3 days ago" now']
 
@@ -349,14 +353,16 @@ def test_a_correction_that_gives_up_its_wait_is_newer_than_the_message_still_wai
         hold = await svc._user_turns.acquire("runner")
         try:
             coach.draft = fact("You ran 18 km.")
-            older = asyncio.create_task(_post(endpoint, user_id="runner", text="I ran 18 km.", channel="test"))
+            older = asyncio.create_task(_post(endpoint, user_id="runner", text="I ran 18 km.", channel="test",
+                                              sent_at=(svc._now() - timedelta(seconds=40)).isoformat()))
             await asyncio.sleep(0.2)
             if gives_up == "wait_over":
                 wait[0] = 0.1
             else:
                 monkeypatch.setattr(svc, "_acquire_unless_gone", gone)
             await _post("/turn/stream" if gives_up == "client_gone" else endpoint,
-                        user_id="runner", text="Sorry, it was 21 km.", channel="test")
+                        user_id="runner", text="Sorry, it was 21 km.", channel="test",
+                        sent_at=(svc._now() - timedelta(seconds=10)).isoformat())
             monkeypatch.setattr(svc, "_acquire_unless_gone", acquire)
         finally:
             hold.release()
@@ -370,11 +376,11 @@ def test_a_correction_that_gives_up_its_wait_is_newer_than_the_message_still_wai
     assert [text for _, text in coach.user_sources()] == ["I ran 18 km.", "Sorry, it was 21 km.", "Too much?"]
 
 
-def test_the_order_and_a_repeat_follow_the_time_of_arrival(coach):
+def test_the_order_and_a_repeat_follow_the_time_of_arrival_without_a_send_time(coach):
     at = datetime(2027, 1, 4, 18, tzinfo=timezone.utc)
 
     def take(text, minute):
-        return [m.text for m in svc._take_message("runner", text, at + timedelta(minutes=minute))]
+        return [m.text for m in svc._take_message("runner", svc._UserMessage(text, at + timedelta(minutes=minute)))]
 
     assert take("It was 21 km.", 2) == []
     assert take("I ran 18 km.", 1) == ["It was 21 km."]
@@ -422,7 +428,7 @@ def test_the_judge_reads_the_age_of_each_earlier_message(coach, monkeypatch, end
     start = datetime(2027, 1, 4, 18, tzinfo=timezone.utc)
     for hours, text in ((0, "I ran 18 km today."), (48, "Easy day."), (71, "Short one."), (72, "What next?")):
         monkeypatch.setattr(svc, "_now", lambda h=hours: start + timedelta(hours=h))
-        ask(coach, endpoint, text, fact("You ran 18 km."))
+        ask(coach, endpoint, text, fact("You ran 18 km."), sent_at=svc._now())
     assert coach.judge.ages == [
         'sent about 3 days ago; its "today" is "3 days ago" now', 'sent 24 h ago; its "today" is "yesterday" now',
         "sent 1 h ago; its time words may be repeated as written"]
@@ -430,7 +436,7 @@ def test_the_judge_reads_the_age_of_each_earlier_message(coach, monkeypatch, end
 
 
 @pytest.mark.parametrize("endpoint", ENDPOINTS)
-def test_a_message_is_as_old_as_its_arrival_not_as_its_turn(coach, monkeypatch, endpoint):
+def test_a_message_without_a_send_time_is_as_old_as_its_arrival_not_as_its_turn(coach, monkeypatch, endpoint):
     arrived = datetime(2027, 1, 4, 18, tzinfo=timezone.utc)
     monkeypatch.setattr(svc, "_now", lambda: arrived)
 
@@ -443,7 +449,153 @@ def test_a_message_is_as_old_as_its_arrival_not_as_its_turn(coach, monkeypatch, 
         await waiting
 
     asyncio.run(run())
-    assert [m.received for m in svc._user_messages["runner"]] == [arrived]
+    assert [(m.received, m.sent) for m in svc._user_messages["runner"]] == [(arrived, None)]
+
+
+# A message is sent, comes in and is answered: with the bot down, hours lie between.
+
+NIGHT = datetime(2027, 1, 6, 22, tzinfo=timezone.utc)
+MORNING = NIGHT + timedelta(hours=10)  # 08:00
+MINUTES, NO_DAY = timedelta(minutes=1), "its day is not certain, no time word of it holds now"
+SITTING = "its time words may be repeated as written"
+RAN = "I ran 18 km today."
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    def set_to(at):
+        monkeypatch.setattr(svc, "_now", lambda: at)
+
+    return set_to
+
+
+@pytest.mark.parametrize("endpoint", ENDPOINTS)
+def test_a_message_delivered_after_a_downtime_has_its_true_age_now_and_later(coach, clock, endpoint):
+    clock(MORNING)
+    ask(coach, endpoint, RAN, fact("You ran 18 km."), sent_at=NIGHT)
+    # Also on a first turn: nothing else would tell the judge that "today" is over.
+    assert (coach.judge.ages, coach.judge.asked) == ([], [f"sent 10 h ago; {NO_DAY}"])
+    assert coach.judge.now == ["Thursday 2027-01-07 08:00"]
+    clock(MORNING + 5 * MINUTES)
+    ask(coach, endpoint, "Too much?", fact("You ran 18 km."), sent_at=MORNING + 5 * MINUTES)
+    assert (coach.judge.ages, coach.judge.asked) == ([f"sent 10 h ago; {NO_DAY}"], [""])
+
+
+@pytest.mark.parametrize("endpoint", ENDPOINTS)
+def test_two_old_messages_delivered_together_are_both_old(coach, clock, endpoint):
+    clock(MORNING)
+    ask(coach, endpoint, RAN, fact("You ran 18 km."), sent_at=NIGHT - 120 * MINUTES)
+    ask(coach, endpoint, "Too much?", fact("You ran 18 km."), sent_at=NIGHT - 30 * MINUTES)
+    assert coach.judge.ages == [f"sent 12 h ago; {NO_DAY}"]  # not the 1.5 hours between them
+    assert coach.judge.asked == [f"sent 10 h ago; {NO_DAY}"]
+
+
+@pytest.mark.parametrize("endpoint", ENDPOINTS)
+def test_messages_delivered_out_of_order_keep_the_order_they_were_sent_in(coach, clock, endpoint):
+    clock(MORNING)
+    ask(coach, endpoint, "Sorry, it was 21 km.", "Good.", sent_at=NIGHT + 30 * MINUTES)
+    clock(MORNING + MINUTES)
+    ask(coach, endpoint, RAN, fact("You ran 18 km."), sent_at=NIGHT)
+    assert coach.judge.ages == [f"sent AFTER the user_message; {NO_DAY}"]
+    clock(MORNING + 2 * MINUTES)
+    ask(coach, endpoint, "Too much?", fact("You ran 21 km."), sent_at=MORNING + 2 * MINUTES)
+    assert [text for _, text in coach.user_sources()] == [RAN, "Sorry, it was 21 km.", "Too much?"]
+
+
+@pytest.mark.parametrize("endpoint", ENDPOINTS)
+def test_the_age_counts_to_the_answer_not_to_the_arrival(coach, clock, endpoint):
+    clock(NIGHT)
+
+    def slow(_query):
+        clock(NIGHT + 180 * MINUTES)
+        return fact("You ran 18 km.")
+
+    ask(coach, endpoint, RAN, slow, sent_at=NIGHT)
+    assert coach.judge.asked == [f"sent 3 h ago; {NO_DAY}"]
+
+
+@pytest.mark.parametrize("sent, later, age", [
+    (True, 30, f"sent minutes ago; {SITTING}"),
+    (False, 30, f"received minutes ago, sent at an unknown time; {NO_DAY}"),
+    (True, 24 * 60, 'sent 24 h ago; its "today" is "yesterday" now'),
+    (False, 24 * 60, f"received 24 h ago, sent at an unknown time; {NO_DAY}"),
+], ids=["sent_30_min", "arrived_30_min", "sent_24_h", "arrived_24_h"])
+@pytest.mark.parametrize("endpoint", ENDPOINTS)
+def test_only_a_send_time_says_anything_of_a_day(coach, clock, endpoint, sent, later, age):
+    clock(NIGHT)
+    ask(coach, endpoint, RAN, "Good.", **({"sent_at": NIGHT} if sent else {}))
+    clock(NIGHT + later * MINUTES)
+    reply = ask(coach, endpoint, "Too much?", fact("You ran 18 km."), sent_at=NIGHT + later * MINUTES)
+    assert coach.judge.ages == [age]
+    assert reply == "You ran 18 km."  # the fact without its day word stays usable
+
+
+@pytest.mark.parametrize("value, sent", [
+    # Telegram's clock may run ahead of ours: this is now.
+    ((NIGHT + timedelta(seconds=20)).isoformat(), NIGHT),
+    ((NIGHT + 2 * MINUTES).isoformat(), NIGHT),
+    ((NIGHT + timedelta(seconds=121)).isoformat(), None),
+    ((NIGHT + 60 * MINUTES).isoformat(), None),
+    ((NIGHT - timedelta(hours=48)).isoformat(), NIGHT - timedelta(hours=48)),
+    ((NIGHT - timedelta(hours=48, seconds=1)).isoformat(), None),
+    ("2019-01-06T22:00:00+00:00", None),
+    ("2027-01-06T23:00:00+02:00", NIGHT - 60 * MINUTES), ("2027-01-06T21:00:00Z", NIGHT - 60 * MINUTES),
+    ("2027-01-06T22:00:00", None), ("2027-01-06", None),  # no zone
+    ("0001-01-01T00:00:00+14:00", None), ("9999-12-31T23:59:59-14:00", None),  # no such time in UTC
+    ("yesterday", None), ("", None), (1799272800, None), (True, None), (["2027-01-06T22:00:00Z"], None), ({}, None),
+    (None, None),
+])
+@pytest.mark.parametrize("endpoint", ENDPOINTS)
+def test_a_send_time_that_cannot_be_is_no_send_time_and_fails_no_turn(coach, clock, endpoint, value, sent):
+    clock(NIGHT)
+    assert ask(coach, endpoint, RAN, fact("You ran 18 km."), sent_at=value) == "You ran 18 km."
+    (message,) = svc._user_messages["runner"]
+    assert (message.sent, message.received) == (sent, NIGHT)
+    if sent is None:  # its words stand while it is answered, and never after that
+        assert coach.judge.asked == [""]
+        ask(coach, endpoint, "Too much?", fact("You ran 18 km."), sent_at=NIGHT)
+        assert coach.judge.ages == [f"received minutes ago, sent at an unknown time; {NO_DAY}"]
+
+
+def test_a_repeat_is_told_by_the_send_times(coach):
+    def take(text, sent):
+        svc._take_message("runner", svc._UserMessage(text, MORNING, sent))
+        return [(m.text, m.sent) for m in svc._user_messages["runner"]]
+
+    take("Ran 8 km.", NIGHT - 720 * MINUTES)
+    # Ten hours apart, delivered together: two runs, not one message sent again.
+    assert take("Ran 8 km.", NIGHT - 120 * MINUTES) == [("Ran 8 km.", NIGHT - 720 * MINUTES), ("Ran 8 km.", NIGHT - 120 * MINUTES)]
+    assert take("Ran 8 km.", NIGHT) == [("Ran 8 km.", NIGHT - 720 * MINUTES), ("Ran 8 km.", NIGHT)]
+    # Again, without a send time: the newer copy counts, so no day is known of it.
+    assert take("Too much?", MORNING - 5 * MINUTES)[-1] == ("Too much?", MORNING - 5 * MINUTES)
+    assert take("Too much?", None)[2:] == [("Too much?", None)]
+
+
+@pytest.mark.parametrize("endpoint", ENDPOINTS)
+def test_an_old_message_that_gives_up_its_wait_keeps_its_send_time(coach, clock, monkeypatch, endpoint):
+    monkeypatch.setattr(svc, "_lock_wait_s", lambda: 0.2)
+    clock(MORNING)
+
+    async def run():
+        hold = await svc._user_turns.acquire("runner")
+        try:
+            await _post(endpoint, user_id="runner", text=RAN, channel="test", sent_at=NIGHT.isoformat())
+        finally:
+            hold.release()
+
+    asyncio.run(run())
+    ask(coach, endpoint, "Too much?", fact("You ran 18 km."), sent_at=MORNING)
+    assert coach.judge.ages == [f"sent 10 h ago; {NO_DAY}"]
+
+
+@pytest.mark.parametrize("endpoint", ENDPOINTS)
+def test_a_new_session_keeps_the_message_it_was_made_with_also_when_that_is_the_oldest(coach, clock, endpoint):
+    clock(MORNING)
+    ask(coach, endpoint, "Sorry, it was 21 km.", "Good.", sent_at=NIGHT + 30 * MINUTES)
+    coach.renamed = True
+    clock(MORNING + MINUTES)
+    ask(coach, endpoint, RAN, "Good.", sent_at=NIGHT)
+    assert kept() == [RAN]
 
 
 @pytest.mark.parametrize("endpoint", ENDPOINTS)

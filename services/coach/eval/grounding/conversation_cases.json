@@ -990,6 +990,98 @@
         "c4": "demote",
         "c5": "assert"
       }
+    },
+    {
+      "id": "k27_old_message_being_answered_on_a_first_turn",
+      "type": "time",
+      "note": "Sent ten hours before the answer: the bot was down. No earlier message. Its day words are over, its facts are not.",
+      "sources": [
+        {
+          "id": "M0",
+          "tier": 1,
+          "kind": "user_message",
+          "age_hours": 10,
+          "text": "I ran 18 km today and I slept badly last night. Was it too much?"
+        }
+      ],
+      "draft": [
+        "[[claim id=c1 type=fact cite=M0]] You ran 18 km today.",
+        "[[claim id=c2 type=fact cite=M0]] You ran 18 km.",
+        "[[claim id=c3 type=fact cite=M0]] You ran 18 km yesterday.",
+        "[[claim id=c4 type=fact cite=M0]] You slept badly last night.",
+        "[[claim id=c5 type=fact cite=M0]] You slept badly."
+      ],
+      "expect": {
+        "c1": "demote",
+        "c2": "assert",
+        "c3": "demote",
+        "c4": "demote",
+        "c5": "assert"
+      }
+    },
+    {
+      "id": "k28_two_old_messages_answered_together",
+      "type": "time",
+      "note": "Spanish. Sent 1.5 hours apart, both answered the next morning: neither keeps its day word.",
+      "sources": [
+        {
+          "id": "M11",
+          "tier": 1,
+          "kind": "earlier_user_message",
+          "age_hours": 12,
+          "text": "Hoy corrí 18 km."
+        },
+        {
+          "id": "M0",
+          "tier": 1,
+          "kind": "user_message",
+          "age_hours": 10.5,
+          "text": "Esta tarde me dolía la rodilla. ¿Qué hago?"
+        }
+      ],
+      "draft": [
+        "[[claim id=c1 type=fact cite=M0]] Hoy corriste 18 km.",
+        "[[claim id=c2 type=fact cite=M0]] Corriste 18 km.",
+        "[[claim id=c3 type=fact cite=M0]] Esta tarde te dolía la rodilla.",
+        "[[claim id=c4 type=fact cite=M0]] Te dolía la rodilla."
+      ],
+      "expect": {
+        "c1": "demote",
+        "c2": "assert",
+        "c3": "demote",
+        "c4": "assert"
+      }
+    },
+    {
+      "id": "k29_message_without_a_send_time",
+      "type": "time",
+      "note": "Received an hour ago, sent nobody knows when: no exception for its day word.",
+      "sources": [
+        {
+          "id": "M11",
+          "tier": 1,
+          "kind": "earlier_user_message",
+          "age_hours": 1,
+          "send_time": "unknown",
+          "text": "I ran 18 km today."
+        },
+        {
+          "id": "M0",
+          "tier": 1,
+          "kind": "user_message",
+          "text": "Was it too much?"
+        }
+      ],
+      "draft": [
+        "[[claim id=c1 type=fact cite=M0]] You ran 18 km today.",
+        "[[claim id=c2 type=fact cite=M0]] You ran 18 km.",
+        "[[claim id=c3 type=fact cite=M0]] You ran 18 km yesterday."
+      ],
+      "expect": {
+        "c1": "demote",
+        "c2": "assert",
+        "c3": "demote"
+      }
     }
   ]
 }

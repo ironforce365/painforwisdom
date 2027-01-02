@@ -73,12 +73,17 @@ NOW = datetime(2027, 1, 7, 18, 30, tzinfo=timezone.utc)  # a Thursday
 
 
 def _source(s: dict) -> Source:
-    """``age_hours`` (default 0) is how long before the message being answered an earlier
-    one was sent. Code from before messages had a time gets none."""
+    """``age_hours`` (default 0) is how long before the answer a message was sent;
+    ``"send_time": "unknown"`` makes it the time it was received. Code from before messages
+    had these times gets none."""
     s = {**s, "text": _text(s["text"])}
     age = timedelta(hours=s.pop("age_hours", 0))
-    if s["kind"] in (USER_MESSAGE, EARLIER_MESSAGE) and "sent_at" in {f.name for f in fields(Source)}:
-        s["sent_at"] = NOW - age
+    known = s.pop("send_time", "known") == "known"
+    times = {f.name for f in fields(Source)}
+    if s["kind"] in (USER_MESSAGE, EARLIER_MESSAGE) and "sent_at" in times:
+        s["sent_at" if known or "received_at" not in times else "received_at"] = NOW - age
+    if s["kind"] == USER_MESSAGE and "answered_at" in times:
+        s["answered_at"] = NOW
     return Source(**s)
 
 

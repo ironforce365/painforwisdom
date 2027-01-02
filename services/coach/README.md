@@ -114,9 +114,9 @@ The coach cites `M0` for anything the user wrote in the conversation: it is not 
 and a fact counts whichever of the user's messages states it.
 
 Earlier messages (owner decision 2027-01-01) are kept only with the gate on, and only in the memory of the
-process (`agent/service.py:_user_messages`), each with the time it was received, until a `/reset` or a
+process (`agent/service.py:_user_messages`), each with the time it was sent and the time it was received, until a `/reset` or a
 restart, which drop the session too. A message is kept as its turn starts, so a turn that fails keeps it as
-well: a correction sent in it counts. The same text again within six hours takes the place of the first one,
+well: a correction sent in it counts. Their order is that of the send times. The same text sent again within six hours takes the place of the first one,
 so a retry fills no room. A turn that reports another session id than the one it resumed drops the older
 messages. A session the CLI no longer finds is not dropped: every turn fails until a `/reset` or a
 restart. Per user at most 21 messages of at most 6,000 bytes each (126,000 bytes). Never kept: coach
@@ -128,6 +128,26 @@ does ground "you ran 18 km". The time zone of the user is not known, so an age l
 "today" or "yesterday" of the coach about an earlier message becomes a question, or the coach leaves the word
 out. Exceptions: up to two hours after the message a day word may be repeated as the user wrote it, which can
 be wrong around midnight (accepted by the client), and "yesterday" holds for a message of exactly 24 hours ago.
+
+**When the user sent it.** Telegram keeps what is sent while the bot is down and delivers it afterwards, so
+the bot passes the send time of each message (`sent_at` in the turn body, Telegram's `date`) and ages count
+from there to the moment of the answer. A message that is itself more than two hours old when it is answered
+follows the same rule for its time words, also on a first turn. `sent_at` is optional and never fails a turn:
+
+| `sent_at` | What the service does |
+|---|---|
+| up to 2 minutes ahead of its own clock | counts as now: Telegram's clock may run ahead |
+| up to 48 hours old | used as it is. Telegram keeps an undelivered message 24 hours; the rest is for one that waits in the bot behind a backlog |
+| missing, without a zone, not ISO 8601, further ahead or older | no send time; a value that was there is logged as ignored |
+
+Without a send time the arrival gives the age and the order, but no day word of that message is ever
+repeated to the user later, not within two hours either. The facts in it stay usable. While such a message is
+itself being answered its words stand, however late it came: a known limit. The bot sends no time for an
+edited message, because its words can be of the first text or of the last change.
+
+Bot and agent ship together. A new bot with an old agent changes nothing, since the old agent ignores the field. A new
+agent with an old bot gets no send times: no day word of an earlier message is repeated, everything else
+works.
 
 A claim that is not grounded becomes one question, written by the judge in the same call. When that
 question is not usable, a second model call writes it; when that one fails, the claim is left out and the
@@ -141,8 +161,9 @@ continues the conversation, does not mention it and does not retry.
 
 ## Turn protocol: `POST /turn/stream`
 
-Same body as `POST /turn`: `{"user_id", "text", "language_code"?, "channel"?}` (`channel: "test"`
-writes no inbox entry and no memory). The reply is NDJSON (`application/x-ndjson`), one JSON
+Same body as `POST /turn`: `{"user_id", "text", "language_code"?, "channel"?, "sent_at"?}` (`channel: "test"`
+writes no inbox entry and no memory; `sent_at` is when the user sent the message, ISO 8601 with a zone, see
+"When the user sent it" above). The reply is NDJSON (`application/x-ndjson`), one JSON
 object per line (`agent/service.py:turn_stream`). The line types:
 
 | Line | Meaning |

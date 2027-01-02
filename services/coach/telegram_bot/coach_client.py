@@ -5,6 +5,7 @@ import os
 import socket
 import threading
 import time
+from datetime import datetime
 from typing import Iterator
 
 import httpx
@@ -93,6 +94,16 @@ def auth_headers(token: str | None = None) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"} if token else {}
 
 
+def _turn_body(user_id: str, text: str, language_code: str | None,
+               sent_at: datetime | None, **more) -> dict:
+    """The JSON body of a turn. ``sent_at``, when the user sent the message, is left out when
+    it is not known: the agent then takes no day from the time the message came in."""
+    body = {"user_id": user_id, "text": text, "language_code": language_code, **more}
+    if sent_at is not None:
+        body["sent_at"] = sent_at.isoformat()
+    return body
+
+
 class CoachClient:
     def __init__(self, base_url: str, timeout: httpx.Timeout | float | None = None,
                  token: str | None = None, turn_limit_s: float = TURN_LIMIT_S):
@@ -103,7 +114,7 @@ class CoachClient:
                                     headers=auth_headers(token))
 
     def turn(self, user_id: str, text: str, language_code: str | None = None,
-             channel: str = "live") -> dict:
+             channel: str = "live", *, sent_at: datetime | None = None) -> dict:
         # Time the turn for p95 monitoring. Classify the exit: "ok" on success,
         # "timeout" for httpx read/write/pool timeouts (agent alive but slow),
         # "down" for anything else (unreachable/broken), then re-raise so caller
@@ -112,8 +123,7 @@ class CoachClient:
         try:
             r = self._client.post(
                 "/turn",
-                json={"user_id": user_id, "text": text,
-                      "language_code": language_code, "channel": channel},
+                json=_turn_body(user_id, text, language_code, sent_at, channel=channel),
             )
             r.raise_for_status()
             result = r.json()
@@ -164,7 +174,8 @@ class CoachClient:
 
     def stream_turn(
         self, user_id: str, text: str, language_code: str | None = None,
-        *, record_metrics: bool = True, report_error: bool = False,
+        *, sent_at: datetime | None = None,
+        record_metrics: bool = True, report_error: bool = False,
     ) -> Iterator:
         """Stream a coaching turn from /turn/stream. Parses the NDJSON protocol —
         one JSON object per line — and yields, in order, until the terminal
@@ -220,7 +231,7 @@ class CoachClient:
             with self._client.stream(
                 "POST",
                 "/turn/stream",
-                json={"user_id": user_id, "text": text, "language_code": language_code},
+                json=_turn_body(user_id, text, language_code, sent_at),
             ) as r:
                 r.raise_for_status()
                 remaining = max(0.0, self.turn_limit_s - (time.monotonic() - start))

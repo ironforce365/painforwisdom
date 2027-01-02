@@ -216,7 +216,8 @@ def test_conversation_cases_cover_every_type_and_expect_an_action_for_every_clai
         assert set(c["expect"].values()) == {"assert", "demote"} or c["type"] in ("earlier_fact", "memory", "time"), c["id"]
         # As the service lists them: oldest first from M11 on, then the message being answered.
         mine = [(s.id, s.kind) for s in c["sources"] if "user_message" in s.kind]
-        assert len(mine) >= 2 and mine == [
+        alone = c["id"] == "k27_old_message_being_answered_on_a_first_turn"
+        assert len(mine) >= (1 if alone else 2) and mine == [
             *((f"M{n}", "earlier_user_message") for n in range(11, 10 + len(mine))), ("M0", "user_message")], c["id"]
         # No claim cites an earlier message: the coach knows no id for it.
         assert not {cite for x in claims for cite in x.cites if cite.startswith("M")} - {"M0", "M1"}, c["id"]
@@ -234,10 +235,22 @@ def test_conversation_cases_cover_every_type_and_expect_an_action_for_every_clai
     ("k23_today_of_29_hours_ago", "sent 29 h ago; its day is not certain, no time word of it holds now"),
     ("k24_today_of_exactly_24_hours_ago", 'sent 24 h ago; its "today" is "yesterday" now'),
     ("k26_day_words_of_the_same_sitting", "sent 2 h ago; its time words may be repeated as written"),
+    ("k28_two_old_messages_answered_together", "sent 12 h ago; its day is not certain, no time word of it holds now"),
+    ("k29_message_without_a_send_time",
+     "received 1 h ago, sent at an unknown time; its day is not certain, no time word of it holds now"),
     ("k25_today_of_66_hours_ago", "sent about 3 days ago; its day is not certain, no time word of it holds now"),
 ])
 def test_the_judge_reads_the_age_a_case_gives_its_message(case, age):
     assert f"(tier1,earlier_user_message, {age}) " in _fmt_sources(_conversation_cases()[case]["sources"])
+
+
+@pytest.mark.parametrize("case, kind", [
+    ("k27_old_message_being_answered_on_a_first_turn", "user_message, sent 10 h ago; its day is not certain, no time word of it holds now"),
+    ("k28_two_old_messages_answered_together", "user_message, sent 10 h ago; its day is not certain, no time word of it holds now"),
+    ("k15_today_of_three_days_ago", "user_message"),
+])
+def test_only_an_old_message_being_answered_has_an_age(case, kind):
+    assert f"[M0] (tier1,{kind}) " in _fmt_sources(_conversation_cases()[case]["sources"])
 
 
 def test_the_cases_load_on_code_whose_messages_have_no_time(monkeypatch):
