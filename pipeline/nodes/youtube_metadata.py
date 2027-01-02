@@ -220,12 +220,13 @@ def _activity_short(state: State, data: Dict[str, Any], t0: float) -> Dict[str, 
     parsed, usage, warning, stop_reason, chosen, block, reason = _choose_source(
         state, model, data, found, rejected, config["kind"])
     usage["cost_usd"] = round(usage["cost_usd"], 6)
+    video: Optional[Path] = None
     if chosen:
         try:
             video = short.build(run_dir, chosen)
         except short.ShortError as exc:
-            chosen, reason = [], str(exc)
-    if not chosen:
+            reason = str(exc)
+    if video is None:
         decisions.record(run_dir, stage, content, block, data, decision="skip", reason=reason, rejected=rejected)
         return _skip(state, t0, reason, model=model, **usage, stop_reason=stop_reason)
 
