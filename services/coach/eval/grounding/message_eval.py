@@ -6,8 +6,10 @@ the REAL subscription judge and counts what the gate does with each claim.
     PYTHONPATH=services/coach python -m eval.grounding.message_eval --repeat 3
 
 ``--without-user-message`` drops the user_message sources: what the judge got before
-the gate accepted them. The same file must run on commit e301d01, where
-``types.KIND_USER_MESSAGE`` does not exist yet: import nothing newer than that commit.
+the gate accepted them. ``--cases conversation_cases.json`` runs the cases with earlier
+messages of the conversation, and ``--without-earlier-messages`` drops those sources. The
+same file must run on commit e301d01, where ``types.KIND_USER_MESSAGE`` does not exist
+yet: import nothing newer than that commit.
 """
 from __future__ import annotations
 
@@ -15,6 +17,8 @@ import argparse
 import json
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import fields
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from eval.grounding.gate import run_gate
@@ -23,6 +27,7 @@ from eval.grounding.rewriter import demote_to_question
 from eval.grounding.types import Source
 
 USER_MESSAGE = "user_message"
+EARLIER_MESSAGE = "earlier_user_message"
 _CASES = Path(__file__).parent / "message_cases.json"
 
 ASSERT, READ, DEMOTE = "assert", "state_as_read", "demote"
@@ -64,6 +69,19 @@ def _text(value) -> str:
     return "\n".join(lines)
 
 
+NOW = datetime(2027, 1, 7, 18, 30, tzinfo=timezone.utc)  # a Thursday
+
+
+def _source(s: dict) -> Source:
+    """``age_hours`` (default 0) is how long before the message being answered an earlier
+    one was sent. Code from before messages had a time gets none."""
+    s = {**s, "text": _text(s["text"])}
+    age = timedelta(hours=s.pop("age_hours", 0))
+    if s["kind"] in (USER_MESSAGE, EARLIER_MESSAGE) and "sent_at" in {f.name for f in fields(Source)}:
+        s["sent_at"] = NOW - age
+    return Source(**s)
+
+
 def load_cases(path: Path = _CASES) -> list[dict]:
     """The cases with their texts expanded and their sources built."""
     cases = json.loads(Path(path).read_text(encoding="utf-8"))["cases"]
@@ -71,7 +89,7 @@ def load_cases(path: Path = _CASES) -> list[dict]:
         {
             **case,
             "draft": _text(case["draft"]),
-            "sources": [Source(**{**s, "text": _text(s["text"])}) for s in case["sources"]],
+            "sources": [_source(s) for s in case["sources"]],
         }
         for case in cases
     ]
@@ -103,10 +121,11 @@ def _miss_kind(expected: str, got: str) -> str:
     return "other_misses"
 
 
-def run_case(case: dict, *, temperature: int, with_user_message: bool = True,
+def run_case(case: dict, *, temperature: int, drop: frozenset[str] = frozenset(),
              judge_fn=judge_claims, rewrite_fn=demote_to_question) -> dict:
-    """One case through the gate once: ``{"counts", "misses", "errors"}``."""
-    sources = [s for s in case["sources"] if with_user_message or s.kind != USER_MESSAGE]
+    """One case through the gate once, without the sources of the kinds in ``drop``:
+    ``{"counts", "misses", "errors"}``."""
+    sources = [s for s in case["sources"] if s.kind not in drop]
     counts: Counter = Counter()
     errors: list[str] = []
     verdicts: dict = {}
@@ -127,7 +146,7 @@ def run_case(case: dict, *, temperature: int, with_user_message: bool = True,
             return rewrite_fn(claim, srcs)
         except Exception as e:  # noqa: BLE001
             # The claim is already demoted; only its question is missing. Keep the
-            # decisions of the run. (In the coach this sends the draft ungated.)
+            # decisions of the run. (In the coach the claim is left out.)
             counts["failed_rewrite"] += 1
             errors.append(f"rewrite: {_short(e)}")
             return "(rewrite failed)?"
@@ -154,14 +173,14 @@ def run_case(case: dict, *, temperature: int, with_user_message: bool = True,
 
 
 def evaluate(cases: list[dict], *, temperature: int, repeat: int, workers: int,
-             with_user_message: bool = True, judge_fn=judge_claims,
+             drop: frozenset[str] = frozenset(), judge_fn=judge_claims,
              rewrite_fn=demote_to_question) -> dict:
     """Every case ``repeat`` times. ``{"cases": [{id, counts, misses, errors}], "total"}``."""
     jobs = [(case, n) for case in cases for n in range(1, repeat + 1)]
     with ThreadPoolExecutor(max_workers=workers) as pool:
         runs = list(pool.map(
             lambda job: run_case(job[0], temperature=temperature,
-                                 with_user_message=with_user_message,
+                                 drop=drop,
                                  judge_fn=judge_fn, rewrite_fn=rewrite_fn),
             jobs,
         ))
@@ -202,14 +221,20 @@ def _main() -> None:
     ap = argparse.ArgumentParser(description="Evaluate the user's message as a grounding source (real judge).")
     ap.add_argument("--without-user-message", action="store_true",
                     help="drop the user_message sources, as the judge got them before")
+    ap.add_argument("--without-earlier-messages", action="store_true",
+                    help="drop the earlier_user_message sources, as the judge got them before")
+    ap.add_argument("--cases", default=_CASES.name, metavar="FILE",
+                    help="message_cases.json (default) or conversation_cases.json, in this directory")
     ap.add_argument("--repeat", type=int, default=3)
     ap.add_argument("--temperature", type=int, default=5)
     ap.add_argument("--workers", type=int, default=3)
     args = ap.parse_args()
-    report = evaluate(load_cases(), temperature=args.temperature, repeat=args.repeat,
-                      workers=args.workers, with_user_message=not args.without_user_message)
-    print(f"message_eval: temperature {args.temperature}, repeat {args.repeat}, user message "
-          f"{'dropped' if args.without_user_message else 'as a source'}\n")
+    drop = {USER_MESSAGE} if args.without_user_message else set()
+    drop |= {EARLIER_MESSAGE} if args.without_earlier_messages else set()
+    report = evaluate(load_cases(_CASES.parent / args.cases), temperature=args.temperature,
+                      repeat=args.repeat, workers=args.workers, drop=frozenset(drop))
+    print(f"message_eval: {args.cases}, temperature {args.temperature}, repeat {args.repeat}, "
+          f"dropped sources: {', '.join(sorted(drop)) or 'none'}\n")
     print(format_report(report))
 
 

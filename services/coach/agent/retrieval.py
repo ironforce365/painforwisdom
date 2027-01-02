@@ -14,6 +14,7 @@ the reranker on every call.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import threading
@@ -196,16 +197,39 @@ def retrieve_for_turn(text: str) -> tuple[str, list[str]]:
     return block, slugs
 
 
+_DOCTRINE_ID_MIN, _DOCTRINE_IDS = 10_000, 90_000  # five digits, no leading zero
+
+
+def _doctrine_number(text: str) -> int:
+    digest = hashlib.sha256(text.encode("utf-8", "surrogatepass")).digest()
+    return _DOCTRINE_ID_MIN + int.from_bytes(digest[:8], "big") % _DOCTRINE_IDS
+
+
 def doctrine_sources(results: list[dict]) -> list[tuple[str, str]]:
-    """``[(id, text)]`` of the retrieved principles: ``D1``..``Dn``, in order.
+    """``[(id, text)]`` of the retrieved principles, in order.
+
+    An id is ``D`` and five digits taken from the text of the principle, not its rank:
+    the blocks of earlier turns stay in the coach's session, so a principle must keep
+    its id when it comes back at another rank, and an id of an earlier turn must not
+    name another principle now. Made from the text, it needs no state that a reset, a
+    restart, a failed turn or an outreach fork could leave wrong.
 
     The one place where doctrine ids are made. The `<doctrine>` block shows them to
     the coach, and the grounding gate lists the same pairs as sources
     (service._slugs_to_sources), so an id the coach can read is an id it can cite.
-    Blank results are dropped before numbering: the ids have no gaps.
+    Blank results are dropped. Two principles of one turn never share an id: the
+    later one in text order, whatever their ranks, takes the next free number.
     """
-    texts = [(r.get("text") or "").strip() for r in results]
-    return [(f"D{n}", text) for n, text in enumerate((t for t in texts if t), 1)]
+    texts = [t for t in ((r.get("text") or "").strip() for r in results) if t]
+    numbers: dict[int, int] = {}  # position in texts -> number
+    taken: set[int] = set()
+    for i in sorted(range(len(texts)), key=texts.__getitem__):
+        n = _doctrine_number(texts[i])
+        while n in taken:
+            n = _DOCTRINE_ID_MIN + (n + 1 - _DOCTRINE_ID_MIN) % _DOCTRINE_IDS
+        taken.add(n)
+        numbers[i] = n
+    return [(f"D{numbers[i]}", text) for i, text in enumerate(texts)]
 
 
 def format_doctrine_context(results: list[dict]) -> str:

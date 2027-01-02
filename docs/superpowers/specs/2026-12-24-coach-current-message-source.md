@@ -3,6 +3,10 @@
 Feature order fo-93a5aa45. Follows option 4 of
 `docs/investigations/painforwisdom-253-coach-turn-latency.md` (PR #193).
 
+> **Amended 2027-01-01** (section 7): the user's earlier messages of the conversation are a source too, doctrine ids
+> come from the text of the principle, and `decide` also looks at the label the coach gave. The text below is as it
+> was decided on 2026-12-24, with a mark where section 7 changes it.
+
 ## 1. Decisions and limits
 
 Owner decisions, both 2026-12-24:
@@ -21,7 +25,7 @@ What becomes a source:
 | Voice note | yes. The bot transcribes it (`telegram_bot/bot.py`) and sends the transcript as `Turn.text` |
 | Coach's own replies, earlier or current | no |
 | Tool output (`search_vault`) | no, as today |
-| Earlier user messages | not through this source; they reach the judge as memories (`M1`), as today |
+| Earlier user messages | not through this source; they reach the judge as memories (`M1`), as today. **Reversed 2027-01-01, see section 7** |
 | `/outreach` directive | no. It is text the service writes and it quotes the coach's last message |
 
 What the source can ground: only a **fact about the user or their training that the user stated**. Never a general
@@ -250,6 +254,67 @@ knowledge base. Also list any run above that was not done.
 - A user's general statement that has become a memory can still ground a conceptual claim on a later turn.
 - Retrieval on the question without the brief, and a structured brief field.
 
+## 7. Amendment 2027-01-01: the whole conversation, and doctrine ids that last
+
+**Owner decision, 2027-01-01.** What the user said earlier in the same conversation counts as a grounding source for
+facts about the user. Why: a run brief of turn 1 was no source in turn 2. The coach still had it through the resumed
+session and said a true figure from it, and the gate turned the figure into a question.
+
+This reverses the row "Earlier user messages" of section 1. Everything else there holds: the coach's own replies and the
+`/outreach` directive are still no source, and "grounded" still means "the user said so".
+
+What is new beside sections 2 to 4:
+
+- **Kind and ids.** `KIND_EARLIER_MESSAGE = "earlier_user_message"`, tier 1, ids `M11`, `M12`, ..., oldest first.
+  `_SOURCE_ID_RE` matches them, and they start at 11 so that they never meet `M0` or `M1`. The coach never sees them:
+  it cites `M0` for anything the user wrote in the conversation, and the judge counts every user message for a fact,
+  cited or not (rule 3). So the coach has nothing to count, and no cite goes stale.
+- **Routing.** The user's own words are `user_message` and `earlier_user_message`. Both ground a fact and never a
+  conceptual claim. New for both: a claim the coach labelled conceptual and the judge calls a fact must pass both
+  rules. The evaluation showed why: the user had said "Heart rate always drifts up by ten percent in the last hour",
+  the coach's claim said the same with the label `conceptual`, and the judge called it a fact the user stated, three
+  times of three.
+- **Judge rules.** One more paragraph, sent only when there are earlier messages: rules 1 to 8 hold for them, they are
+  listed oldest first and `M0` is newer than all, and where two of them contradict each other the newer one wins. One
+  exception: a message whose turn gave up while `M0` still waited was sent after it. It is marked so, a rule sent only
+  then says that it is the newer one, and the service keeps the messages in the order they arrived.
+- **Age.** The service keeps the time each message was received. The judge reads the age of each one outside its text, and
+  the present time. Words bound to a time ("today", "this week", "now", in any language) count from when their message was
+  sent. The time zone of the user is not known, so an age does not give a day: a day word of the coach is grounded only when
+  the age makes the day certain, which is at exactly 24 hours ("yesterday") or a whole number of days. One accepted
+  exception: up to two hours a day word may be repeated as the user wrote it. Without its time word the fact stays usable
+  at any age.
+- **When the gate fails.** Nothing that fails in it sends a tagged claim unchecked. A demoted claim whose question could not
+  be written is left out and the rest stays gated; when the judge or the gate itself fails, all tagged claims are left
+  out. This replaces "the draft goes out ungated" wherever this spec says it.
+- **Budget.** 6,000 bytes once escaped for each message, 23,000 for all, newest first, at most 20; a visible line when
+  older ones are left out. Next to them `M0` has 48,100 bytes as well as its 12,000 characters. Sizes:
+  `services/coach/eval/grounding/README.md`, "What the judge reads".
+- **Where the text comes from.** The service keeps it itself, in the memory of the process, for as long as the session it
+  belongs to. Not on disk, not from mem0, not from the session files of the CLI, which hold the composed prompt and the
+  coach's words. A message is kept as its turn starts, so that one whose turn fails counts too, for example a correction.
+  The same text again within six hours takes the place of the first. A `/reset` drops all of them, whenever it arrives.
+- **Doctrine ids.** `D` and five digits made from the text of the principle, in place of its rank (`D1`..`Dn`, 2026-12-31).
+  Only the ids of this turn's block are valid, as before.
+
+Evidence: `conversation_cases.json` and `conversation_eval.py`. Decisions with their whys: `docs/os/decisions.md`,
+2027-01-01. Checks after the ship: `docs/os/not-verified.md`.
+
+Known limits:
+
+- `/outreach` has no source of the user's words, neither the current nor the earlier ones. Decided, to keep it as it is.
+- A message sent more than two hours ago and a claim with "today" or "yesterday" about it: a question, also when it is
+  right. Up to two hours a repeated "today" can be wrong around midnight. The service does not know the time zone.
+- Two claims with the same id share one verdict, and text before a tag in the middle of a sentence is not judged
+  (`docs/os/not-verified.md`). Separate orders of the client.
+- Memories have no date, so an old "today" that became a memory is not covered.
+- A message that arrives while a `/reset` still waits for an earlier turn, and gives up its own wait for the lock, is
+  dropped by that reset although it was sent after it.
+- A message the crisis filter answers is not kept, as before.
+- A user who only answers "yes" to a question of the coach has not stated the fact in it. It is demoted.
+- A general claim the coach labels as a fact about the user, and the judge accepts as one, is asserted. Only the judge
+  can tell.
+
 ## Agent profile
 
 You are a Python engineer working on the coach in `services/coach/` of the public repository painforwisdom. You change
@@ -257,8 +322,8 @@ the grounding gate, the code that hands it sources, or its evaluation, one secti
 
 What you must know:
 
-- The gate runs in production. An exception inside it returns the draft ungated (`integration.maybe_gate`), so every new
-  failure path you add is a way for an unchecked claim to reach a user.
+- The gate runs in production. An exception inside it costs the reply all its tagged claims (`integration.maybe_gate`), so
+  every new failure path you add is a way to send the user half a reply.
 - `decide` is the hard guarantee, the judge prompt is a soft one. Whatever can be enforced in `decide` goes there.
 - ContextVars carry a turn's doctrine and memory text. Use `asyncio.timeout`, never `wait_for`, around them.
 - `/turn`, `/turn/stream` and `/outreach` share helpers. Check all three after touching one.
