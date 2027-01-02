@@ -43,6 +43,33 @@ The coach emits each claim tagged (adopted in Stream 2):
 `type` ∈ {fact, interpretation, conceptual}; `cite` required for fact/conceptual;
 `conf` 1–10 required for interpretation. Untagged lines pass through.
 
+Each tag starts its own line. When the coach breaks that rule, `segmenter.py` follows one
+principle: nothing that may be part of a claim goes out unjudged. In doubt more is judged,
+or the text is left out and counted in `bad_tags`.
+
+| The draft has | What happens |
+|---|---|
+| a tag in the middle of a sentence | the whole sentence of that line is the claim, in its order |
+| a complete sentence before the tag, on its line | it stays untagged |
+| no certain end before the tag: an abbreviation ("approx.", "Dr.", "aprox."), a decimal point, "...", an open quote or bracket, a small letter next | the text before the tag is judged with the claim |
+| a list marker, a number or a bold lead ("**Recovery:**") before the tag | it is the beginning of the claim |
+| two tags of one type in one sentence | one claim, with the sources of both and the lower confidence (none when one tag has none) |
+| two tags of different types in one sentence, or one that cannot be read | the sentence is left out: one label would judge a part of it by the wrong rule |
+| two sentences on one line, each with its tag | a claim each |
+
+The end of a sentence before a tag is certain only at ".", "!" or "?" with a space and a
+capital (or "¿", "¡") next. The list of abbreviations cannot be complete, so a word that
+looks like one ends no sentence there: no vowel ("km."), or short with a capital in the
+middle of a sentence. The sentence is looked for on the line of the tag only. Untagged text
+is sent after the judged claims, wherever it stood in the draft.
+
+A piece of a tag is never sent. What counts as one is what only a tag has: an attribute
+with a value of the protocol (`type=fact`, `cite=M0`), an attribute right behind the word
+`claim`, or `id=`, `type=`, `cite=` or `conf=` closed by `]]`. Below a tag with no closing
+brackets, also a line that goes on with the inside of a tag or has its `]]`. All else is
+prose: `type=easy`, `pace=5:30`, a web address, a stray `]]`. The same holds for the text
+of a claim. Parsing takes time in proportion to the length of the draft, malformed or not.
+
 **Stream 2 (built, flag-gated):** with `COACH_GROUNDING_GATE=1` the coach's
 system prompt appends `coach_prompt_claims.md` (the tagging contract — `cite=S1`
 = the supplied vault context), retrieval plumbs real chunk text into the judge's
@@ -197,7 +224,7 @@ Each failure has its own flag on the `gate_judge` line of `coach.perf`, next to
 | `judge_cli_output=1` | the output of the CLI is not JSON | the same |
 | `judge_bad_verdicts=1` | the judge answered, but its verdicts cannot be parsed | the same |
 | `gate_error=1` | any other error in the gate; the log has the traceback | the same |
-| `bad_tags=N` | N claim tags that cannot be read (unknown type, no closing brackets, no claim), or lines with the remains of one | the gated reply without them and their claims |
+| `bad_tags=N` | N claim tags that cannot be read (unknown type, no closing brackets, no claim) or that share a sentence with a tag of another type, or lines with the remains of one | the gated reply without them and their claims |
 | `store_failed=1` | the corpus or the open validations cannot be opened or written | the gated reply; only the record is lost |
 | none, `removed=N` | the judge demoted a claim, its question is not usable, and the second call that writes one (`rewrites=`) failed or returned no words. No further one is tried in the turn | the gated reply without those claims |
 
