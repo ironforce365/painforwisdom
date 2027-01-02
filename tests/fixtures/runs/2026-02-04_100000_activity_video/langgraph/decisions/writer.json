@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "stage": "writer",
+  "content": "blog post",
+  "decision": "skip",
+  "reason": "the coaching thought was skipped",
+  "inputs": [
+    {
+      "id": "T1",
+      "used": false,
+      "reason": "the coaching thought was skipped"
+    },
+    {
+      "id": "S1",
+      "used": false,
+      "reason": "the coaching thought was skipped"
+    }
+  ],
+  "private_terms": null,
+  "source": null,
+  "rejected": [],
+  "complete": true
+}

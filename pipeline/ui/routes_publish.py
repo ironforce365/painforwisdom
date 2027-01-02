@@ -25,6 +25,7 @@ class SaveBody(PublishBody):
 
 class ConfirmBody(SaveBody):
     acknowledge_warnings: bool = False
+    acknowledged: list[str] = []  # an activity run: the warnings the form showed, as they were shown
 
 
 @router.get("/api/runs/{run_id}/publish")
@@ -41,7 +42,7 @@ def post_publish(request: Request, run_id: str, target: str, body: ConfirmBody):
         return JSONResponse({"detail": "image: save the picture before publishing"}, status_code=400)
     try:
         return publish.confirm(request.app.state.settings, run_id, target, body.fields, body.version,
-                               body.acknowledge_warnings)
+                               body.acknowledge_warnings, body.acknowledged)
     except publish.PublishError as e:
         return JSONResponse(e.body, status_code=e.status)
 

@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "stage": "research",
+  "content": "Notion research pages",
+  "decision": "skip",
+  "reason": "the thought names no claim to look up",
+  "inputs": [
+    {
+      "id": "C1",
+      "used": false,
+      "reason": "the stage did not say"
+    },
+    {
+      "id": "C2",
+      "used": false,
+      "reason": "the stage did not say"
+    },
+    {
+      "id": "K1",
+      "used": false,
+      "reason": "the stage did not say"
+    },
+    {
+      "id": "N1",
+      "used": false,
+      "reason": "the stage did not say"
+    },
+    {
+      "id": "S1",
+      "used": false,
+      "reason": "the stage did not say"
+    },
+    {
+      "id": "S2",
+      "used": false,
+      "reason": "the stage did not say"
+    },
+    {
+      "id": "G1",
+      "used": false,
+      "reason": "the stage did not say"
+    },
+    {
+      "id": "P1",
+      "used": false,
+      "reason": "the stage did not say"
+    }
+  ],
+  "private_terms": null,
+  "source": null,
+  "rejected": [],
+  "complete": false
+}

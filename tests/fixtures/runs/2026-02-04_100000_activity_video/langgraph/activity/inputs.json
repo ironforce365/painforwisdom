@@ -1,0 +1,55 @@
+{
+  "schema": 1,
+  "activity": {
+    "id": "invented-2",
+    "title": "Hollow Fen Circuit",
+    "date": "2026-02-03",
+    "page_public": true,
+    "page_urls": []
+  },
+  "selection": {
+    "whole": true,
+    "windows": [
+      {
+        "id": "whole",
+        "kind": "whole",
+        "label": "Whole activity",
+        "start_s": 0.0,
+        "end_s": 5460.0
+      }
+    ]
+  },
+  "video": {
+    "path": "/recordings/invented_morning.mp4",
+    "start_offset_s": null,
+    "duration_s": 95.0,
+    "timing": "none",
+    "reason": "its file name holds no time and the file has no creation time",
+    "cuts": []
+  },
+  "media": [],
+  "inputs": [
+    {
+      "id": "T1",
+      "kind": "transcript",
+      "origin": "said",
+      "text": "",
+      "offset_s": null,
+      "media": null,
+      "windows": [],
+      "missing": "no clear speech"
+    },
+    {
+      "id": "S1",
+      "kind": "stats",
+      "origin": "measured",
+      "text": "distance 9.1 km, moving time 1:12:00",
+      "offset_s": null,
+      "media": null,
+      "windows": [
+        "whole"
+      ],
+      "missing": null
+    }
+  ]
+}

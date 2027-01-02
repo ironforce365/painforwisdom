@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "stage": "kb_curator",
+  "content": "vault entry",
+  "decision": "use",
+  "reason": "the thought is worth keeping",
+  "inputs": [
+    {
+      "id": "C1",
+      "used": true,
+      "reason": "the thought is his"
+    },
+    {
+      "id": "C2",
+      "used": false,
+      "reason": "it says nothing this content needs"
+    },
+    {
+      "id": "K1",
+      "used": false,
+      "reason": "it says nothing this content needs"
+    },
+    {
+      "id": "N1",
+      "used": false,
+      "reason": "it says nothing this content needs"
+    },
+    {
+      "id": "S1",
+      "used": false,
+      "reason": "it says nothing this content needs"
+    },
+    {
+      "id": "S2",
+      "used": false,
+      "reason": "it says nothing this content needs"
+    },
+    {
+      "id": "G1",
+      "used": false,
+      "reason": "the stage did not say"
+    },
+    {
+      "id": "P1",
+      "used": false,
+      "reason": "it says nothing this content needs"
+    }
+  ],
+  "private_terms": null,
+  "source": null,
+  "rejected": [],
+  "complete": false
+}

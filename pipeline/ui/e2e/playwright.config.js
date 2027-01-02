@@ -42,6 +42,7 @@ export default defineConfig({
     timeout: 60_000,
     env: {
       PIPELINE_UI_RUNNER: 'fake',
+      NAVIGATION_API_URL: 'https://navigation.invalid', // no such host; set so that no developer env file is read for it
       PIPELINE_UI_PROFILE: 'sandbox',
       PIPELINE_UI_NOTION_FIXTURES: path.join(FIXTURES, 'notion'),
       PIPELINE_UI_PROCESSED_ROOT: path.join(TMP, 'processed'),

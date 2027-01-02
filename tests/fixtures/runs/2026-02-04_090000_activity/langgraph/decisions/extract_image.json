@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "stage": "extract_image",
+  "content": "post picture",
+  "decision": "use",
+  "reason": "the best-scoring photo among 4 candidates",
+  "inputs": [
+    {
+      "id": "C1",
+      "used": false,
+      "reason": "it says nothing this content needs"
+    },
+    {
+      "id": "C2",
+      "used": false,
+      "reason": "it says nothing this content needs"
+    },
+    {
+      "id": "K1",
+      "used": false,
+      "reason": "it says nothing this content needs"
+    },
+    {
+      "id": "N1",
+      "used": false,
+      "reason": "it says nothing this content needs"
+    },
+    {
+      "id": "S1",
+      "used": false,
+      "reason": "it says nothing this content needs"
+    },
+    {
+      "id": "S2",
+      "used": false,
+      "reason": "it says nothing this content needs"
+    },
+    {
+      "id": "G1",
+      "used": false,
+      "reason": "it says nothing this content needs"
+    },
+    {
+      "id": "P1",
+      "used": true,
+      "reason": "the best-scoring photo among 4 candidates"
+    }
+  ],
+  "private_terms": null,
+  "source": "M2",
+  "rejected": [
+    {
+      "id": "M1",
+      "reason": "a candidate, but another one scored higher"
+    }
+  ],
+  "complete": true
+}

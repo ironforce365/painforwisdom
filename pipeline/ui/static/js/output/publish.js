@@ -192,6 +192,7 @@ function buildForm(first, env) {
   const dirty = () => JSON.stringify(read()) !== JSON.stringify(baseline) || picture.staged() !== undefined;
   /** A write was answered: this form is now the package the server holds, but for what was edited meanwhile. */
   const landed = (pkg, sent) => {
+    asked = null;
     baseline = sent;
     sig = formSig(pkg);
     version = pkg.version;
@@ -228,6 +229,8 @@ function buildForm(first, env) {
   // Readiness warnings (io-8fc1eff4): the server refuses a publish with warnings unless this box is ticked.
   const ack = el('input', { type: 'checkbox', 'data-testid': `publish-ack-${target}` });
   ack.addEventListener('change', () => env.changed());
+  let listed = []; // the warnings on screen: what the box acknowledges
+  let asked = null; // the list of a refused publish: it is about the fields as sent, which the stored package may not have
   const warnList = el('ul', { 'data-testid': `publish-warning-list-${target}` });
   const warnings = el('div', { class: 'pub-warnings', 'data-testid': `publish-warnings-${target}`, role: 'alert' },
     el('strong', {}, icon('flag'), 'This run may not be ready to publish'), warnList,
@@ -284,6 +287,7 @@ function buildForm(first, env) {
     }, (e) => {
       if (e.status === 409 && e.body?.conflict === 'version') conflict.hidden = false;
       else show(reasonOf(e));
+      if (e.body?.warnings) asked = e.body.warnings;
       env.reloadPublish(); // refused, so nothing changed, but the reads it made stale were dropped: read again
     }).finally(() => {
       busy = false;
@@ -297,7 +301,8 @@ function buildForm(first, env) {
     if (local.length) return;
     const image = picture.staged();
     const acked = ack.checked;
-    const send = (from) => env.api.publish(env.runId, target, values, acked, from);
+    const acknowledged = listed;
+    const send = (from) => env.api.publish(env.runId, target, values, acked, from, acknowledged);
     // A publish takes no picture, so one that is not saved yet is saved first: never publish another than the one on screen.
     const request = image ? env.api.savePackage(env.runId, target, values, version, image).then((pkg) => {
       landed(pkg, values);
@@ -383,9 +388,13 @@ function buildForm(first, env) {
       if (dirty()) notice.textContent = '';
       save.hidden = finished;
       publish.hidden = finished;
-      sync(warnList, data.warnings.join('\n'), () => data.warnings.map((w) => el('li', {}, w)));
-      warnings.hidden = !data.warnings.length || finished;
-      publish.disabled = busy || blocked || data.run.dry_run || (data.warnings.length > 0 && !ack.checked);
+      listed = asked ?? data.targetWarnings[target] ?? data.warnings;
+      sync(warnList, listed.join('\n'), () => {
+        ack.checked = false; // another list: what was read is not what is shown now
+        return listed.map((w) => el('li', {}, w));
+      });
+      warnings.hidden = !listed.length || finished;
+      publish.disabled = busy || blocked || data.run.dry_run || (listed.length > 0 && !ack.checked);
       dryNote.hidden = !data.run.dry_run;
       save.disabled = busy || blocked || !dirty();
       general.replaceChildren(...(messages.length ? messages.map((m) => el('div', {}, m)) : [pkg.error ?? '']));

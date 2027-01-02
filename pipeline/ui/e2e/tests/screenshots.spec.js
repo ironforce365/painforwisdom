@@ -33,6 +33,43 @@ for (const [width, height] of [[1280, 720], [3440, 1440]]) {
       await shoot(page, `publish-warnings-acknowledged-${width}`);
     });
 
+    test('shot activity runs: inputs, header and privacy check', async ({ page, errors }) => {
+      errors.allow(/status of 40[09]/);
+      const [alone, beside] = ['2026-02-04_090000_activity', '2026-02-04_100000_activity_video'];
+      freshServerState();
+      addRun(alone);
+      addRun(beside);
+      const shots = [[alone, 'inputs-activity'], [beside, 'inputs-video-and-activity'], ['fx-done', 'inputs-transcript'], ['2026-11-19_170856_ui', 'inputs-video']];
+      addRun('2026-11-19_170856_ui');
+      for (const [run, name] of shots) {
+        await page.goto(`/#/runs/${run}/output`);
+        await page.getByTestId('output-nav-inputs').click();
+        await expect(page.getByTestId('inputs-source')).toBeVisible();
+        await shoot(page, `${name}-${width}`);
+      }
+      await page.goto(`/#/runs/${alone}/output`);
+      await page.getByTestId('output-nav-inputs').click();
+      await page.getByTestId('inputs-item-C1').scrollIntoViewIfNeeded();
+      await page.getByTestId('inputs-item-K1').scrollIntoViewIfNeeded();
+      await shoot(page, `inputs-used-or-not-${width}`);
+      await page.getByTestId('output-nav-site').click();
+      await page.getByTestId('prepare-blog').click();
+      await expect(page.getByTestId('publish-warnings-blog')).toBeVisible();
+      await page.getByTestId('field-blog-date').fill('2026-02-04');
+      const publish = async (text) => {
+        await page.getByTestId('field-blog-body').fill(text);
+        await page.getByTestId('publish-ack-blog').check();
+        await page.getByTestId('publish-blog').click();
+      };
+      await publish('See https://example.invalid/a/invented-1');
+      await expect(page.getByTestId('error-blog-body')).not.toBeEmpty();
+      await page.getByTestId('error-blog-body').scrollIntoViewIfNeeded();
+      await shoot(page, `privacy-link-refused-${width}`);
+      await publish('I was on the Ridge of Ash Loop with Brannoc.');
+      await expect(page.getByTestId('publish-warning-list-blog')).toContainText('Brannoc');
+      await shoot(page, `privacy-asks-again-${width}`);
+    });
+
     test('shot error banner', async ({ page }) => {
       freshServerState();
       await page.goto('/#/runs/fx-failed');

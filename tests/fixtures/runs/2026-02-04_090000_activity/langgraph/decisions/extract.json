@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "stage": "extract",
+  "content": "coaching thought",
+  "decision": "use",
+  "reason": "one clear thought about not turning around",
+  "inputs": [
+    {
+      "id": "C1",
+      "used": true,
+      "reason": "his own words carry the thought"
+    },
+    {
+      "id": "C2",
+      "used": false,
+      "reason": "it says nothing this content needs"
+    },
+    {
+      "id": "K1",
+      "used": false,
+      "reason": "it says nothing this content needs"
+    },
+    {
+      "id": "N1",
+      "used": false,
+      "reason": "it says nothing this content needs"
+    },
+    {
+      "id": "S1",
+      "used": false,
+      "reason": "it says nothing this content needs"
+    },
+    {
+      "id": "S2",
+      "used": true,
+      "reason": "the climb gives the thought its weight"
+    },
+    {
+      "id": "G1",
+      "used": false,
+      "reason": "it says nothing this content needs"
+    },
+    {
+      "id": "P1",
+      "used": false,
+      "reason": "it says nothing this content needs"
+    }
+  ],
+  "private_terms": [
+    "Brannoc",
+    "Mount Lantern"
+  ],
+  "source": null,
+  "rejected": [],
+  "complete": true
+}

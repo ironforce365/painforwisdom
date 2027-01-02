@@ -8,11 +8,11 @@ import re
 import sys
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 from urllib.parse import quote
 
 from pipeline import publishing_config, runtime
-from pipeline.activity import decisions, short
+from pipeline.activity import decisions, privacy, short
 from pipeline.publish import blog, package, post_text, specs, video_meta
 from pipeline.ui import launcher, picture, runs
 from pipeline.ui.settings import Settings
@@ -76,8 +76,10 @@ def list_packages(rd: Path) -> dict:
     return {t: versioned(pkg) for t in package.NODE_DIRS if (pkg := reconcile(rd, t)) is not None}
 
 
-def readiness(rd: Path) -> list[str]:
-    """What the run's own files say against publishing it (io-8fc1eff4). Any warning needs an explicit acknowledge."""
+def readiness(rd: Path, pkg: Optional[dict] = None) -> list[str]:
+    """What the run's own files say against publishing it (io-8fc1eff4). Any warning needs an explicit acknowledge.
+
+    With a package, also what the privacy check warns about in its fields and picture (activity runs only)."""
     warnings = []
     if (rd / "painforwisdom-writer" / "DECLINED.md").is_file():
         warnings.append("The writer declined to write this post (painforwisdom-writer/DECLINED.md).")
@@ -89,14 +91,16 @@ def readiness(rd: Path) -> list[str]:
     verdict = runs._record(rd, None)["verdict"]
     if verdict != "PASS":
         warnings.append(f"The validator verdict is {verdict or 'missing'}, not PASS.")
-    return warnings
+    return warnings + (privacy.check(rd, pkg["target"], pkg["fields"], pkg.get("assets") or [])[1] if pkg else [])
 
 
 def overview(settings: Settings, rd: Path) -> dict:
     targets = list_packages(rd)
     rec = runs._record(rd, None)
+    # What the privacy check says depends on the target's own fields, so an activity run has a list per package too.
+    own = {"target_warnings": {t: readiness(rd, pkg) for t, pkg in targets.items()}} if short.is_activity_dir(rd) else {}
     return {"targets": targets, "prepare": {t: _prepare_state(settings, rd, rec, t, t in targets) for t in package.NODE_DIRS},
-            "warnings": readiness(rd)}
+            "warnings": readiness(rd), **own}
 
 
 # --- prepare: a package for a run older than the feature, from the run's files -------
@@ -359,11 +363,14 @@ def _already_published(pkg: dict) -> PublishError:
 
 
 def confirm(settings: Settings, run_id: str, target: str, fields: dict, from_version: Optional[str],
-            acknowledge_warnings: bool = False) -> dict:
+            acknowledge_warnings: bool = False, acknowledged: Sequence[str] = ()) -> dict:
     """Validate, write the fields, set `publishing`, spawn the publisher. The publisher releases the lock.
 
     `from_version` as for `save`: a Publish from a form loaded on an older package would write its stale fields and
-    publish them, so it is refused with 409 before anything is written or spawned."""
+    publish them, so it is refused with 409 before anything is written or spawned.
+
+    In an activity run the fields being published are checked, not the stored ones: a link to the activity is refused
+    whatever was acknowledged, and a warning counts as read only when `acknowledged` holds it word for word."""
     run = runs.load_run(settings.processed_root, run_id, [])
     rd = runs.run_dir(settings.processed_root, run_id)
     if run is None or rd is None:
@@ -378,8 +385,13 @@ def confirm(settings: Settings, run_id: str, target: str, fields: dict, from_ver
         raise PublishError(409, {"detail": "this is a dry run: nothing is published"})
     if pkg["status"] == "published":
         raise _already_published(pkg)
-    warnings = readiness(rd)
-    if warnings and not acknowledge_warnings:
+    publishing = {**pkg, "fields": {**pkg["fields"], **fields}}
+    blocked, _ = privacy.check(rd, target, publishing["fields"], pkg.get("assets") or [])
+    if blocked:
+        raise PublishError(400, {"detail": blocked})
+    warnings = readiness(rd, publishing)
+    unread = set(warnings).difference(acknowledged) if short.is_activity_dir(rd) else set()
+    if unread or (warnings and not acknowledge_warnings):
         raise PublishError(409, {"detail": "unacknowledged warnings", "warnings": warnings})
     errors = package.validate_fields(pkg, fields)
     if errors:

@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "stage": "extract_image",
+  "content": "post picture",
+  "decision": "skip",
+  "reason": "no usable photo or frame",
+  "inputs": [
+    {
+      "id": "T1",
+      "used": false,
+      "reason": "no usable photo or frame"
+    },
+    {
+      "id": "S1",
+      "used": false,
+      "reason": "no usable photo or frame"
+    }
+  ],
+  "private_terms": null,
+  "source": null,
+  "rejected": [],
+  "complete": true
+}

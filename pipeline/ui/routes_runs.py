@@ -4,7 +4,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, Response
 
-from pipeline.ui import actions, artifacts, runs
+from pipeline.ui import actions, artifacts, run_inputs, runs
 
 router = APIRouter()
 
@@ -29,6 +29,11 @@ def get_run(request: Request, run_id: str) -> dict:
         raise HTTPException(404, "unknown run")
     settings = request.app.state.settings
     return {**run, **actions.available(settings, runs.run_dir(settings.processed_root, run_id), run)}
+
+
+@router.get("/api/runs/{run_id}/inputs")
+def get_inputs(request: Request, run_id: str) -> dict:
+    return run_inputs.view(_run_dir(request, run_id))
 
 
 @router.get("/api/runs/{run_id}/artifacts")
