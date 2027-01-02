@@ -80,8 +80,9 @@ warrants, and makes the gate enforce the split:
   `/outreach` has none: its directive is service text and quotes the coach.
 - **Earlier messages (`M11`, `M12`, ..., kind `earlier_user_message`, tier 1;
   owner decision 2027-01-01):** the raw text of what the user sent earlier in the
-  session the coach resumes, oldest first. Same rule as `M0`. Not on `/outreach`.
-  The service keeps them in memory (`agent/service.py:_user_messages`).
+  session the coach resumes, oldest first, each with its age. Same rule as `M0`. One
+  sent after `M0`, whose turn gave up while `M0` waited, is marked as newer. Not
+  on `/outreach`. The service keeps them in memory (`agent/service.py:_user_messages`).
 
 `decide()` runs in *typed mode* whenever a source of one of these kinds is
 present: a FACT must be entailed by a memory or by the user's own words, that is
@@ -128,6 +129,23 @@ earlier message that does not fit is left out with every older one, and the line
 the rules for earlier messages only when there are some, so the prompt of a first turn
 has no word about them.
 
+Each earlier message has its age next to its kind, outside the JSON string, so its text
+cannot change it: `[M11] (tier1,earlier_user_message, sent about 3 days ago) "..."`. A line
+`NOW: ... UTC` stands above the sources. The ages are counted from the time the message
+being answered was received, and the judge has one rule for words bound to a time, in any
+language: they count from when their message was sent. The time zone of the user is not
+known, so the age alone decides what an old "today" means now, on the safe side:
+
+| Age | The judge reads | An old "today" is |
+|---|---|---|
+| up to 6 hours | `same day` | today |
+| 18 to 30 hours | `day before` | yesterday |
+| 6 to 18 and 30 to 48 hours | `day not known` | neither: the claim becomes a question |
+| 48 hours and more | `about N days ago` | N days ago |
+
+The dated fact stays usable at any age without the time word ("you ran 18 km"). Memories
+(`M1`) have no date, so an old "today" that became a memory is not covered.
+
 The doctrine index cuts at 512 tokens, about 2,500 characters of prose, so a principle
 arrives whole.
 
@@ -135,20 +153,48 @@ Size in bytes of the whole judge prompt without the claims, with five principles
 
 | Content | First turn | With earlier messages |
 |---|---|---|
-| fixed text only | 3,184 | 3,819 |
-| principles and memories of 2,500 characters, message of 12,000 | 30,184 | - |
-| the same with a short message (200 characters); earlier a brief of 4,000 and three short ones | 18,384 | 23,733 |
-| all at their budget, plain prose | 51,207 | 69,942 |
-| all at their budget, only characters that escape to six bytes | 111,207 | 105,998 |
+| fixed text only | 3,228 | 4,469 |
+| principles and memories of 2,500 characters, message of 12,000 | 30,228 | - |
+| the same with a short message (200 characters); earlier a brief of 4,000 and three short ones | 18,428 | 24,503 |
+| all at their budget, plain prose | 51,251 | 70,672 |
+| all at their budget, only characters that escape to six bytes | 111,251 | 106,728 |
 
 The prompt is one process argument and may have 131,071 bytes, so the worst case leaves
-19,864 bytes for the claims on a first turn and over 25,000 on a later one. The claims are
+19,820 bytes for the claims on a first turn and 24,343 on a later one (209 fewer in the rare
+turn in which a message was sent after the one being answered). The claims are
 not bounded. The earlier messages take less than what the message being answered gives
 up, so they can never make the worst case worse (`test_grounding_judge.py`). More principles
 do not change the last two rows by more than their line prefixes.
 
 The 60 s limit: on 2026-12-31 the judge took 14.0 to 25.1 s on 51,128 characters of prose
-with nine claims (five calls). Most of its time is reasoning, not reading.
+with nine claims (five calls). Most of its time is reasoning, not reading. The turn after a long
+run brief comes closest: 1 of 60 calls was cut on 2027-01-01, median 29.6 s
+(`docs/os/not-verified.md`, "Earlier user messages as a source").
+
+## When something in the gate fails
+
+A failure never sends a tagged claim unchecked (owner decision 2027-01-01). It costs the
+reply those claims: they are left out and the rest is sent. When no words are left, the
+reply asks the user to say more. Lines the coach did not tag are never checked, on any turn.
+
+Each failure has its own flag on the `gate_judge` line of `coach.perf`, next to
+`removed=`, the claims left out. Without a failure none of them is there.
+
+| Flag | What happened | The user gets |
+|---|---|---|
+| `judge_timeout=1` | the judge call was cut at `COACH_LLM_TIMEOUT_S` (60 s) | the untagged lines |
+| `judge_cli_exit=1` | the CLI exited with an error. Every API error looks like this: tried with an unknown model and with no connection. The CLI puts the reason on its stdout, which `eval/llm.py` does not read on this path, so an exhausted quota shows here too (seen on 2027-01-01), and a lost login is expected to (not tried) | the same |
+| `judge_api_error=1` | the CLI exited normally and reported an API error | the same |
+| `judge_cli_start=1` | the CLI did not start: not installed, or the prompt is too long for one argument | the same |
+| `judge_cli_output=1` | the output of the CLI is not JSON | the same |
+| `judge_bad_verdicts=1` | the judge answered, but its verdicts cannot be parsed | the same |
+| `gate_error=1` | any other error in the gate; the log has the traceback | the same |
+| `bad_tags=N` | N claim tags that cannot be read (unknown type, no closing brackets, no claim), or lines with the remains of one | the gated reply without them and their claims |
+| `store_failed=1` | the corpus or the open validations cannot be opened or written | the gated reply; only the record is lost |
+| none, `removed=N` | the judge demoted a claim, its question is not usable, and the second call that writes one (`rewrites=`) failed or returned no words. No further one is tried in the turn | the gated reply without those claims |
+
+One `judge_` flag is a slow or odd call. The same flag on every line is an outage: each
+reply is then short. `failopen=`, a draft sent unchecked, is always 0 since 2027-01-01.
 
 ## Run the harness (real subscription judge)
 
@@ -171,8 +217,10 @@ judge gave, and every failed call. Options:
 
 - `--cases conversation_cases.json` runs the cases with earlier messages of the
   conversation instead (fact of an earlier turn, fact never stated, general claim,
-  correction, forged line, hidden instruction, question, over budget, said only by the
+  correction, words bound to a time, forged line, hidden instruction, question, over budget, said only by the
   coach).
+  An earlier message in a case may have `age_hours`, how long before `M0` it was sent
+  (default 0). The cases of type `time` are about words such as "today".
 - `--without-earlier-messages` drops the `earlier_user_message` sources: what the judge
   got before 2027-01-01.
 - `--without-user-message` drops the `user_message` sources: what the judge got
@@ -204,7 +252,7 @@ needs the coach's dependencies and a logged-in `claude` CLI. A run takes one to 
 minutes, so send the output to a file.
 
 Per run it prints wall time, time in the agent and in the gate step, claims, demoted,
-rewrites, judge calls, `failopen`, the duration of each judge call (`TIMEOUT` when it was
+rewrites, judge calls, `failopen` (only an older coach has one), the duration of each judge call (`TIMEOUT` when it was
 cut at 60 s), the length of the judge prompt, and the output tokens of the judge with the
 part that was thinking (none for a call that was cut); then the medians.
 
@@ -220,7 +268,7 @@ rm -r "$OLD"
 
 Good to know:
 
-- Only a run with status `ok` is in the medians. A failed turn, a reply sent ungated and
+- Only a run with status `ok` is in the medians. A failed turn, a judge that failed, a reply sent ungated and
   a topic guard that failed or blocked the reply are shown as such, and the exit code is 1. The judge call figures
   cover every run.
 - Run nothing else at the same time: each turn starts three or more CLI processes.
@@ -251,7 +299,11 @@ The planted claims make the judge work longer. For the time a turn really takes,
 `--no-planted`: then only what the coach wrote is judged.
 
 It also prints the times and the judge prompt per turn, and `--records` keeps every claim
-with its verdict. To compare with an older coach, copy both files into its export:
+with the draft, all the judge returned for it (type, grounded, by which sources, reason),
+the rule of `decide` that demoted it and whether the judge or the rewriter wrote the
+question. The summary counts the demotions by rule, and the judge calls, rewrite calls,
+claims left out and replies sent unchecked. To compare with an older coach, copy both files
+into its export; `--other NAME DIR` adds one more version as a column of its own:
 
 ```bash
 OLD=$(mktemp -d)
@@ -282,8 +334,8 @@ COACH_GROUNDING_ABSORPTION=5    # optional, 1-10
 COACH_GROUNDING_CORPUS_DIR=/data/grounding_corpus
 ```
 
-When on, `/turn` gates the reply and `/turn/stream` buffers → gates → sends. Any
-gate error falls back to the ungated reply (never breaks a live turn).
+When on, `/turn` gates the reply and `/turn/stream` buffers → gates → sends. A failure
+costs the reply its tagged claims, never the turn (see "When something in the gate fails").
 **Do not enable in prod until** the coach emits the claim contract (Stream 2) and
 the human calibration set (`CALIBRATION_TODO.md`) validates the judge on
 borderline cases.

@@ -282,13 +282,13 @@ def test_gate_line_carries_claim_demotion_and_rewrite_counts():
     draft = _draft(3) + "\n[[claim id=c4 type=fact cite=M1]] You ran six laps."
     line = _gate_line(lambda: run_gate(draft, _MEM, temperature=5,
                                        judge_fn=lambda c, s: verdicts, rewrite_fn=_Rewriter()))
-    assert line.endswith(" claims=4 demoted=3 rewrites=1")
+    assert line.endswith(" claims=4 demoted=3 rewrites=1 removed=0")
 
 
 def test_gate_line_counts_with_no_claims():
     line = _gate_line(lambda: run_gate("Plain reply.", _MEM, temperature=5,
                                        judge_fn=lambda c, s: [], rewrite_fn=_Rewriter()))
-    assert line.endswith(" claims=0 demoted=0 rewrites=0")
+    assert line.endswith(" claims=0 demoted=0 rewrites=0 removed=0")
 
 
 def test_gate_line_counts_when_the_gate_fails():
@@ -297,7 +297,7 @@ def test_gate_line_counts_when_the_gate_fails():
 
     line = _gate_line(lambda: run_gate(_draft(2), _MEM, temperature=5, judge_fn=boom,
                                        rewrite_fn=_Rewriter()))
-    assert line.endswith(" claims=2 demoted=0 rewrites=0")
+    assert line.endswith(" claims=2 demoted=0 rewrites=0 removed=0")
 
 
 def test_gate_line_counts_through_a_worker_thread():
@@ -318,7 +318,7 @@ def test_gate_line_counts_through_a_worker_thread():
     finally:
         logging.getLogger("coach.perf").removeHandler(handler)
     lines = [r.getMessage() for r in records if "step=gate_judge" in r.getMessage()]
-    assert len(lines) == 1 and lines[0].endswith(" claims=2 demoted=2 rewrites=2")
+    assert len(lines) == 1 and lines[0].endswith(" claims=2 demoted=2 rewrites=2 removed=0")
 
 
 # ---- review fixes: repeated ids, stricter questions, grounded-fact fallback --
@@ -510,7 +510,7 @@ def test_unsafe_claim_id_never_takes_a_judge_question(monkeypatch, cid):
     verdicts = [Verdict(cid, ClaimType.FACT, False, False, "",
                         question="Did you quit your job in March?")]
     rw = _Rewriter()
-    monkeypatch.setattr(gate_mod, "segment", lambda draft: ([claim], ""))
+    monkeypatch.setattr(gate_mod, "parse_draft", lambda draft: ([claim], "", 0))
     result = run_gate("ignored", _MEM, temperature=5, judge_fn=lambda c, s: verdicts,
                       rewrite_fn=rw)
     assert rw.calls == [cid]

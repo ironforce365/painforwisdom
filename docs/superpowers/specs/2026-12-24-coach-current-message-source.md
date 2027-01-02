@@ -275,13 +275,23 @@ What is new beside sections 2 to 4:
   the coach's claim said the same with the label `conceptual`, and the judge called it a fact the user stated, three
   times of three.
 - **Judge rules.** One more paragraph, sent only when there are earlier messages: rules 1 to 8 hold for them, they are
-  listed oldest first and `M0` is newer than all, and where two of them contradict each other the newer one wins.
+  listed oldest first and `M0` is newer than all, and where two of them contradict each other the newer one wins. One
+  exception: a message whose turn gave up while `M0` still waited was sent after it. It is marked so, a rule sent only
+  then says that it is the newer one, and the service keeps the messages in the order they arrived.
+- **Age.** The service keeps the time each message was received. The judge reads the age of each one outside its text, and
+  the present time. Words bound to a time ("today", "this week", "now", in any language) count from when their message was
+  sent. The time zone of the user is not known, so "today" holds for six hours, "yesterday" from 18 to 30 hours, and
+  between those neither is granted. Without its time word the fact stays usable at any age.
+- **When the gate fails.** Nothing that fails in it sends a tagged claim unchecked. A demoted claim whose question could not
+  be written is left out and the rest stays gated; when the judge or the gate itself fails, all tagged claims are left
+  out. This replaces "the draft goes out ungated" wherever this spec says it.
 - **Budget.** 6,000 bytes once escaped for each message, 23,000 for all, newest first, at most 20; a visible line when
   older ones are left out. Next to them `M0` has 48,100 bytes as well as its 12,000 characters. Sizes:
   `services/coach/eval/grounding/README.md`, "What the judge reads".
 - **Where the text comes from.** The service keeps it itself, in the memory of the process, for as long as the session it
   belongs to. Not on disk, not from mem0, not from the session files of the CLI, which hold the composed prompt and the
-  coach's words.
+  coach's words. A message is kept as its turn starts, so that one whose turn fails counts too, for example a correction.
+  The same text again within six hours takes the place of the first. A `/reset` drops all of them, whenever it arrives.
 - **Doctrine ids.** `D` and five digits made from the text of the principle, in place of its rank (`D1`..`Dn`, 2026-12-31).
   Only the ids of this turn's block are valid, as before.
 
@@ -291,8 +301,12 @@ Evidence: `conversation_cases.json` and `conversation_eval.py`. Decisions with t
 Known limits:
 
 - `/outreach` has no source of the user's words, neither the current nor the earlier ones. Decided, to keep it as it is.
-- A later turn that fails keeps nothing, although the session file of the CLI may hold its message. The coach may then
-  repeat a fact the gate does not know. It becomes a question.
+- A message sent more than six hours ago and a claim with "today" about it: a question, also when it still is the same day
+  for the user. The service does not know the time zone.
+- Memories have no date, so an old "today" that became a memory is not covered.
+- A message that arrives while a `/reset` still waits for an earlier turn, and gives up its own wait for the lock, is
+  dropped by that reset although it was sent after it.
+- A message the crisis filter answers is not kept, as before.
 - A user who only answers "yes" to a question of the coach has not stated the fact in it. It is demoted.
 - A general claim the coach labels as a fact about the user, and the judge accepts as one, is asserted. Only the judge
   can tell.
@@ -304,8 +318,8 @@ the grounding gate, the code that hands it sources, or its evaluation, one secti
 
 What you must know:
 
-- The gate runs in production. An exception inside it returns the draft ungated (`integration.maybe_gate`), so every new
-  failure path you add is a way for an unchecked claim to reach a user.
+- The gate runs in production. An exception inside it costs the reply all its tagged claims (`integration.maybe_gate`), so
+  every new failure path you add is a way to send the user half a reply.
 - `decide` is the hard guarantee, the judge prompt is a soft one. Whatever can be enforced in `decide` goes there.
 - ContextVars carry a turn's doctrine and memory text. Use `asyncio.timeout`, never `wait_for`, around them.
 - `/turn`, `/turn/stream` and `/outreach` share helpers. Check all three after touching one.

@@ -12,6 +12,8 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import subprocess
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import httpx
@@ -26,6 +28,9 @@ import agent.retrieval as retrieval  # noqa: E402
 import agent.service as svc  # noqa: E402
 import eval.grounding.integration as integ  # noqa: E402
 import eval.grounding.judge as judge  # noqa: E402
+import eval.grounding.rewriter as rewriter  # noqa: E402
+from eval import llm  # noqa: E402
+from eval.grounding.gate import NOTHING_LEFT  # noqa: E402
 
 QUESTION = "Could you tell me more about that?"
 ENDPOINTS = ["/turn", "/turn/stream"]
@@ -52,11 +57,14 @@ class _Judge:
 
     def __init__(self):
         self.calls: list[dict[str, tuple[str, str]]] = []  # {id: (kind, text)} each
+        self.calls_all_facts = False  # whatever the label says, as for "Heat costs 10 percent"
 
     def __call__(self, *, user: str, **_kw) -> str:
         block, rest = user.split("SOURCES:\n", 1)[1].split("\n\nCLAIMS:\n", 1)
         listed = {sid: (kind, json.loads(text)) for sid, kind, text in
-                  re.findall(r"^\[([^\]]+)\] \(tier\d,(\w+)\) (.+)$", block, re.MULTILINE)}
+                  re.findall(r"^\[([^\]]+)\] \(tier\d,(\w+)[^)]*\) (.+)$", block, re.MULTILINE)}
+        self.ages = re.findall(r"^\[M1\d\] \(tier1,earlier_user_message, ([^)]*)\) ", block, re.MULTILINE)
+        self.now = re.findall(r"^NOW: (.+) UTC", block, re.MULTILINE)
         self.calls.append(listed)
         verdicts = []
         for cid, label, cites, text in re.findall(
@@ -66,7 +74,7 @@ class _Judge:
                   and ("user_message" in kind or sid in cites.split(","))]
             if label == "conceptual":
                 by += [c for c in cites.split(",") if c not in listed]
-            verdicts.append({"claim_id": cid, "derived_type": label, "grounded": bool(by),
+            verdicts.append({"claim_id": cid, "derived_type": "fact" if self.calls_all_facts else label, "grounded": bool(by),
                              "grounded_by": by, "contradicts": False, "rationale": ""})
         return json.dumps({"verdicts": verdicts})
 
@@ -89,6 +97,7 @@ class _Coach:
         self.lost = False          # the CLI does not find the session to resume
         self.renamed = False       # the CLI answers in another session than the resumed one
         self.started = None        # set, and the answer held back, when not None
+        self.released = None       # what ends that wait, when not None
         self.queries: list[str] = []
         self.resumed: list[tuple[str | None, bool]] = []
         self.sessions = 0
@@ -136,7 +145,7 @@ def coach(monkeypatch, tmp_path):
             yield AssistantMessage(content=[TextBlock(text=draft)], model="fake", session_id=sid)
             if c.started is not None:
                 c.started.set()
-                await asyncio.sleep(30)
+                await (c.released.wait() if c.released else asyncio.sleep(30))
             if c.fail:
                 raise RuntimeError("the agent broke")
             yield ResultMessage(subtype="error_max_turns" if c.out_of_turns else "success", duration_ms=0, duration_api_ms=0, is_error=False,
@@ -173,6 +182,17 @@ def ask(coach, endpoint, text, draft, user="runner") -> str:
         return r.json()["reply"]
     lines = [json.loads(ln) for ln in r.text.splitlines() if ln.strip()]
     return "".join(ln.get("delta", "") for ln in lines)
+
+
+def kept(user="runner") -> list[str]:
+    return [m.text for m in svc._user_messages.get(user, ())]
+
+
+def fails(coach, endpoint, text, user="runner"):
+    """A turn in which the agent breaks."""
+    coach.fail, coach.draft = True, "Good."
+    post(endpoint, user_id=user, text=text, channel="test")
+    coach.fail = False
 
 
 def outreach(coach, draft, last="You slept 5 hours, you said.", user="runner"):
@@ -227,29 +247,214 @@ def test_after_a_reset_nothing_is_kept(coach, endpoint):
     assert coach.user_sources() == [("user_message", "Was my heart rate too high?")]
 
 
+# ---- a turn that fails -----------------------------------------------------------
+
+
 @pytest.mark.parametrize("endpoint", ENDPOINTS)
 @pytest.mark.parametrize("earlier", [[], ["Ran 8 km on Monday."]], ids=["first", "later"])
-def test_a_failed_turn_leaves_nothing(coach, endpoint, earlier):
+def test_the_message_of_a_failed_turn_counts_later(coach, endpoint, earlier):
     for text in earlier:
         ask(coach, endpoint, text, "Good.")
-    coach.fail, coach.draft = True, "Good."
-    post(endpoint, user_id="runner", text=BRIEF, channel="test")
-    coach.fail = False
-    assert ask(coach, endpoint, "Was my heart rate too high?", fact(FACT)) == QUESTION
-    assert [text for _, text in coach.user_sources()] == [*earlier, "Was my heart rate too high?"]
+    fails(coach, endpoint, "Sorry, it was 21 km.")
+    draft = fact("You ran 21 km.") + "\n" + fact(UNSTATED, "c2")
+    assert ask(coach, endpoint, "Was that too much?", draft) == f"You ran 21 km.\n{QUESTION}"
+    assert [text for _, text in coach.user_sources()] == [*earlier, "Sorry, it was 21 km.", "Was that too much?"]
+
+
+@pytest.mark.parametrize("endpoint", ENDPOINTS)
+def test_a_retry_takes_the_place_of_the_message_that_failed(coach, endpoint):
+    ask(coach, endpoint, "Ran 8 km on Monday.", "Good.")
+    for _ in range(3):
+        fails(coach, endpoint, BRIEF)
+    assert kept() == ["Ran 8 km on Monday.", BRIEF]
+    assert ask(coach, endpoint, BRIEF, fact(FACT)) == FACT
+    assert [text for _, text in coach.user_sources()] == ["Ran 8 km on Monday.", BRIEF]  # once, as M0
+    assert kept() == ["Ran 8 km on Monday.", BRIEF]
+
+
+def test_the_same_words_on_another_day_are_another_message(coach, monkeypatch):
+    start = datetime(2027, 1, 4, 18, tzinfo=timezone.utc)
+    for day in (0, 3):
+        monkeypatch.setattr(svc, "_now", lambda day=day: start + timedelta(days=day))
+        ask(coach, "/turn", "I ran 18 km today.", fact("You ran 18 km."))
+    assert kept() == ["I ran 18 km today."] * 2
+    assert coach.judge.ages == ["sent about 3 days ago"]
+
+
+@pytest.mark.parametrize("endpoint", ENDPOINTS)
+def test_a_reset_after_a_failed_first_turn_drops_its_message(coach, endpoint):
+    fails(coach, endpoint, BRIEF)
+    assert kept() == [BRIEF]
+    post("/reset", user_id="runner")
+    assert not svc._user_messages
+    assert ask(coach, endpoint, "Was it too high?", fact(FACT)) == QUESTION
+
+
+@pytest.mark.parametrize("endpoint", ENDPOINTS)
+@pytest.mark.parametrize("how", ["answers", "breaks"])
+def test_a_reset_during_a_turn_drops_its_message(coach, monkeypatch, endpoint, how):
+    async def run(reset_wait=None):
+        if reset_wait is not None:
+            monkeypatch.setattr(svc, "RESET_WAIT_S", reset_wait)
+        coach.draft, coach.started = fact(FACT), asyncio.Event()
+        coach.fail = how == "breaks"
+        running = asyncio.create_task(_post(endpoint, user_id="runner", text=BRIEF, channel="test"))
+        await coach.started.wait()
+        assert kept() == [BRIEF]
+        r = await _post("/reset", user_id="runner")
+        assert r.json()["pending"] is True
+        if reset_wait is not None:  # it gives up its wait and resets in mid-turn
+            await asyncio.sleep(reset_wait + 0.2)
+            assert not svc._user_messages
+        coach.released.set()
+        await running
+        await asyncio.sleep(0.1)
+        assert not svc._user_messages
+
+    coach.released = asyncio.Event()
+    asyncio.run(run())
+    coach.released = asyncio.Event()
+    asyncio.run(run(reset_wait=0.2))
+
+
+@pytest.mark.parametrize("endpoint", ENDPOINTS)
+def test_a_turn_that_gives_up_its_wait_keeps_its_message(coach, monkeypatch, endpoint):
+    monkeypatch.setattr(svc, "_lock_wait_s", lambda: 0.2)
+
+    async def run():
+        hold = await svc._user_turns.acquire("runner")
+        try:
+            await _post(endpoint, user_id="runner", text="Sorry, it was 21 km.", channel="test")
+        finally:
+            hold.release()
+
+    asyncio.run(run())
+    assert not coach.queries
+    assert ask(coach, endpoint, "Too much?", fact("You ran 21 km.")) == "You ran 21 km."
+
+
+@pytest.mark.parametrize("gives_up", ["wait_over", "client_gone"])
+@pytest.mark.parametrize("endpoint", ENDPOINTS)
+def test_a_correction_that_gives_up_its_wait_is_newer_than_the_message_still_waiting(
+        coach, monkeypatch, endpoint, gives_up):
+    """It is kept first, and was sent last."""
+    wait = [30.0]
+    monkeypatch.setattr(svc, "_lock_wait_s", lambda: wait[0])
+    acquire = svc._acquire_unless_gone
+
+    async def gone(*_a, **_kw):
+        return svc._GONE
+
+    async def run():
+        hold = await svc._user_turns.acquire("runner")
+        try:
+            coach.draft = fact("You ran 18 km.")
+            older = asyncio.create_task(_post(endpoint, user_id="runner", text="I ran 18 km.", channel="test"))
+            await asyncio.sleep(0.2)
+            if gives_up == "wait_over":
+                wait[0] = 0.1
+            else:
+                monkeypatch.setattr(svc, "_acquire_unless_gone", gone)
+            await _post("/turn/stream" if gives_up == "client_gone" else endpoint,
+                        user_id="runner", text="Sorry, it was 21 km.", channel="test")
+            monkeypatch.setattr(svc, "_acquire_unless_gone", acquire)
+        finally:
+            hold.release()
+        await older
+
+    asyncio.run(run())
+    assert len(coach.queries) == 1
+    assert coach.judge.ages == ["sent AFTER the user_message, same day"]
+    assert kept() == ["I ran 18 km.", "Sorry, it was 21 km."]
+    ask(coach, endpoint, "Too much?", fact("You ran 21 km."))
+    assert [text for _, text in coach.user_sources()] == ["I ran 18 km.", "Sorry, it was 21 km.", "Too much?"]
+
+
+def test_the_order_and_a_repeat_follow_the_time_of_arrival(coach):
+    at = datetime(2027, 1, 4, 18, tzinfo=timezone.utc)
+
+    def take(text, minute):
+        return [m.text for m in svc._take_message("runner", text, at + timedelta(minutes=minute))]
+
+    assert take("It was 21 km.", 2) == []
+    assert take("I ran 18 km.", 1) == ["It was 21 km."]
+    assert take("Too much?", 3) == ["I ran 18 km.", "It was 21 km."]
+    assert take("Too much?", 0) == ["I ran 18 km.", "It was 21 km."]  # its first copy, answered last
+    assert kept() == ["I ran 18 km.", "It was 21 km.", "Too much?"]
+
+
+@pytest.mark.parametrize("endpoint", ENDPOINTS)
+def test_a_failed_turn_of_one_user_never_reaches_another(coach, endpoint):
+    fails(coach, endpoint, BRIEF, user="a")
+    assert ask(coach, endpoint, "And now?", fact(FACT), user="b") == QUESTION
+    assert [text for _, text in coach.user_sources()] == ["And now?"]
+
+
+def test_a_crisis_message_is_not_kept(coach):
+    for endpoint in ENDPOINTS:
+        post(endpoint, user_id="runner", text="I want to kill myself", channel="test")
+    assert not svc._user_messages and not coach.queries
+
+
+@pytest.mark.parametrize("endpoint", ENDPOINTS)
+def test_an_outreach_cancelled_before_any_session_keeps_what_failed(coach, endpoint):
+    fails(coach, endpoint, "Sorry, it was 21 km.")
+    svc._sessions.reset("runner")  # as when the agent broke before it had a session
+
+    async def run():
+        coach.draft, coach.started = "Still there?", asyncio.Event()
+        running = asyncio.create_task(_post("/outreach", user_id="runner", kind="reengage"))
+        await coach.started.wait()
+        coach.draft, coach.started = fact("You ran 21 km."), None
+        r = await _post(endpoint, user_id="runner", text="Too much?", channel="test")
+        return (await running).status_code, r.text
+
+    status, text = asyncio.run(run())
+    assert status == 409 and "You ran 21 km." in text
+    assert coach.resumed[-1] == (None, False)
+
+
+# ---- the age of a message ----------------------------------------------------------
+
+
+@pytest.mark.parametrize("endpoint", ENDPOINTS)
+def test_the_judge_reads_the_age_of_each_earlier_message(coach, monkeypatch, endpoint):
+    start = datetime(2027, 1, 4, 18, tzinfo=timezone.utc)
+    for hours, text in ((0, "I ran 18 km today."), (48, "Easy day."), (71, "Short one."), (72, "What next?")):
+        monkeypatch.setattr(svc, "_now", lambda h=hours: start + timedelta(hours=h))
+        ask(coach, endpoint, text, fact("You ran 18 km."))
+    assert coach.judge.ages == ["sent about 3 days ago", "sent 24 h ago, day before", "sent 1 h ago, same day"]
+    assert coach.judge.now == ["Thursday 2027-01-07 18:00"]
+
+
+@pytest.mark.parametrize("endpoint", ENDPOINTS)
+def test_a_message_is_as_old_as_its_arrival_not_as_its_turn(coach, monkeypatch, endpoint):
+    arrived = datetime(2027, 1, 4, 18, tzinfo=timezone.utc)
+    monkeypatch.setattr(svc, "_now", lambda: arrived)
+
+    async def run():
+        hold = await svc._user_turns.acquire("runner")
+        waiting = asyncio.create_task(_post(endpoint, user_id="runner", text=BRIEF, channel="test"))
+        await asyncio.sleep(0.2)
+        monkeypatch.setattr(svc, "_now", lambda: arrived + timedelta(hours=7))
+        hold.release()
+        await waiting
+
+    asyncio.run(run())
+    assert [m.received for m in svc._user_messages["runner"]] == [arrived]
 
 
 @pytest.mark.parametrize("endpoint", ENDPOINTS)
 @pytest.mark.parametrize("earlier", [[], ["Ran 8 km on Monday."]], ids=["first", "later"])
 @pytest.mark.parametrize("draft, out_of_turns", [("API Error: Unable to connect to API", False), ("", True)],
                          ids=["api_error", "max_turns_no_text"])
-def test_a_turn_that_fails_after_the_agent_ended_normally_leaves_nothing(
+def test_a_turn_that_fails_after_the_agent_ended_normally_keeps_its_message(
         coach, endpoint, earlier, draft, out_of_turns):
     for text in earlier:
         ask(coach, endpoint, text, "Good.")
     coach.out_of_turns = out_of_turns
     assert ask(coach, endpoint, BRIEF, draft) in (svc.conn_trouble_reply(None), "")
-    assert svc._earlier_messages("runner") == tuple(earlier)
+    assert kept() == [*earlier, BRIEF]
     coach.out_of_turns = False
     # Sent again, as the canned reply asks: listed once, as the current message.
     assert ask(coach, endpoint, BRIEF, fact(FACT)) == FACT
@@ -260,10 +465,10 @@ def test_a_turn_that_fails_after_the_agent_ended_normally_leaves_nothing(
 def test_a_max_turns_stop_with_text_is_a_turn_and_is_kept(coach, endpoint):
     coach.out_of_turns = True
     assert ask(coach, endpoint, BRIEF, fact(FACT)) == FACT
-    assert svc._earlier_messages("runner") == (BRIEF,)
+    assert kept() == [BRIEF]
 
 
-def test_a_turn_over_its_budget_leaves_nothing(coach, monkeypatch):
+def test_a_turn_over_its_budget_keeps_its_message(coach, monkeypatch):
     monkeypatch.setenv("COACH_STREAM_BUDGET_S", "0.2")
 
     async def run():
@@ -273,19 +478,19 @@ def test_a_turn_over_its_budget_leaves_nothing(coach, monkeypatch):
 
     asyncio.run(run())
     assert len(coach.queries) == 2
-    assert svc._earlier_messages("runner") == () and not svc._user_messages
+    assert kept() == [BRIEF]  # sent twice, once to each endpoint
 
 
 @pytest.mark.parametrize("endpoint", ENDPOINTS)
 def test_a_session_the_cli_lost_keeps_failing_until_a_reset(coach, endpoint):
-    """Nothing drops a lost session: its id and its messages stay, and no answer is
-    given on them. The reset drops both."""
+    """Nothing drops a lost session: its id and the user's messages stay, and no answer
+    is given on them. The reset drops both."""
     ask(coach, endpoint, BRIEF, "How did it feel?")
     coach.lost, coach.draft = True, fact(FACT)
     judged = len(coach.judge.calls)
     for text in ("Was it too hot?", "Was it too hot?"):
         post(endpoint, user_id="runner", text=text, channel="test")
-    assert svc._sessions.get("runner") == "sid-1" and svc._earlier_messages("runner") == (BRIEF,)
+    assert svc._sessions.get("runner") == "sid-1" and kept() == [BRIEF, "Was it too hot?"]
     assert len(coach.judge.calls) == judged
     post("/reset", user_id="runner")
     assert ask(coach, endpoint, "Was it too hot?", fact(FACT)) == QUESTION
@@ -316,7 +521,51 @@ def test_nothing_is_kept_with_the_gate_off(coach, monkeypatch):
     ask(coach, "/turn", BRIEF, "How did it feel?")
     ask(coach, "/turn/stream", BRIEF, "How did it feel?")
     assert svc._sessions.get("runner") and not svc._user_messages
-    assert svc._slugs_to_sources([], "now", ["before"]) == []
+    assert svc._slugs_to_sources([], "now", [svc._UserMessage("before", svc._now())]) == []
+
+
+# ---- a rewrite that fails ------------------------------------------------------
+
+
+@pytest.mark.parametrize("endpoint", ENDPOINTS)
+@pytest.mark.parametrize("how", ["raises", "times_out", "returns_nothing"])
+def test_a_failed_rewrite_releases_no_demoted_claim(coach, monkeypatch, endpoint, how):
+    """The user said the general thing, the judge calls it their fact, the double rule
+    demotes it, and its rewrite fails. Everything else stays gated."""
+    def model_call(cmd, **kw):
+        if how == "times_out":
+            raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+        return SimpleNamespace(returncode=int(how == "raises"), stderr="", stdout='{"result": ""}')
+
+    monkeypatch.setattr(llm.subprocess, "run", model_call)
+    monkeypatch.setattr(integ, "demote_to_question", rewriter.demote_to_question)
+    ask(coach, endpoint, BRIEF, "How did it feel?")
+    coach.judge.calls_all_facts = True
+    draft = "\n".join([fact(FACT), general(GENERAL, "M0", "c2"), fact(UNSTATED, "c3"), "Keep it easy."])
+    assert ask(coach, endpoint, "What about hot days?", draft) == f"{FACT}\nKeep it easy."
+    assert ask(coach, endpoint, "And then?", general(GENERAL, "M0")) == NOTHING_LEFT
+
+
+@pytest.mark.parametrize("endpoint", [*ENDPOINTS, "/outreach"])
+@pytest.mark.parametrize("how", ["times_out", "raises", "returns_nothing"])
+def test_a_judge_that_fails_releases_no_claim(coach, monkeypatch, endpoint, how):
+    """True or not, no tagged claim goes out without a verdict. The user gets the rest."""
+    def model_call(cmd, **kw):
+        if how == "times_out":
+            raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+        return SimpleNamespace(returncode=int(how == "raises"), stderr="", stdout='{"result": ""}')
+
+    def send(draft):
+        if endpoint == "/outreach":
+            return outreach(coach, draft).json()["reply"]
+        return ask(coach, endpoint, "What about hot days?", draft)
+
+    ask(coach, "/turn", BRIEF, "How did it feel?")
+    monkeypatch.setattr(llm.subprocess, "run", model_call)
+    monkeypatch.setattr(judge, "call_llm", llm.call_llm)
+    assert send("\n".join(["Good question.", fact(FACT), fact(UNSTATED, "c2"), "Keep it easy."])) == (
+        "Good question.\nKeep it easy.")
+    assert send(fact(FACT)) == NOTHING_LEFT
 
 
 # ---- outreach ------------------------------------------------------------------
@@ -361,17 +610,31 @@ def test_a_cancelled_outreach_changes_nothing(coach, endpoint):
     assert [text for _, text in coach.user_sources()] == [BRIEF, "Was it too high?"]
 
 
+@pytest.mark.parametrize("judge_ok", [True, False], ids=["judged", "judge_fails"])
+@pytest.mark.parametrize("endpoint", ENDPOINTS + ["/outreach"])
+@pytest.mark.parametrize("draft", [
+    "Good work.\n\n[[claim id=c1 type=fact\ncite=M0]] You ran 99 km.",
+    "Good work.\n\n[[claim id=c1 type=fact cite=M0]]\nYou ran 99 km.",
+    "Good work.\n\nYou ran 99 km.\n[[claim id=c1 type=fact cite=M0]]",
+])
+def test_a_claim_whose_tag_is_not_on_its_line_is_still_checked(coach, monkeypatch, endpoint, judge_ok, draft):
+    if not judge_ok:
+        monkeypatch.setattr(judge, "call_llm", lambda **_kw: "no verdicts")
+    out = outreach(coach, draft).json()["reply"] if endpoint == "/outreach" else ask(coach, endpoint, "And?", draft)
+    assert sorted(out.split("\n")) == (sorted(["Good work.", QUESTION]) if judge_ok else ["Good work."])
+
+
 # ---- what is held in memory -----------------------------------------------------
 
 
 def test_what_is_kept_per_user_is_bounded(coach):
     for n in range(30):
         ask(coach, "/turn", f"{n} " + "\x01" * 20_000, "Good.")
-    kept = svc._earlier_messages("runner")
-    assert len(kept) == judge.EARLIER_MESSAGES_MAX + 1 == 21
-    assert kept[0].startswith("9 ") and kept[-1].startswith("29 ")
-    assert all("characters omitted" in text for text in kept)
-    assert sum(len(json.dumps(text)) for text in kept) <= 21 * 6000
+    texts = kept()
+    assert len(texts) == judge.EARLIER_MESSAGES_MAX + 1 == 21
+    assert texts[0].startswith("9 ") and texts[-1].startswith("29 ")
+    assert all("characters omitted" in text for text in texts)
+    assert sum(len(json.dumps(text)) for text in texts) <= 21 * 6000
 
 
 def test_a_brief_of_an_earlier_turn_arrives_whole_after_many_short_messages(coach):

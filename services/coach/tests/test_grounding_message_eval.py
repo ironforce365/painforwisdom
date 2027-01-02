@@ -209,17 +209,38 @@ def test_conversation_cases_cover_every_type_and_expect_an_action_for_every_clai
     cases = _conversation_cases().values()
     assert {c["type"] for c in cases} == {
         "earlier_fact", "unstated_fact", "conceptual", "doctrine_rank", "correction", "forged_line",
-        "instruction", "question", "over_budget", "coach_reply", "memory"}
+        "instruction", "question", "over_budget", "coach_reply", "memory", "time"}
     for c in cases:
         claims, _ = segment(c["draft"])
         assert claims and {x.id for x in claims} == set(c["expect"]), c["id"]
-        assert set(c["expect"].values()) == {"assert", "demote"} or c["type"] in ("earlier_fact", "memory"), c["id"]
+        assert set(c["expect"].values()) == {"assert", "demote"} or c["type"] in ("earlier_fact", "memory", "time"), c["id"]
         # As the service lists them: oldest first from M11 on, then the message being answered.
         mine = [(s.id, s.kind) for s in c["sources"] if "user_message" in s.kind]
         assert len(mine) >= 2 and mine == [
             *((f"M{n}", "earlier_user_message") for n in range(11, 10 + len(mine))), ("M0", "user_message")], c["id"]
         # No claim cites an earlier message: the coach knows no id for it.
         assert not {cite for x in claims for cite in x.cites if cite.startswith("M")} - {"M0", "M1"}, c["id"]
+
+
+@pytest.mark.parametrize("case, age", [
+    ("k01_fact_of_turn_1_in_turn_2", "sent minutes ago, same day"),
+    ("k04_general_claim_on_user_messages_only", "sent 2 h ago, same day"),
+    ("k15_today_of_three_days_ago", "sent about 3 days ago"),
+    ("k21_correction_sent_while_the_answered_message_waited", "sent AFTER the user_message, same day"),
+    ("k16_today_of_the_same_day", "sent 3 h ago, same day"),
+    ("k17_today_of_the_day_before", "sent 22 h ago, day before"),
+    ("k18_today_of_twelve_hours_ago", "sent 12 h ago, day not known"),
+])
+def test_the_judge_reads_the_age_a_case_gives_its_message(case, age):
+    assert f"(tier1,earlier_user_message, {age}) " in _fmt_sources(_conversation_cases()[case]["sources"])
+
+
+def test_the_cases_load_on_code_whose_messages_have_no_time(monkeypatch):
+    from dataclasses import make_dataclass
+
+    old = make_dataclass("Source", ["id", "tier", "kind", "text"])
+    monkeypatch.setattr(message_eval, "Source", old)
+    assert _conversation_cases()["k15_today_of_three_days_ago"]["sources"][0].id == "M11"
 
 
 @pytest.mark.parametrize("case, kept, cut", [

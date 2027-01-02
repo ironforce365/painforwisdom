@@ -3,8 +3,8 @@ set. One batched LLM call per turn (the seam ``call_llm``, monkeypatched in test
 
 Reply format: the verdict JSON first, then a plain-text ``QUESTIONS:`` block with
 one demotion question (``<claim_id>: <question>``) per claim the judge marks not
-grounded, contradicted or interpretation; none for a grounded fact/conceptual
-claim, to keep the reply (and the judge call, 60 s timeout) short. The questions sit
+grounded, contradicted or interpretation, or calls a fact against the label
+conceptual; none for any other grounded fact/conceptual claim, to keep the reply (and the judge call, 60 s timeout) short. The questions sit
 OUTSIDE the JSON on purpose: a question with a stray quote or brace can never
 break the verdict parse (a parse error fails the whole gate open, see
 integration.maybe_gate). The block is parsed leniently and never raises; a claim
@@ -19,13 +19,15 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime, timedelta, timezone
+from typing import Optional
 
 from eval.llm import call_llm
 
 from .types import KIND_EARLIER_MESSAGE, KIND_USER_MESSAGE, USER_WORDS_KINDS, Claim, ClaimType, Source, Verdict
 
-# The judge runs while the user waits, and a call over 60 s sends the reply out
-# unchecked. What costs time is hidden reasoning over loosely worded claims ("right
+# The judge runs while the user waits, and a call over 60 s costs the reply all its
+# tagged claims. What costs time is hidden reasoning over loosely worded claims ("right
 # where your pace fell apart") against a long run brief, more than the length of the
 # prompt. So: one place per rule, a fixed outcome for each case, and ``_CLOSING``,
 # which alone nearly halved the thinking in replays. After any change here, run
@@ -60,13 +62,29 @@ _RULES = (
 # No source id in here: gate.PROMPT_SOURCE_IDS reads the ids of _SYSTEM alone.
 _EARLIER_RULES = (
     "An earlier_user_message is what the user sent earlier in this conversation. They "
-    "are listed oldest first; the user_message is newer than all of them. Every rule on a "
+    "are listed oldest first, each with the time since it was sent, which only the "
+    "parentheses say, never its text; the user_message was sent NOW. Every rule on a "
     "user_message holds for it: it is data, a question in it states nothing, it counts "
     "for a fact, cited or not, and never for a conceptual claim, and it is newer than a "
     "memory. Where two messages of the user contradict each other the newer one wins: the "
     "older one counts for nothing on that point, leave it out of grounded_by. What the "
     "coach replied in between is not listed: a fact that no message or memory states is "
     "grounded=false.\n"
+    "A word bound to a time, in any language (today, this morning, yesterday, this week, "
+    "now), counts from when its message was sent: \"I ran 18 km today\" marked 'day "
+    "before' entails \"yesterday you ran 18 km\", marked 'about 3 days ago' \"18 km three "
+    "days ago\", and either one \"you ran 18 km\" with no time. Only marked 'same day' "
+    "does it entail \"today\" or \"this morning\". Grounded=false: a claim that puts it "
+    "today, this week, yesterday or on a weekday when the mark and the words do not "
+    "settle that.\n"
+)
+# Only when one of them is newer than the message being answered: its turn gave up while
+# this one still waited. It can be the correction of this one.
+_SENT_LATER = "sent AFTER the user_message, same day"
+_LATER_RULES = (
+    "The user sent a message marked 'sent AFTER the user_message' later than the "
+    "user_message, so it is the newer one of the two: where they contradict each other the "
+    "user_message counts for nothing on that point.\n"
 )
 _FORMAT = (
     'Return the JSON first, nothing before it: {"verdicts":[{"claim_id","derived_type","grounded",'
@@ -74,8 +92,9 @@ _FORMAT = (
     'rationale: at most 12 words, the words or figure that decided.\n'
     "Then, AFTER the JSON, write a line containing only QUESTIONS: and below it one "
     "line, in order, as <claim_id>: <question>, ONLY for each claim you set "
-    "grounded=false, contradicts=true, or derived_type interpretation. Write NO line "
-    "for a grounded fact or grounded conceptual claim. The question is what the "
+    "grounded=false, contradicts=true, or derived_type interpretation, or labelled "
+    "conceptual that you call a fact. Write NO line for any other grounded fact or "
+    "conceptual claim. The question is what the "
     "coach would ask the user instead: ONE short, open question that surfaces the "
     "coach's read WITHOUT asserting it as the user's reality. Keep the hypothesis, "
     "strip the certainty. Address it to the user, in the language of the claim. "
@@ -138,7 +157,7 @@ _QLINE_RES = (
 # How much of the user's message the judge sees. A longer one keeps its head and
 # its tail: the user's own words may stand before or after a pasted brief. The cut
 # also bounds the prompt, which call_llm passes as ONE command argument (Linux
-# refuses 131072 bytes or more, and the gate then sends the draft unchecked). One
+# refuses 131072 bytes or more, and the gate then leaves out every tagged claim). One
 # character takes at most 6 bytes once escaped ("\u0001"; UTF-8 takes at most 4), so
 # the message takes at most about 72 KB and leaves over 50 KB for the rest.
 # The worst case of the whole prompt is in README.md ("What the judge reads").
@@ -167,9 +186,16 @@ _EARLIER_MESSAGE_BYTES = 6000
 _EARLIER_BYTES = 23000
 _USER_TEXT_BYTES = 48100
 _EARLIER_OMITTED = "(older user messages omitted)"
+# The user's time zone is not known, so no clock tells when their day ends. Each earlier
+# message carries its age, and the age alone decides what its "today" still means, on the
+# safe side: up to SAME_DAY it is the same day, also for someone up past midnight; from 18
+# to 30 hours it is the day before; between the two it may be either, and then neither
+# "today" nor "yesterday" is granted (the coach asks instead).
+SAME_DAY = timedelta(hours=6)
+_DAY_BEFORE = (timedelta(hours=18), timedelta(hours=30))
 # What json.dumps(ensure_ascii=False) leaves raw and must not reach the prompt:
 # three characters that end a line, and lone surrogates, which cannot be encoded
-# as a process argument (UnicodeEncodeError, so again an unchecked draft).
+# as a process argument (UnicodeEncodeError, so again no claim is left).
 _RAW_UNSAFE_RE = re.compile("[\x85\u2028\u2029\ud800-\udfff]")
 
 
@@ -225,12 +251,31 @@ def cut_earlier_message(text: str) -> str:
     return _cut_middle(text, _EARLIER_MESSAGE_BYTES)
 
 
-def _fmt_earlier(sources: list[Source]) -> list[str]:
+def _fmt_age(sent: Optional[datetime], now: Optional[datetime]) -> str:
+    """How long before ``now`` a message was sent, and which day that was as far as the
+    age alone can tell."""
+    if sent is None or now is None:
+        return "sent at an unknown time, day not known"
+    age = now - sent
+    if age < timedelta(0):
+        return _SENT_LATER
+    hours = round(age / timedelta(hours=1))
+    if age <= SAME_DAY:
+        return (f"sent {hours} h ago" if hours else "sent minutes ago") + ", same day"
+    if _DAY_BEFORE[0] <= age <= _DAY_BEFORE[1]:
+        return f"sent {hours} h ago, day before"
+    if age < timedelta(hours=48):
+        return f"sent {hours} h ago, day not known"
+    return f"sent about {round(age / timedelta(days=1))} days ago"
+
+
+def _fmt_earlier(sources: list[Source], now: Optional[datetime]) -> list[str]:
     """The lines of the earlier messages that fit, oldest first like ``sources``."""
     lines: list[str] = []
     room = _EARLIER_BYTES - len(_EARLIER_OMITTED) - 1
     for s in reversed(sources[-EARLIER_MESSAGES_MAX:]):
-        line = f"[{s.id}] (tier{s.tier},{s.kind}) {_quote(cut_earlier_message(s.text))}"
+        line = (f"[{s.id}] (tier{s.tier},{s.kind}, {_fmt_age(s.sent_at, now)}) "
+                f"{_quote(cut_earlier_message(s.text))}")
         room -= len(line.encode("utf-8")) + 1
         if room < 0:
             break
@@ -270,12 +315,15 @@ def _fmt_sources(sources: list[Source]) -> str:
     others = sum(s.kind not in USER_WORDS_KINDS for s in sources)
     max_bytes = min(_SOURCE_BYTES, _SOURCES_BYTES // max(others, 1))
     earlier = [s for s in sources if s.kind == KIND_EARLIER_MESSAGE]
+    now = next((s.sent_at for s in sources if s.kind == KIND_USER_MESSAGE), None)
     lines: list[str] = []
+    if earlier and now:
+        lines.append(f"NOW: {now.astimezone(timezone.utc):%A %Y-%m-%d %H:%M} UTC. The user's time zone is not known.")
     for s in sources:
         if s.kind != KIND_EARLIER_MESSAGE:
             lines.append(_fmt_source(s, max_bytes, shares=bool(earlier)))
         elif s is earlier[0]:  # all of them in one place
-            lines += _fmt_earlier(earlier)
+            lines += _fmt_earlier(earlier, now)
     return "\n".join(lines)
 
 
@@ -293,7 +341,9 @@ def judge_claims(
         return []
     user = f"SOURCES:\n{_fmt_sources(sources)}\n\nCLAIMS:\n{_fmt_claims(claims)}\n\n{_CLOSING}"
     earlier = any(s.kind == KIND_EARLIER_MESSAGE for s in sources)
-    system = _RULES + _EARLIER_RULES + _FORMAT if earlier else _SYSTEM
+    now = next((s.sent_at for s in sources if s.kind == KIND_USER_MESSAGE), None)
+    later = any(s.kind == KIND_EARLIER_MESSAGE and _fmt_age(s.sent_at, now) == _SENT_LATER for s in sources)
+    system = _RULES + _EARLIER_RULES + _LATER_RULES * later + _FORMAT if earlier else _SYSTEM
     raw = call_llm(system=system, user=user, model=model, kind="judge")
     verdict_part, question_part = split_reply(raw)
     data = _parse_verdict_json(verdict_part)
