@@ -108,6 +108,20 @@ test.describe('the Inputs section', () => {
     await expect(t(page, 'output-chip-inputs')).toHaveText('0');
   });
 
+  test('[DT-D12] opened before its data arrives, it stays empty and then fills in', async ({ page }) => {
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    await page.route(`**/api/runs/${ALONE}/inputs`, async (route) => {
+      await held;
+      await route.continue();
+    });
+    await open(page, ALONE, 'inputs');
+    await expect(t(page, 'output-chip-inputs')).toHaveText('…');
+    await expect(t(page, 'inputs-source')).toHaveCount(0);
+    release();
+    await expect(t(page, 'inputs-source')).toBeVisible();
+  });
+
   test('[DT-D12] a run without an activity names its file', async ({ page }) => {
     await open(page, 'fx-done', 'inputs');
     await expect(t(page, 'inputs-source-file')).toHaveText('transcript_2026-10-30.txt (transcript)');
