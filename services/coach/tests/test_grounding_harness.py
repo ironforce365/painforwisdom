@@ -1,4 +1,6 @@
 from eval.grounding.harness import run_all, score_fixture
+from eval.grounding.judge import Verdicts
+from eval.llm import LLMError
 from eval.grounding.types import ClaimType, Verdict
 
 
@@ -54,3 +56,18 @@ def test_run_all_uses_real_fixtures_with_injected_judge():
     # f000: c1 cited->assert (matches), c2 uncited->demote (matches) => agreement 1.0
     f000 = next(r for r in reports if r["id"] == "f000_punishing_yourself")
     assert f000["agreement"] == 1.0
+
+
+def test_claims_of_a_failed_judge_call_are_named_and_in_no_figure():
+    """Without this the total would only be smaller, and the agreement would look complete."""
+    fx = {
+        "id": "half", "sources": [{"id": "S1", "tier": 1, "kind": "debrief", "text": "x"}],
+        "draft": "[[claim id=c1 type=fact cite=S1]] A.\n[[claim id=c2 type=fact cite=S1]] B.",
+        "expect": {"assert": ["c1", "c2"]},
+    }
+
+    def judge_fn(claims, sources):
+        return Verdicts([Verdict("c1", ClaimType.FACT, True, False, "")], [(["c2"], LLMError("cut"))])
+
+    report = score_fixture(fx, temperature=6, judge_fn=judge_fn)
+    assert (report["correct"], report["total"], report["unjudged"]) == (1, 1, ["c2"])

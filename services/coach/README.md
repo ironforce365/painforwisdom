@@ -153,7 +153,8 @@ works.
 
 A claim that is not grounded becomes one question, written by the judge in the same call. When that
 question is not usable, a second model call writes it; when that one fails, the claim is left out and the
-rest of the reply stays checked. When the judge itself times out or fails, every tagged claim is left out and
+rest of the reply stays checked. The judge works in two calls at the same time, each with half of the claims.
+When one of them times out or fails, its claims are left out; when both do, every tagged claim is, and
 the user gets the rest. No failure sends a tagged claim unchecked. What the coach does not tag is never
 checked, on any turn. The `gate_judge` line of `coach.perf` says what failed (`eval/grounding/README.md`,
 "When something in the gate fails").
@@ -326,7 +327,8 @@ What bounds a turn:
   that text as its answer, gated as usual. One that reaches it with no answer text ends as case 4
   with error `max_turns`.
 - `COACH_LLM_TIMEOUT_S` (60 s) covers each single LLM call of validation detection, the gate and
-  the guard. A call that times out fails open. It is not a limit on the checking stage as a whole.
+  the guard. A call that times out fails open, except in the gate, which leaves the claims of that call out.
+  The two calls of the judge run at the same time. It is not a limit on the checking stage as a whole.
 - The Telegram bot's stream reader has a 240 s wall-clock limit on the whole turn, independent of
   keep-alives. Keep-alives reset a per-read timeout, so a client cannot rely on one to end a
   stuck turn. At the limit the bot closes the connection itself (it does not wait for the next

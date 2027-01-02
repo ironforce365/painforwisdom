@@ -156,7 +156,7 @@ def test_broken_verdict_json_still_raises(monkeypatch):
     reply = '{"verdicts": [{"claim_id": "c1", "derived_type": "fact", "grounded": fal}]}\nQUESTIONS:\nc1: x?'
     monkeypatch.setattr(gj, "call_llm", lambda **kw: reply)
     with pytest.raises(json.JSONDecodeError):
-        gj.judge_claims(_CLAIMS, _SOURCES)
+        gj.judge_claims(_CLAIMS[:1], _SOURCES)
 
 
 def test_unknown_claim_ids_in_block_are_ignored(monkeypatch):
@@ -388,7 +388,8 @@ def _msg(text):
 
 
 def _real_prompt(monkeypatch, sources):
-    """The prompt argument as call_llm hands it to the process."""
+    """The prompt argument as call_llm hands it to the process, with all claims in one call:
+    the longest there is, and the one of a draft with one claim."""
     seen = {}
 
     def fake_run(cmd, **kw):
@@ -396,7 +397,7 @@ def _real_prompt(monkeypatch, sources):
         return SimpleNamespace(returncode=0, stderr="", stdout=json.dumps({"result": _VERDICT_JSON}))
 
     monkeypatch.setattr(llm.subprocess, "run", fake_run)
-    assert len(gj.judge_claims(_CLAIMS, sources)) == 2
+    assert len(gj.judge_claims(_CLAIMS, sources, max_calls=1)) == 2
     return seen["prompt"]
 
 

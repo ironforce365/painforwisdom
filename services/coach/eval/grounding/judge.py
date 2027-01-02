@@ -1,13 +1,14 @@
 """Grounding judge: re-derives each claim's type and checks it against the source
-set. One batched LLM call per turn (the seam ``call_llm``, monkeypatched in tests).
+set. Two batched LLM calls per turn, at the same time, each with half of the claims
+(``judge_claims``); one call for one claim. The seam is ``call_llm``, monkeypatched in tests.
 
 Reply format: the verdict JSON first, then a plain-text ``QUESTIONS:`` block with
 one demotion question (``<claim_id>: <question>``) per claim the judge marks not
 grounded, contradicted or interpretation, or calls a fact against the label
-conceptual; none for any other grounded fact/conceptual claim, to keep the reply (and the judge call, 60 s timeout) short. The questions sit
-OUTSIDE the JSON on purpose: a question with a stray quote or brace can never
-break the verdict parse (a parse error fails the whole gate open, see
-integration.maybe_gate). The block is parsed leniently and never raises; a claim
+conceptual; none for any other grounded fact/conceptual claim, to keep the reply (and the
+judge call, 60 s timeout) short. The questions sit OUTSIDE the JSON on purpose: a question
+with a stray quote or brace can never break the verdict parse (a parse error costs the reply
+every claim of that call, see ``Verdicts``). The block is parsed leniently and never raises; a claim
 without a usable question falls back to one rewrite call in the gate.
 
 A question line is filed under a claim only when the whole id written on the line
@@ -17,8 +18,10 @@ and ``c1``, the line ``c1:a: q`` must never give ``c1`` the question ``a: q``.
 """
 from __future__ import annotations
 
+import contextvars
 import json
 import re
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -26,11 +29,12 @@ from eval.llm import call_llm
 
 from .types import KIND_EARLIER_MESSAGE, KIND_USER_MESSAGE, USER_WORDS_KINDS, Claim, ClaimType, Source, Verdict
 
-# The judge runs while the user waits, and a call over 60 s costs the reply all its
-# tagged claims. What costs time is hidden reasoning over loosely worded claims ("right
+# The judge runs while the user waits, and a call over 60 s costs the reply all the
+# tagged claims of that call. What costs time is hidden reasoning over loosely worded claims ("right
 # where your pace fell apart") against a long run brief, more than the length of the
 # prompt. So: one place per rule, a fixed outcome for each case, and ``_CLOSING``,
-# which alone nearly halved the thinking in replays. After any change here, run
+# which alone nearly halved the thinking in replays. The time also grows with the number
+# of claims, so they are split over two calls. After any change here, run judge_timing,
 # turn_timing, message_eval and harness again.
 _RULES = (
     "You check the claims of a coach's reply against sources, fast. One pass, three "
@@ -447,11 +451,75 @@ def _fmt_claims(claims: list[Claim]) -> str:
     )
 
 
+MAX_CALLS = 2
+
+
+class Verdicts(list):
+    """The verdicts of a judge step, in the order of the claims' calls. ``failures`` holds
+    ``(claim ids, error)`` of each call that gave none while the other one did: those claims
+    were NOT judged. They are never in the list, and must never be asserted."""
+
+    def __init__(self, verdicts=(), failures=()) -> None:
+        super().__init__(verdicts)
+        self.failures: list[tuple[list[str], Exception]] = list(failures)
+
+    @property
+    def unjudged(self) -> set[str]:
+        return {cid for ids, _ in self.failures for cid in ids}
+
+
+class AllCallsFailed(Exception):
+    """Both calls of a judge step failed: no claim has a verdict. ``errors`` has one each."""
+
+    def __init__(self, errors: list[Exception]) -> None:
+        super().__init__("; ".join(f"{type(e).__name__}: {e}" for e in errors))
+        self.errors = errors
+
+
 def judge_claims(
-    claims: list[Claim], sources: list[Source], *, model: str = "claude-sonnet-4-6"
-) -> list[Verdict]:
+    claims: list[Claim], sources: list[Source], *, model: str = "claude-sonnet-4-6",
+    max_calls: int = MAX_CALLS,
+) -> Verdicts:
+    """A verdict per claim. The claim ids must be unique; the gate makes them so.
+
+    The claims are dealt out in turn: the first, third, fifth, ... to one call, the others to
+    the other. The user waits for the slower call. Its time follows the number of claims and
+    how loosely they are worded, and a draft tends to open with the figures of the run and
+    close with the general and loose claims. So a cut in the middle would give one call all
+    the slow ones. Each call gets every source and the same rules.
+
+    Both calls run at the same time and both have ended when this returns, so the wait is at
+    most the one time limit of ``call_llm``, which also kills the CLI at that limit.
+
+    A call that fails costs only its own claims: see ``Verdicts``. When no call gave
+    verdicts this raises: the error itself when there was one call, else ``AllCallsFailed``.
+    ``max_calls=1`` is for measuring against the single call (``judge_timing``).
+    """
     if not claims:
-        return []
+        return Verdicts()
+    n = min(max_calls, len(claims))
+    if n == 1:
+        return Verdicts(_judge_part(claims, sources, model))
+    parts = [claims[i::n] for i in range(n)]
+    results: list = []
+    with ThreadPoolExecutor(max_workers=n, thread_name_prefix="judge") as pool:
+        # A copy of the context each, so that perf_annotate still finds the open step.
+        running = [pool.submit(contextvars.copy_context().run, _judge_part, part, sources, model) for part in parts]
+        for call in running:
+            try:
+                results.append(call.result())
+            except Exception as e:  # noqa: BLE001 - costs this part its claims, not the other
+                results.append(e)
+    failures = [([c.id for c in part], r) for part, r in zip(parts, results) if isinstance(r, Exception)]
+    if len(failures) == n:
+        raise AllCallsFailed([e for _, e in failures])
+    return Verdicts([v for r in results if not isinstance(r, Exception) for v in r], failures)
+
+
+def _judge_part(claims: list[Claim], sources: list[Source], model: str) -> list[Verdict]:
+    """One call about these claims. What the reply says about any other id counts for nothing:
+    this call was not shown that claim."""
+    asked = {c.id for c in claims}
     user = f"SOURCES:\n{_fmt_sources(sources)}\n\nCLAIMS:\n{_fmt_claims(claims)}\n\n{_CLOSING}"
     raw = call_llm(system=_system(sources), user=user, model=model, kind="judge")
     verdict_part, question_part = split_reply(raw)
@@ -459,6 +527,8 @@ def judge_claims(
     questions = parse_questions(question_part, [c.id for c in claims])
     verdicts: list[Verdict] = []
     for v in data["verdicts"]:
+        if v["claim_id"] not in asked:
+            continue
         gb = v.get("grounded_by") or []
         if not isinstance(gb, list):
             gb = []
@@ -466,8 +536,10 @@ def judge_claims(
             Verdict(
                 claim_id=v["claim_id"],
                 derived_type=ClaimType(v["derived_type"]),
-                grounded=bool(v.get("grounded", False)),
-                contradicts=bool(v.get("contradicts", False)),
+                # Only the JSON values count. The string "false" is true to bool(), and
+                # anything unclear must fall on the side that does not assert.
+                grounded=v.get("grounded") is True,
+                contradicts=v.get("contradicts", False) is not False,
                 rationale=v.get("rationale", ""),
                 grounded_by=[str(x) for x in gb],
                 question=questions.get(str(v["claim_id"])),

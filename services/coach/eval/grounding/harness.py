@@ -49,6 +49,8 @@ def score_fixture(fx: dict, *, temperature: int, judge_fn=judge_claims, rewrite_
         "total": total,
         "agreement": (correct / total) if total else 0.0,
         "mismatches": mismatches,
+        # claims of a judge call that failed while the other one answered: in no figure above
+        "unjudged": [c for ids in fx["expect"].values() for c in ids if c not in by_id],
     }
 
 
@@ -67,7 +69,8 @@ def _main() -> None:
     tot = sum(r["total"] for r in reports)
     ok = sum(r["correct"] for r in reports)
     for r in reports:
-        print(f"{r['id']}: {r['correct']}/{r['total']} agreement={r['agreement']:.2f} mismatches={r['mismatches']}")
+        print(f"{r['id']}: {r['correct']}/{r['total']} agreement={r['agreement']:.2f} mismatches={r['mismatches']}"
+              + (f" NOT JUDGED (a judge call failed)={r['unjudged']}" if r["unjudged"] else ""))
     print(f"OVERALL: {ok}/{tot} agreement={(ok / tot) if tot else 0:.2f}")
 
 

@@ -33,7 +33,7 @@ _CASES = Path(__file__).parent / "message_cases.json"
 ASSERT, READ, DEMOTE = "assert", "state_as_read", "demote"
 
 # Count key -> column title, in print order. "judged" counts claims, the last
-# three count calls.
+# three count calls. The judge works in up to two calls per case, each with its own claims.
 COLUMNS = {
     "judged": "claims judged",
     "accepted": "accepted",
@@ -47,11 +47,16 @@ COLUMNS = {
     "failed_rewrite": "failed rewrites",
 }
 
+# Derived type -> count key, kept out of the columns. The gate never asserts such a fact; a
+# general claim it does when the listed source may ground it.
+LISTED = {"fact": "facts_rejected_with_a_source", "conceptual": "general_rejected_with_a_source"}
+
 LEGEND = """\
 accepted = asserted as it is. false accept = asserted, expected demoted. false demotion =
 demoted, expected asserted or stated as a read. other miss = any other difference (asserted
 instead of a read, or a read where none was expected). rewrites = calls to the rewriter.
 A failed judge call is counted apart: none of its claims is in any claim column.
+When one of the two judge calls fails, only its claims are missing.
 The gate has no "blocked" outcome for a claim: it asserts, states as a read or demotes to a
 question. Only the topic guard blocks a reply, and it does not run here."""
 
@@ -139,15 +144,26 @@ def run_case(case: dict, *, temperature: int, drop: frozenset[str] = frozenset()
     counts: Counter = Counter()
     errors: list[str] = []
     verdicts: dict = {}
+    no_verdicts = False
+
+    def failed(calls: list[Exception]) -> None:
+        counts["failed_judge"] += len(calls)
+        errors.extend(f"judge: {_short(e)}" for e in calls)
 
     def judge(claims, srcs):
+        nonlocal no_verdicts
         try:
             out = judge_fn(claims, srcs)
         except Exception as e:  # noqa: BLE001 - any failure of the call is counted, never hidden
-            counts["failed_judge"] += 1
-            errors.append(f"judge: {_short(e)}")
+            no_verdicts = True
+            failed(getattr(e, "errors", None) or [e])
             raise
-        verdicts.update({v.claim_id: v for v in out})
+        if getattr(out, "failures", ()):  # one of the two calls
+            failed([e for _, e in out.failures])
+        for v in out:
+            verdicts[v.claim_id] = v
+            if not v.grounded and v.grounded_by and v.derived_type.value in LISTED:
+                counts[LISTED[v.derived_type.value]] += 1
         return out
 
     def rewrite(claim, srcs):
@@ -166,7 +182,7 @@ def run_case(case: dict, *, temperature: int, drop: frozenset[str] = frozenset()
         result = run_gate(case["draft"], sources, temperature=temperature,
                           judge_fn=judge, rewrite_fn=rewrite)
     except Exception:
-        if not counts["failed_judge"]:
+        if not no_verdicts:
             raise  # not the judge: a bug, not a result
         return {"counts": counts, "misses": misses, "errors": errors}
 
@@ -209,7 +225,9 @@ def format_report(report: dict) -> str:
     out = ["| case | " + " | ".join(COLUMNS.values()) + " |", "|---" * (len(COLUMNS) + 1) + "|"]
     for name, counts in [(r["id"], r["counts"]) for r in report["cases"]] + [("TOTAL", report["total"])]:
         out.append(f"| {name} | " + " | ".join(str(counts[k]) for k in COLUMNS) + " |")
-    out += ["", LEGEND, "", "MISSES"]
+    out += ["", LEGEND, "", "Verdicts with grounded=false that list a source all the same: "
+            + ", ".join(f"{report['total'][key]} {key.split('_')[0]}" for key in LISTED.values())]
+    out += ["", "MISSES"]
     lines: list[str] = []
     for row in report["cases"]:
         times = Counter((m["claim_id"], m["kind"]) for m in row["misses"])

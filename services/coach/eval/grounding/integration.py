@@ -3,7 +3,8 @@
 Default OFF: with COACH_GROUNDING_GATE unset, the reply is returned untouched, so
 the deployed coach behaves exactly as before. When ON, the gate runs, and no failure sends a
 tagged claim unchecked or breaks the turn: when the judge gives no verdicts, or the gate
-itself fails, the tagged claims are left out. A store that cannot be opened or written is
+itself fails, the tagged claims are left out. When one of the two calls of the judge fails,
+only the claims of that call are. A store that cannot be opened or written is
 skipped and the reply is gated as usual.
 
 ``judge_claims`` and ``demote_to_question`` are imported as module globals so the
@@ -23,7 +24,7 @@ from shared.perf import perf_annotate
 from .config import load_config
 from .corpus import RegressionCorpus
 from .gate import run_gate, without_claims
-from .judge import judge_claims
+from .judge import AllCallsFailed, judge_claims
 from .rewriter import demote_to_question
 from .types import Source
 from .validation_detector import detect
@@ -87,16 +88,27 @@ def _judge_error(e: Exception) -> str:
 
 
 class _JudgeFailed(Exception):
-    """The judge gave no verdicts. Its text is the label of ``_judge_error``."""
+    """The judge gave no verdicts. Its text is the labels of ``_judge_error``."""
+
+
+def _say_why(errors: list[Exception]) -> str:
+    """Put the label of each error on the perf line; the labels for the log."""
+    labels = list(dict.fromkeys(_judge_error(e) for e in errors))
+    perf_annotate(**{f"judge_{why}": 1 for why in labels})
+    return ", ".join(labels)
 
 
 def _judge(claims, sources):
     try:
-        return judge_claims(claims, sources)
+        verdicts = judge_claims(claims, sources)
     except Exception as e:
-        why = _judge_error(e)
-        perf_annotate(**{f"judge_{why}": 1})
-        raise _JudgeFailed(why) from e
+        raise _JudgeFailed(_say_why(e.errors if isinstance(e, AllCallsFailed) else [e])) from e
+    failures = getattr(verdicts, "failures", ())
+    if failures:  # only the label: the error of the CLI can quote the whole judge prompt
+        why = _say_why([e for _, e in failures])
+        _LOG.warning("one of two judge calls failed (%s); %d of %d tagged claims left out",
+                     why, len(verdicts.unjudged), len(claims))
+    return verdicts
 
 
 def maybe_gate(
@@ -112,7 +124,9 @@ def maybe_gate(
     calibration data.
 
     The perf line of a failure has its own flag (``judge_<label>``, ``gate_error``,
-    ``bad_tags``, ``store_failed``) and the claims left out in ``removed``. ``failopen``, a
+    ``bad_tags``, ``store_failed``) and the claims left out in ``removed``. ``judge_<label>``
+    is also there when only one of the two judge calls failed; ``removed`` is then smaller
+    than ``claims``. ``failopen``, a
     draft sent unchecked, is always 0 now: log checks and the evaluation still read it."""
     if not gate_enabled():
         return reply

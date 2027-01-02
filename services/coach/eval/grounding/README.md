@@ -16,7 +16,7 @@ Plan: `docs/superpowers/plans/2026-06-05-grounding-gate-precision-eval.md`
 | `types.py` | `ClaimType`, `Claim`, `Source`, `Verdict`, `Decision`, `GateResult`. |
 | `config.py` | `temperature` + `absorption` knobs (env, 1–10, default 5). |
 | `segmenter.py` | Parse a `[[claim ...]]`-tagged draft → claims + passthrough. |
-| `judge.py` | Re-derive each claim's type + check grounding (one batched LLM call). |
+| `judge.py` | Re-derive each claim's type + check grounding (two batched LLM calls at the same time, half of the claims each). |
 | `decide.py` | **Pure** routing: hard floor (facts) + temperature band (interpretations). |
 | `rewriter.py` | Demote a blocked assertion → an open question. |
 | `corpus.py` | Regression corpus (jsonl + md): catches, corrections, validations. |
@@ -24,6 +24,7 @@ Plan: `docs/superpowers/plans/2026-06-05-grounding-gate-precision-eval.md`
 | `harness.py` | Offline precision harness over `cases/*.json`. |
 | `message_eval.py` | Evaluation of the user's messages as sources: the one being answered (`message_cases.json`) and the earlier ones (`conversation_cases.json`). |
 | `conversation_eval.py` | Conversations of two and three turns, each in one resumed session, through the real agent, judge and topic guard. |
+| `judge_timing.py` | Time and accuracy of the judge step alone: one call, two calls, one call at low effort, on the same drafts. |
 | `turn_timing.py` | Timing of one first turn with a run brief through the real agent, judge and topic guard. |
 | `integration.py` | `maybe_gate(...)` + `detect_validation_signals(...)` adapters for the coach send-path (flag-gated). |
 | `cases/` | Synthetic self-labeling fixtures (planted allow/deny lists). |
@@ -228,10 +229,22 @@ not bounded. The earlier messages take less than what the message being answered
 up; only their rules come on top, at most about 1,500 bytes over the worst first turn. More principles
 do not change the last two rows by more than their line prefixes.
 
-The 60 s limit: on 2026-12-31 the judge took 14.0 to 25.1 s on 51,128 characters of prose
-with nine claims (five calls). Most of its time is reasoning, not reading. The turn after a long
-run brief comes closest: 1 of 60 calls was cut on 2027-01-01, median 29.6 s
-(`docs/os/not-verified.md`, "Earlier user messages as a source").
+### Two calls, and the 60 s limit
+
+On 2026-12-31 one call took 14.0 to 25.1 s on 51,128 characters of prose with nine claims (five
+calls). Most of its time is reasoning, not reading. The turn after a long run brief comes closest to
+the limit: 1 of 60 calls was cut on 2027-01-01, median 29.6 s. So a draft with two or more claims is
+judged in two calls that run at the same time (`judge_claims`). **Not yet measured with the real
+judge:** the host run is in `docs/os/not-verified.md`, "Two judge calls".
+
+- The claims are dealt out in turn: first, third, fifth to one call, the others to the other. The time
+  follows their number and how loosely they are worded, and drafts tend to begin with figures and
+  end with general claims, so a cut in the middle would give one call the slow ones.
+- Each call gets every source and the same rules. One claim is one call, with the same prompt as before.
+- The user waits for the slower call, one time limit at most. Both have ended when the gate goes on.
+- An answer about a claim the call was not shown counts for nothing.
+- A claim is judged without the claims of the other call, also when it refers to one ("That was ...").
+- `grounded` counts only as the JSON value `true`, and `contradicts` is off only for `false` or when absent.
 
 ## When something in the gate fails
 
@@ -242,9 +255,14 @@ reply asks the user to say more. Lines the coach did not tag are never checked, 
 Each failure has its own flag on the `gate_judge` line of `coach.perf`, next to
 `removed=`, the claims left out. Without a failure none of them is there.
 
+The judge flags are about a call, and a reply with two or more claims has two. When one of them fails,
+its claims are left out, none of them is rewritten, and the claims of the other are gated as usual:
+`removed=` is then smaller than `claims=`. When both fail, no tagged claim is left, and two causes
+give two flags. Each call has its own `step=llm_subprocess` line with `kind=judge`.
+
 | Flag | What happened | The user gets |
 |---|---|---|
-| `judge_timeout=1` | the judge call was cut at `COACH_LLM_TIMEOUT_S` (60 s) | the untagged lines |
+| `judge_timeout=1` | a judge call was cut at `COACH_LLM_TIMEOUT_S` (60 s) | the reply without the claims of that call |
 | `judge_cli_exit=1` | the CLI exited with an error. Every API error looks like this: tried with an unknown model and with no connection. The CLI puts the reason on its stdout, which `eval/llm.py` does not read on this path, so an exhausted quota shows here too (seen on 2027-01-01), and a lost login is expected to (not tried) | the same |
 | `judge_api_error=1` | the CLI exited normally and reported an API error | the same |
 | `judge_cli_start=1` | the CLI did not start: not installed, or the prompt is too long for one argument | the same |
@@ -296,7 +314,10 @@ Good to know:
 
 - The bar: no false accept in any case, no false demotion in cases 09 to 11 and in
   `conversation_cases.json`.
-- A failed judge call is counted apart, never as accepted.
+- A failed judge call is counted apart, never as accepted. When one of the two calls of a case fails,
+  its claims are in no count.
+- The line "list a source all the same" counts the facts and general claims the judge called not
+  grounded while it listed a source. Such a general claim is asserted today (known limit).
 - An expected action is the rule of the spec. Do not change one to make a run pass.
 - To compare with an older gate, export its commit with `git archive` into an empty
   directory, copy `message_eval.py` and `message_cases.json` in, and run there with
@@ -317,7 +338,7 @@ minutes, so send the output to a file.
 
 Per run it prints wall time, time in the agent and in the gate step, claims, demoted,
 rewrites, judge calls, `failopen` (only an older coach has one), the duration of each judge call (`TIMEOUT` when it was
-cut at 60 s), the length of the judge prompt, and the output tokens of the judge with the
+cut at 60 s; the summary has the slower call of each run, which is what the user waits for), the length of the judge prompt, and the output tokens of the judge with the
 part that was thinking (none for a call that was cut); then the medians.
 
 To compare with an older coach, run both sides alternately so that a slow period hits both:
@@ -365,8 +386,10 @@ The planted claims make the judge work longer. For the time a turn really takes,
 It also prints the times and the judge prompt per turn, and `--records` keeps every claim
 with the draft, all the judge returned for it (type, grounded, by which sources, reason),
 the rule of `decide` that demoted it and whether the judge or the rewriter wrote the
-question. The summary counts the demotions by rule, and the judge calls, rewrite calls,
-claims left out and replies sent unchecked. To compare with an older coach, copy both files
+question. Each record also holds the sources as the judge got them (`judge_input`), which
+`judge_timing` needs. The summary counts the demotions by rule, and the judge steps, judge calls,
+rewrite calls, claims left out and replies sent unchecked. A claim whose judge call failed is `left out`
+and in no other count. To compare with an older coach, copy both files
 into its export; `--other NAME DIR` adds one more version as a column of its own:
 
 ```bash
@@ -377,6 +400,30 @@ cp services/coach/eval/grounding/turn_timing.py services/coach/eval/grounding/co
 PYTHONPATH=services/coach python3 -m eval.grounding.conversation_eval --repeat 5 --before "$OLD/services/coach"
 rm -r "$OLD"
 ```
+
+## Time the judge step alone (real judge)
+
+```bash
+PYTHONPATH=services/coach python3 -m eval.grounding.judge_timing --records b.jsonl a.jsonl \
+  --cases message_cases.json conversation_cases.json --out steps.jsonl
+```
+
+Judges fixed drafts again with three arms: `current` (one call), `split` (two calls at the same time)
+and `low` (one call at `--effort low`). No coach model and no rewriter. The drafts are those of
+`conversation_eval --records`: for the time the turn after the run brief without planted claims
+(`--steps 240`, `--workers 8` at a time), for the accuracy every later turn with them, and the case files.
+It prints one table, every wrong outcome with its case, and a PASS or FAIL for each pass mark. Exit code:
+0 when `split` passes all, 1 when not, 2 when the run was stopped.
+
+- The whole run makes about 1,560 judge calls. `--dry-run` says how many, `--arms` leaves an arm out.
+- The arms take turns in blocks of 24 steps, one arm at a time. Eight steps at a time are sixteen calls
+  for `split`.
+- A cut call counts with the time at which it was cut. Its claims are in no accuracy figure.
+- "Agreement" of `current` is with its own other runs: the judge does not always agree with itself, so
+  read the other arms against that figure and not against 100%.
+- When the usage limit of the account is reached the run stops, and the round it was in counts for no
+  arm. `--report steps.jsonl` prints the table of a saved run again.
+- It sets no effort for `current` and `split`, so they run at the default of the host.
 
 ## Run the tests (offline, monkeypatched LLM)
 

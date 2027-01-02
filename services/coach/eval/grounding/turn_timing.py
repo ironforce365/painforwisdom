@@ -315,7 +315,7 @@ def status_of(last: dict, perf: dict) -> str:
     if perf.get("failopen"):
         return "FAIL-OPEN: reply sent ungated"
     if perf.get("judge_error"):
-        return f"{perf['judge_error'].split('_')[0].upper()} FAILED: tagged claims left out"
+        return f"{perf['judge_error'].split('_')[0].upper()} FAILED: {perf.get('removed')} tagged claims left out"
     if perf["gate_lines"] != 1 or "failopen" not in perf:
         return "failed: no complete gate_judge line"
     return perf["guard"] or "ok"
@@ -350,6 +350,12 @@ def _num(value) -> str:
     return "-" if value is None else f"{value:.1f}" if isinstance(value, float) else str(value)
 
 
+def judge_step_s(row: dict) -> float | None:
+    """How long the user waited for the judge in this turn: the slower of its calls, which
+    run at the same time. Code from before the split makes one call."""
+    return max((c["s"] for c in row["judge_calls"]), default=None)
+
+
 def _value(row: dict, key: str):
     return len(row["judge_calls"]) if key == "n_judge" else row.get(key)
 
@@ -376,6 +382,9 @@ def format_summary(label: str, rows: list[dict]) -> str:
         out.append(f"  judge calls of all runs: {len(calls)}, median {statistics.median(times):.1f} s, "
                    f"longest {max(times):.1f} s, timeouts {sum(c['timeout'] for c in calls)} "
                    "(a timed-out call counts with the time at which it was cut)")
+        steps = [s for r in rows if (s := judge_step_s(r)) is not None]
+        out.append(f"  judge steps (the slower call of each run): {len(steps)}, median {statistics.median(steps):.1f} s, "
+                   f"longest {max(steps):.1f} s")
     chars = [n for r in rows for n in r["prompt_chars"]]
     if chars:
         out.append(f"  judge prompt: median {statistics.median(chars):.0f} characters, longest {max(chars)}")
