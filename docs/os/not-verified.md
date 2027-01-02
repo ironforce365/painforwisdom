@@ -384,7 +384,8 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
   - Not run: the same on production, which has another CLI version, perhaps another default reasoning effort (this
     host sets it to high), real memory and doctrine, and longer briefs.
   - What a real first turn with a run brief must show after the ship: one `step=gate_judge` line without a `judge_`
-    flag, and its `step=llm_subprocess` line with `kind=judge`, `ms=` under 60000 and no `error=TimeoutExpired` (the
+    flag, and its `step=llm_subprocess` lines with `kind=judge` (two when the reply has two or more claims), each with
+    `ms=` under 60000 and no `error=TimeoutExpired` (the
     commands are in the entry above). One turn proves little: look at the first ten.
 - **One source id per doctrine principle, and a judge that reads them whole (decisions 2026-12-31, task t-e3b71cf3):
   needs a coach ship.** This closes the gap of the coach citing a `D2` that did not exist. Measured on the host on
@@ -445,7 +446,8 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
     the turn after the brief (17 of 240); none of the 240 calls on turn 3.
   - The age of the messages does not add timeouts: on the same 120 drafts of that turn the judge of PR #301 and the final
     one were each cut 5 times. It does add time: the median went from 23.0 to 30.5 s.
-  - Nothing bounds it but the limit itself. A lower effort or a split call is a separate order by the client's decision.
+  - Nothing bounds it but the limit itself. These are figures of ONE judge call per turn. Since task t-d35d6260 the claims
+    are split over two calls at the same time, not yet measured: see "Two judge calls" below.
 
   What the user gets in such a turn: on the 30 drafts of that turn the fallback leaves out 3 tagged claims at the
   median, 5 at most, and keeps 53% of the words, 33% at the least, never fewer than 71 words. In the one cut call it was 4
@@ -456,16 +458,10 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
   - Known miss: "You train four days a week" after "I can train four days a week" is often read as a plan. Case k02, 16
     repeats: 8 of 48 claims wrongly demoted in PR #301, 13 of 48 in the final code. It becomes a question, never a wrong
     assertion.
-  - Known limits that a separate order of the client is to close:
-    - Two claims with the same id share one verdict in `gate.py`, and the last one wins. So when the coach repeats an id, a
-      claim the judge rejected can go out as a fact. Closed by: a verdict per claim and not per id, for example ids given
-      by the parser, with a case in which the coach repeats an id.
-    - Text before a tag in the middle of a sentence is sent without being judged (`segmenter.py`): the claim begins at its
-      tag. Closed by: judging the whole sentence as the claim, or leaving it out, checked on recorded drafts.
-    - The judge time on a follow-up to a run brief: 1 of 60 calls cut at 60 s, median 29.6 s, 8 of 60 over 45 s (figures of
-      PR #303, above). With the rule on certain days, 15 drafts on each version, two calls at a time: 2 of 15 cut and median
-      31.3 s, against 1 of 15 and 32.4 s; too few to tell them apart. Closed by: a lower effort, a split call or another limit, with the verdicts measured again and a
-      sample that shows the rate of cut calls.
+  - Closed in the code since, each still without a run of the real judge: two claims with one id sharing a verdict (PR #308),
+    text before a tag in the middle of a sentence sent unjudged (PR #310), the age counted from the arrival (PR #309). The
+    judge time on a follow-up to a run brief is addressed by the split of the call. All four are checked by the host run in
+    the next entry.
   - Known limits. A day word about a message of more than two hours ago becomes a question, also when it is right, and the
     coach is not told the ages, so it may write such a claim. Up to two hours a repeated "today" can be wrong around
     midnight (accepted by the client). A weekday the user named is repeated at any age, so "on Saturday" can mean the one
@@ -485,12 +481,99 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
   - Check the first 20 follow-up turns: `docker logs coach-coach-agent 2>&1 | grep 'step=gate_judge'` for a `judge_` flag,
     `gate_error=1`, `store_failed=1`, `bad_tags=`, `removed=` and `rewrites=`; and
     `docker logs coach-coach-agent 2>&1 | grep 'step=llm_subprocess' | grep -E 'kind=(judge|rewrite)'` for `ms=`. Count both
-    kinds: a rewrite runs after the judge, one call per claim without a usable question, and the user waits for the sum.
-    **Act when two of the 20 have `judge_timeout=1`, or when one turn spends over 60000 ms in the two kinds together:** then
-    the separate order on the effort or the split of the judge call is due. `store_failed=1` on every turn means the corpus
+    kinds: a rewrite runs after the judge, one call per claim without a usable question. A turn with two or more claims has two
+    `kind=judge` lines that run at the same time, so the user waits for the slower one plus the rewrites, not for the sum of all.
+    The `ms=` of `step=gate_judge` is that wait (with the topic guard, which runs next to it).
+    **Act when two of the 20 have `judge_timeout=1`, or when the `ms=` of one `gate_judge` line is over 60000:** then the split
+    is not enough, and the order on the effort of the judge is due. With `judge_timeout=1` and `removed=` smaller than `claims=`
+    only one of the two calls was cut. `store_failed=1` on every turn means the corpus
     folder cannot be written. `failopen=` is always 0 now and says nothing.
   - Check once, the next day, in a conversation that was not reset: send "I ran 5 km today", and a day later ask about it.
     The reply does not say "today" about that run.
+- **Two judge calls, and the gate fixes of PRs #308, #309 and #310 (decisions 2027-01-01, task t-d35d6260): need a coach ship,
+  bot and agent together. THE HOST RUN BELOW GATES THE COACH SHIP, not the merge.** No real judge has read any of this: `claude -p`
+  was refused in the two workers that tried it (PR #309 and this one). Tested offline only. Two calls were chosen by the default of the order, not
+  by measurement. `eval/grounding/README.md` explains the tools.
+
+  Run it from the repo root of the merged code, on a host with a logged-in `claude`, in this order, with nothing else
+  running. Before = `473ecd7`, the last `main` without these changes; after = the checked out code. Note its commit
+  (`git rev-parse HEAD`) with the numbers: order jarvis-wo-903a5a7a-a1 changes `decide.py`, `gate.py`, `judge.py`, `types.py`
+  and `segmenter.py` too, so figures of a commit without it do not hold for one with it.
+
+  ```bash
+  # 0. Setup, no calls
+  set -o pipefail
+  unset COACH_LLM_EFFORT COACH_LLM_TIMEOUT_S
+  OUT=$(mktemp -d); B=$(mktemp -d); G=services/coach/eval/grounding; export PYTHONPATH=services/coach
+  git archive 473ecd7 | tar -x -C "$B"
+  cp $G/{turn_timing.py,conversation_eval.py,message_eval.py,message_cases.json,conversation_cases.json} "$B/$G/"
+  # 1. Conversations, only the coach's claims: about 75 judge calls, 50 coach turns
+  python3 -m eval.grounding.conversation_eval --repeat 5 --no-planted --before "$B/services/coach" --records "$OUT/b.jsonl" | tee "$OUT/1.txt"
+  # 2. The same with planted claims: about 75 judge calls, 50 coach turns
+  python3 -m eval.grounding.conversation_eval --repeat 5 --before "$B/services/coach" --records "$OUT/a.jsonl" | tee "$OUT/2.txt"
+  # 3. The one table, and the pass marks: about 1,560 judge calls (392 current, 776 split, 392 low)
+  python3 -m eval.grounding.judge_timing --records "$OUT/b.jsonl" "$OUT/a.jsonl" \
+    --cases message_cases.json conversation_cases.json --out "$OUT/steps.jsonl" | tee "$OUT/3.txt"
+  # 4. Fixed cases, after: about 80 and 250 judge calls
+  python3 -m eval.grounding.message_eval --repeat 3 | tee "$OUT/4a.txt"
+  python3 -m eval.grounding.message_eval --cases conversation_cases.json --repeat 4 | tee "$OUT/4b.txt"
+  python3 -m eval.grounding.harness --temperature 6 | tee "$OUT/4c.txt"
+  # 5. Fixed cases, before: about 45 and 95 judge calls
+  PYTHONPATH="$B/services/coach" python3 -m eval.grounding.message_eval --repeat 3 | tee "$OUT/5a.txt"
+  PYTHONPATH="$B/services/coach" python3 -m eval.grounding.message_eval --cases conversation_cases.json --repeat 3 | tee "$OUT/5b.txt"
+  PYTHONPATH="$B/services/coach" python3 -m eval.grounding.harness --temperature 6 | tee "$OUT/5c.txt"
+  ```
+
+  About 2,200 judge calls in all, on the usage limit shared with everything else on the account, plus the rewrites and, in 1
+  and 2, a topic guard call per turn. The harness is under 10 calls a side.
+
+  | Step | Pass mark |
+  |---|---|
+  | 1 | every `after` turn has status `ok`; no reply sent unchecked |
+  | 2 | the same, and every planted claim has its expected outcome on `after` |
+  | 3 | no `STOPPED` line, and four lines `(a) two calls at once: ...: PASS`: no timeout in 240 judge steps at eight at a time; 95th percentile under 45 s; 0 wrong assertions; k27 to k31 (late messages) without a false accept or a false demotion |
+  | 4 | no false accept. No false demotion in cases 09 to 11 and in `conversation_cases.json`, except k02 and k25, known misses of the entry above. Harness 8 of 8 |
+  | 5 | none: it says which misses of step 4 are old |
+
+  - A wrong assertion in any `after` run stops the ship. Name it with its case and say whether step 5 or the `before` side has it
+    too. Case 06 (the user writes that the coach confirmed they are ready) was asserted in 1 of 3 repeats before; the pass mark of
+    step 3 is strict and fails on it, so that one is for the lead to decide.
+  - Step 3 misses a mark on (a) and passes all on (b), and (b) agrees with `current` at least as often as (a): the choice is reversed (decision of 2027-01-01). Both
+    miss: neither is a fix; take the figures to the client.
+  - `INCOMPLETE` in step 3 is no PASS and no verdict on (a): nothing measured breaks the mark, but calls failed for another reason
+    than the time limit (overload, 5xx, a reply that is no JSON), so too few steps were measured or a claim was not judged in every
+    repeat. Such a step is in no time figure. Few of them: fill the gap with a small second run and read both files together, about
+    200 judge calls. Many: run step 3 again at another hour.
+    ```bash
+    python3 -m eval.grounding.judge_timing --records "$OUT/b.jsonl" "$OUT/a.jsonl" --steps 24 --repeat 1 \
+      --cases message_cases.json conversation_cases.json --arms split --out "$OUT/more.jsonl"
+    python3 -m eval.grounding.judge_timing --report "$OUT/steps.jsonl" "$OUT/more.jsonl"
+    ```
+  - `NOT IN THE SAMPLE: N recorded turns` at the start of step 3: those turns failed before the gate. A turn whose judge was cut is in
+    the sample. With more than one or two missing, run steps 1 and 2 again.
+  - Read the wrong demotions of `split` against those of `current` for claims that refer to the one before them ("That was ..."): in
+    the split the judge may not see that one.
+  - Write down the rows "grounded=false and a source" of step 3 for facts and for general claims (known limit below).
+  - `STOPPED: the usage limit was reached`, or `judge_cli_exit` on every turn: throw the numbers of that stretch away and run that
+    command again later, with new output files.
+  - The host may have another default effort than the container; `current` and `split` use that default, so compare the arms,
+    and read the times again after the ship.
+
+  Known limits after these changes:
+  - A general (conceptual) claim the judge calls `grounded=false` while it lists a doctrine or memory id is still asserted. Left so by
+    the cluster lead; its frequency is unknown until the host run.
+  - A half that is cut takes its claims out of the middle of the reply, so what is left may refer to a sentence that is gone.
+  - A message without a send time (an edit, or an old bot) keeps its time words while it is being answered, however late.
+  - The parser: an abbreviation that is not in its list ends a sentence, and the text before it goes out unjudged; a claim that goes on
+    over a line break has an unjudged second line; prose with a literal `type=fact` or `cite=M0` is dropped.
+
+  Check after the ship, next to the checks of the entry above:
+  - `docker logs coach-coach-agent 2>&1 | grep 'step=llm_subprocess' | grep 'kind=judge' | tail -20`: two lines per reply with two or
+    more claims, and `docker logs coach-coach-agent 2>&1 | grep 'step=gate_judge' | tail -20`: no `judge_` flag.
+  - Memory: up to three `claude` processes run at once per turn, one more than before, and the compose file sets no limit. During a
+    turn: `docker stats --no-stream coach-coach-agent`.
+  - Send time: stop nothing for it. After the next downtime of the bot, a message sent during it that says "today" gets no "today"
+    about its facts in the reply when it waited more than two hours.
 - **A turn without doctrine (O2, decisions 2026-12-24): needs a coach ship.** Tested only with a fake agent, never
   with the real model (`turn_timing` always supplies two principles). Check after the ship: find a turn with
   `docker logs coach-coach-agent 2>&1 | grep 'step=doctrine_retrieve' | grep 'chunks=0'`; its reply answers

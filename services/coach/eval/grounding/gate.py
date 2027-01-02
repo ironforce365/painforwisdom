@@ -3,12 +3,17 @@
 judge_fn / rewrite_fn are injectable so tests run offline. Defaults use the real
 subscription-backed judge and rewriter.
 
-A demoted claim takes the demotion question the judge wrote for it in its one
+A demoted claim takes the demotion question the judge wrote for it in its own
 call (``Verdict.question``) when every claim id of the draft is safe
 (``draft_ids_take_judge_questions``), the judge was asked for a question for that
 verdict and the question is usable; only otherwise is ``rewrite_fn`` called (one
-more sequential ``claude -p`` per claim). A claim with no verdict at all keeps
-the old fail-safe: demote via ``rewrite_fn``.
+more sequential ``claude -p`` per claim). A claim the judge was shown and gave no verdict
+on keeps the old fail-safe: demote via ``rewrite_fn``.
+
+The judge works in two calls at the same time (``judge.judge_claims``). When one of them
+fails or is cut, its claims were not judged: they are left out, without a rewrite (the user
+has already waited for the whole time limit) and without a decision, and count in
+``removed``. The claims of the other call are gated as usual.
 
 Verdicts are matched by claim id, and the ids come from the coach model. When two are
 equal, ignoring case, the later claims get a new id before the judge sees them
@@ -322,8 +327,11 @@ def _run(
     claim_ids = [c.id for c in claims]
     ids_safe = draft_ids_take_judge_questions(claim_ids)
     claims = _with_unique_ids(claims)
+    judged = judge_fn(claims, sources)
+    unjudged: set[str] = getattr(judged, "unjudged", set())  # a plain list: every call answered
+    counts["removed"] += len(unjudged)
     verdicts: dict[str, list[Verdict]] = {}
-    for v in judge_fn(claims, sources):
+    for v in judged:
         verdicts.setdefault(v.claim_id, []).append(v)
     # Every id the judge saw: the sources and each claim's cite list (the judge
     # prompt shows "cites=M7" even when M7 is not among the sources).
@@ -335,6 +343,8 @@ def _run(
     logged: list[str] = []
 
     for c in claims:
+        if c.id in unjudged:
+            continue
         if c.id not in verdicts:
             # Fail-safe: no verdict -> demote (always via the rewriter).
             counts["demoted"] += 1

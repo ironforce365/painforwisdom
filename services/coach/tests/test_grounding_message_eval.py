@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import ast
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from eval.grounding import message_eval
 from eval.grounding.message_eval import evaluate, format_report, load_cases, run_case
-from eval.grounding.judge import _fmt_sources
+from eval.grounding.judge import AllCallsFailed, Verdicts, _fmt_sources
 from eval.grounding.segmenter import segment
 from eval.grounding.types import Action, ClaimType, Source, Verdict
 from eval.llm import LLMError
@@ -107,6 +108,46 @@ def test_a_failed_judge_call_is_counted_apart_and_the_run_goes_on(error):
     assert dict(good_row["counts"]) == {"judged": 2, "accepted": 2}
     assert dict(report["total"]) == {"failed_judge": 2, "judged": 2, "accepted": 2}
     assert str(error) in format_report(report)
+
+
+def test_one_failed_call_of_two_is_counted_and_only_its_claims_are_missing():
+    """Not false demotions: nobody judged them."""
+    def judge(claims, sources):
+        return Verdicts([_fact("c1", ["M0"])], [(["c2"], LLMError("timeout"))])
+
+    run = run_case(_case("[[claim id=c1 type=fact cite=M0]] A.\n[[claim id=c2 type=fact cite=M0]] B.",
+                         {"c1": "assert", "c2": "assert"}), temperature=5, judge_fn=judge, rewrite_fn=_rewrite)
+    assert dict(run["counts"]) == {"failed_judge": 1, "judged": 1, "accepted": 1}
+    assert run["misses"] == [] and run["errors"] == ["judge: LLMError: timeout"]
+
+
+def test_two_failed_calls_of_two_count_as_two():
+    def judge(claims, sources):
+        raise AllCallsFailed([LLMError("timeout"), ValueError("no JSON")])
+
+    run = run_case(_case("[[claim id=c1 type=fact cite=M0]] A.", {"c1": "assert"}), temperature=5,
+                   judge_fn=judge, rewrite_fn=_rewrite)
+    assert dict(run["counts"]) == {"failed_judge": 2}
+    assert run["errors"] == ["judge: LLMError: timeout", "judge: ValueError: no JSON"]
+
+
+def test_a_bug_next_to_a_failed_call_still_stops_the_run():
+    def judge(claims, sources):
+        return Verdicts([_fact("c1", ["M0"])], [(["c2"], LLMError("timeout"))])
+
+    with pytest.raises(AttributeError):
+        run_case({**_case("[[claim id=c1 type=fact cite=M0]] A.", {"c1": "assert"}), "sources": [M0, None]},
+                 temperature=5, judge_fn=judge, rewrite_fn=_rewrite)
+
+
+def test_rejected_claims_that_list_a_source_are_counted_by_type():
+    odd = replace(_fact("c1", ["M0"]), grounded=False)
+    general = Verdict("c2", ClaimType.CONCEPTUAL, grounded=False, contradicts=False, rationale="", grounded_by=["D1"])
+    case = _case("[[claim id=c1 type=fact cite=M0]] A.\n[[claim id=c2 type=conceptual cite=D1]] B.",
+                 {"c1": "demote", "c2": "assert"}, sources=(M0, D1))
+    report = evaluate([case], temperature=5, repeat=2, workers=1, judge_fn=_judge(odd, general), rewrite_fn=_rewrite)
+    assert report["total"]["false_accepts"] == report["total"]["false_demotions"] == 0
+    assert "list a source all the same: 2 facts, 2 general" in format_report(report)
 
 
 def test_a_failed_rewrite_is_counted_apart_and_keeps_the_decision():

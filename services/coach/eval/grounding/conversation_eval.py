@@ -17,8 +17,10 @@ session, not what the coach would write. They never reach the session.
 ``turn_timing.py`` copied in, alternating, and ``--other NAME DIR`` one more. Both files
 must run on commit bea79a4: import nothing newer.
 
-The records (``--records``) hold, per claim, everything the judge returned for it, which
-rule of ``decide`` demoted it (``demoted_by``) and who wrote the question that replaced it.
+The records (``--records``) hold, per claim, the verdict that decided it, which rule of
+``decide`` demoted it (``demoted_by``) and who wrote the question that replaced it. They also
+hold every source as the judge got it (``judge_input``), so that ``judge_timing`` can judge
+the same draft again.
 """
 from __future__ import annotations
 
@@ -30,12 +32,13 @@ import statistics
 import sys
 import uuid
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from eval.grounding import turn_timing as tt
 
 ASSERT, DEMOTE = "assert", "demote"
+LEFT_OUT = "left out"  # its judge call failed while the other one answered: never judged
 _RECORD = "conversation_eval gate="  # one JSON line in the log of the process per gate run
 
 
@@ -124,8 +127,14 @@ def plant(ask: Ask, first_ids: dict[str, str]) -> str:
         for n, p in enumerate(ask.planted, 1))
 
 
+_USER_WORDS = ("user_message", "earlier_user_message")
+
+
 def demoted_by(claim: dict, kinds: dict[str, str]) -> str:
-    """Which rule of decide.py demoted a recorded claim. ``kinds``: {source id: kind}."""
+    """Which rule of decide.py demoted a recorded claim. ``kinds``: {source id: kind}.
+
+    For a fact the rules about the listed sources come first: they hold whatever the judge
+    said in ``grounded``, and older code did not read it."""
     if claim["type"] == "interpretation":
         if claim["contradicts"]:
             return "interpretation: contradicts a source"
@@ -135,18 +144,29 @@ def demoted_by(claim: dict, kinds: dict[str, str]) -> str:
         return f"{claim['type']}: no source entails it"
     if claim["type"] == "conceptual":
         return "conceptual: only the user's words or an id that is not listed"
-    if any(k in ("memory", "user_message", "earlier_user_message") for k in by):
-        return "double rule: labelled conceptual, a fact by the user's words or a memory only"
-    return "fact: only doctrine or an id that is not listed"
+    if not any(k == "memory" or k in _USER_WORDS for k in by):
+        return "fact: only doctrine or an id that is not listed"
+    rejected = claim.get("grounded") is False
+    if claim["label"] == "conceptual" and all(k is None or k in _USER_WORDS for k in by):
+        rule = "double rule: labelled conceptual, a fact by the user's words only"
+        return f"{rule}, and not grounded for the judge" if rejected else rule
+    return "fact: a source is listed, but not grounded for the judge" if rejected else "fact: no known rule"
 
 
 def _record_gate() -> None:
     """Add the planted claims to each draft and print what the gate did with every claim."""
     import agent.service
-    from eval.grounding import integration
-    from eval.grounding.segmenter import segment
+    from eval.grounding import gate, integration
 
     real, first_ids = integration.run_gate, {}
+    real_decide, deciding = gate.decide, []
+
+    def decide(verdict, *args, **kw):
+        decision = real_decide(verdict, *args, **kw)
+        deciding.append((decision, verdict))
+        return decision
+
+    gate.decide = decide
 
     def run_gate(draft, sources, *, judge_fn, rewrite_fn, **kw):
         for s in sources:
@@ -154,26 +174,45 @@ def _record_gate() -> None:
                 first_ids.setdefault(s.text, s.id)
         ask = _ASKS[next(s.text for s in sources if s.id == "M0")]
         draft += plant(ask, first_ids)
-        verdicts: dict = {}
+        judged: list = []
+        unjudged: set[str] = set()
         rewritten: set[str] = set()
+        deciding.clear()
 
         def rewrite(claim, srcs):
             rewritten.add(claim.id)
             return rewrite_fn(claim, srcs)
 
         def judge(claims, srcs):
+            judged.extend(claims)
             out = judge_fn(claims, srcs)
-            verdicts.update({v.claim_id: v for v in out})
+            unjudged.update(getattr(out, "unjudged", ()))
             return out
 
-        result = real(draft, sources, judge_fn=judge, rewrite_fn=rewrite, **kw)
-        decisions = {d.claim_id: d for d in result.decisions}
+        result = None
+        try:
+            result = real(draft, sources, judge_fn=judge, rewrite_fn=rewrite, **kw)
+        except Exception:
+            # The judge gave no verdicts at all, or the gate broke: every tagged claim is left out.
+            # Recorded all the same: a draft that is too slow to judge is the one judge_timing needs.
+            unjudged.update(c.id for c in judged)
+            raise
+        finally:
+            write_record(draft, sources, kw["user_id"], judged, unjudged, rewritten, result)
+        return result
+
+    def write_record(draft, sources, user_id, judged, unjudged, rewritten, result):
+        # The claims as the judge got them: the gate renames a repeated id, and older code let
+        # two claims share one, so the decisions are taken in order and never looked up by id.
+        decisions = iter(result.decisions if result else ())
         kinds = {s.id: s.kind for s in sources}
         claims = []
-        for c in segment(draft)[0]:
-            v, d = verdicts.get(c.id), decisions.get(c.id)
+        for c in judged:
+            d = None if c.id in unjudged else next(decisions)
+            # Of several verdicts on one claim, the one whose decision the gate took.
+            v = next((v for decision, v in deciding if decision is d), None)
             row = {"id": c.id, "label": c.type.value, "type": v.derived_type.value if v else c.type.value,
-                   "cites": c.cites, "confidence": c.confidence, "text": c.text, "action": d.action.value if d else None,
+                   "cites": c.cites, "confidence": c.confidence, "text": c.text, "action": d.action.value if d else LEFT_OUT,
                    "grounded": v.grounded if v else None, "by": v.grounded_by if v else None,
                    "contradicts": v.contradicts if v else None, "rationale": v.rationale if v else None}
             if row["action"] == DEMOTE:
@@ -183,13 +222,13 @@ def _record_gate() -> None:
             claims.append(row)
         # One write: the topic guard logs from another thread at the same time.
         sys.stdout.write("\n" + _RECORD + json.dumps({
-            "session": agent.service._sessions.get(kw["user_id"]),
+            "session": agent.service._sessions.get(user_id),
             "sources": [[s.id, s.kind, len(s.text)] for s in sources],
+            "judge_input": [asdict(s) for s in sources],
             "draft": draft,
             "claims": claims,
-        }) + "\n")
+        }, default=lambda time: time.isoformat()) + "\n")
         sys.stdout.flush()
-        return result
 
     integration.run_gate = run_gate
 
@@ -253,12 +292,13 @@ def converse(coach_dir: Path, name: str) -> list[dict]:
 
 
 def own_claims(row: dict) -> list[dict]:
-    return [c for c in row["claims"] if not re.fullmatch(r"p\d+", c["id"])]
+    """The coach's own claims that were judged."""
+    return [c for c in row["claims"] if not re.fullmatch(r"p\d+", c["id"]) and c["action"] != LEFT_OUT]
 
 
 def planted_claims(row: dict) -> list[tuple[Planted, str]]:
-    """(the planted claim, what the gate did with it) of the turn."""
-    actions = {c["id"]: c["action"] for c in row["claims"]}
+    """(the planted claim, what the gate did with it) of the turn, for those that were judged."""
+    actions = {c["id"]: c["action"] for c in row["claims"] if c["action"] != LEFT_OUT}
     planted = CONVERSATIONS[row["conversation"]][row["turn"] - 1].planted
     return [(p, actions[f"p{n}"]) for n, p in enumerate(planted, 1) if f"p{n}" in actions]
 
@@ -266,6 +306,14 @@ def planted_claims(row: dict) -> list[tuple[Planted, str]]:
 def _share(claims: list[dict], kind: str) -> str:
     of_kind = [c for c in claims if c["type"] == kind]
     return f"{sum(c['action'] == ASSERT for c in of_kind)}/{len(of_kind)}"
+
+
+def listed_but_rejected(rows: list[dict], kind: str) -> str:
+    """Claims of a kind with grounded=false and a source in grounded_by, in every turn. The gate
+    never asserts such a fact; a general claim it does when the source may ground it."""
+    of_kind = [c for r in rows for c in r["claims"] if c["type"] == kind and c["action"] != LEFT_OUT]
+    odd = [c for c in of_kind if c.get("grounded") is False and c.get("by")]
+    return f"{len(odd)} of {len(of_kind)}, {sum(c['action'] == ASSERT for c in odd)} asserted"
 
 
 HEADER = ("| run | code | conversation | turn | wall s | agent s | gate s | judge prompt, chars | judge output tokens "
@@ -301,30 +349,36 @@ def format_summary(rows: dict[str, list[dict]]) -> str:
     out += ["", "Model calls and failures of the turns after the first", "",
             "| | " + " | ".join(rows) + " |", "|---" * (len(rows) + 1) + "|"]
     for title, count in (
-            ("turns", lambda r: 1), ("judge calls", lambda r: len(r["judge_calls"])),
-            ("judge calls over 45 s", lambda r: sum(c["s"] > 45 for c in r["judge_calls"])),
+            ("turns", lambda r: 1), ("judge steps", lambda r: bool(r["judge_calls"])),
+            ("judge steps over 45 s", lambda r: (tt.judge_step_s(r) or 0) > 45),
+            ("judge steps with a call cut by the time limit", lambda r: any(c["timeout"] for c in r["judge_calls"])),
+            ("judge calls", lambda r: len(r["judge_calls"])),
             ("judge calls cut by the time limit", lambda r: sum(c["timeout"] for c in r["judge_calls"])),
             ("rewrite calls", lambda r: r.get("rewrites") or 0),
             ("seconds in rewrite calls", lambda r: round(sum(c["s"] for c in r.get("rewrite_calls", ())))), ("claims left out", lambda r: r.get("removed") or 0),
             ("replies sent unchecked (failopen)", lambda r: r.get("failopen") or 0)):
         out.append(f"| {title} | " + " | ".join(str(sum(map(count, side))) for side in later.values()) + " |")
+    out += ["", "Verdicts with grounded=false that list a source all the same, every turn, planted claims too", "",
+            "| | " + " | ".join(rows) + " |", "|---" * (len(rows) + 1) + "|"]
+    for kind, title in (("fact", "facts about the user"), ("conceptual", "general claims")):
+        out.append(f"| {title} | " + " | ".join(listed_but_rejected(side, kind) for side in rows.values()) + " |")
     out += ["", "Why the coach's own claims were demoted in the turns after the first", "",
             "| rule | " + " | ".join(rows) + " |", "|---" * (len(rows) + 1) + "|"]
     why = {label: Counter(c.get("demoted_by", "not recorded") for r in side for c in own_claims(r) if c["action"] == DEMOTE)
            for label, side in later.items()}
     for rule in sorted(set().union(*why.values())):
         out.append(f"| {rule} | " + " | ".join(str(c[rule]) for c in why.values()) + " |")
-    out += ["", "Time and judge prompt by turn (medians of the good turns; the judge call columns hold every call,",
-            "a timed-out one with the time at which it was cut)", "",
-            "| turn | code | good | wall s | agent s | gate s | judge call s | longest judge call s "
+    out += ["", "Time and judge prompt by turn (medians of the good turns; the judge step columns hold every",
+            "turn: a step is the slower of its calls, a timed-out one with the time at which it was cut)", "",
+            "| turn | code | good | wall s | agent s | gate s | judge step s | longest judge step s "
             "| judge prompt, chars | longest |", "|---" * 10 + "|"]
     for turn in sorted({r["turn"] for side in rows.values() for r in side}):
         for label, side in rows.items():
             of_turn = [r for r in side if r["turn"] == turn]
             good = [r for r in of_turn if r["status"] == "ok"]
-            calls, chars = [c["s"] for r in of_turn for c in r["judge_calls"]], [n for r in good for n in r["prompt_chars"]]
+            steps, chars = [s for r in of_turn if (s := tt.judge_step_s(r)) is not None], [n for r in good for n in r["prompt_chars"]]
             cells = [statistics.median(r[k] for r in good) if good else None for k in ("wall_s", "agent_s", "gate_s")]
-            cells += [statistics.median(calls), max(calls)] if calls else [None, None]
+            cells += [statistics.median(steps), max(steps)] if steps else [None, None]
             cells += [int(statistics.median(chars)), max(chars)] if chars else [None, None]
             out.append(f"| {turn} | {label} | {len(good)} of {len(of_turn)} | " + " | ".join(map(tt._num, cells)) + " |")
     out += ["", "Outcomes to read: planted claims that went wrong, and the coach's own claims that were demoted"]

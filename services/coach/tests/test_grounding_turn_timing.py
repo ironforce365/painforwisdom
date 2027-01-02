@@ -26,7 +26,7 @@ pytestmark = pytest.mark.integration
 
 # The stand-in process: argv = socket fd, a file for what it saw, JSON options.
 FAKE_AGENT = r'''
-import json, os, subprocess, sys, time, types
+import json, os, re, subprocess, sys, time, types
 import agent.service as svc
 import eval.llm as llm
 from eval.grounding import turn_timing
@@ -47,14 +47,15 @@ async def stream(user_id, text):
 def run(cmd, **kw):
     prompt = cmd[2]
     if "\nCLAIMS:\n" in prompt:  # only the judge gets a claims block
-        seen["judge_prompt_chars"] = len(prompt)
+        seen.setdefault("judge_prompt_chars", []).append(len(prompt))  # two calls, one claim each
         save()
         if opts.get("judge_times_out"):
             raise subprocess.TimeoutExpired("cli", 60)
         time.sleep(0.02)  # the perf line has whole milliseconds: an instant judge can log ms=0
+        asked = re.findall(r"^(c\d) \| label=", prompt, re.M)
         v = lambda cid, ok: {"claim_id": cid, "derived_type": "fact", "grounded": ok,
                              "grounded_by": ["M0"] if ok else [], "contradicts": False, "rationale": ""}
-        text = json.dumps({"verdicts": [v("c1", True), v("c2", False)]})  # no question: one rewrite
+        text = json.dumps({"verdicts": [v(c, c == "c1") for c in asked]})  # no question: one rewrite
     elif "content classifier" in prompt:
         text = "not json" if opts.get("guard_fails") else json.dumps(
             {"on_topic": not opts.get("guard_blocks"), "offers_file": False})
@@ -114,9 +115,9 @@ def test_a_run_sends_a_test_turn_to_the_stream_and_counts_its_perf_lines(fake_ag
 
     assert row["status"] == "ok", row
     assert (row["claims"], row["demoted"], row["rewrites"], row["failopen"]) == (2, 1, 1, 0)
-    assert [c["timeout"] for c in row["judge_calls"]] == [False]
-    assert row["prompt_chars"] == [seen["judge_prompt_chars"]]
-    assert (row["output_tokens"], row["thinking_tokens"]) == ([900], [700])  # not the guard's or the rewriter's
+    assert [c["timeout"] for c in row["judge_calls"]] == [False, False]  # one per claim
+    assert sorted(row["prompt_chars"]) == sorted(seen["judge_prompt_chars"])
+    assert (row["output_tokens"], row["thinking_tokens"]) == ([900] * 2, [700] * 2)  # not the guard's or the rewriter's
     assert 0.01 <= row["gate_s"] <= row["wall_s"]  # the stand-in judge takes 20 ms
 
     assert seen["path"] == "/turn/stream"
@@ -133,7 +134,7 @@ def test_a_run_sends_a_test_turn_to_the_stream_and_counts_its_perf_lines(fake_ag
 
 
 @pytest.mark.parametrize("opts, status, failopen", [
-    ({"judge_times_out": True}, "JUDGE FAILED: tagged claims left out", 0),
+    ({"judge_times_out": True}, "JUDGE FAILED: 2 tagged claims left out", 0),
     ({"agent_fails": True}, "failed: agent_failed", None),
     ({"guard_fails": True}, "fail-open (topic guard)", 0),
     ({"guard_blocks": True}, "blocked by the topic guard", 0),
@@ -145,7 +146,7 @@ def test_a_bad_run_is_flagged_and_left_out_of_the_medians(fake_agent, opts, stat
     assert row.get("failopen") == failopen
     assert status in tt.format_row(1, "after", row)
     assert "0 good of 1 runs" in tt.format_summary("after", [row])
-    assert [c["timeout"] for c in row["judge_calls"]] == ([] if "agent_fails" in opts else ["judge_times_out" in opts])
+    assert [c["timeout"] for c in row["judge_calls"]] == ([] if "agent_fails" in opts else ["judge_times_out" in opts] * 2)
     assert _gone(saw()["pid"])
 
 
@@ -204,8 +205,14 @@ def test_summary_medians_take_good_runs_and_judge_times_take_every_call():
     assert "2 good of 3 runs" in text
     assert "wall s 45.0" in text
     assert "judge calls of all runs: 3, median 30.0 s, longest 60.0 s, timeouts 1" in text
+    assert "judge steps (the slower call of each run): 3, median 30.0 s, longest 60.0 s" in text
     assert "median 120 characters, longest 140" in text
     assert "median 2000 tokens, most 3000 (the 2 calls that were not cut)" in text
+
+
+def test_the_judge_step_is_the_slower_of_its_two_calls():
+    assert tt.judge_step_s({"judge_calls": [{"s": 12.0}, {"s": 31.5}]}) == 31.5
+    assert tt.judge_step_s({"judge_calls": []}) is None
 
 
 # ---- Parsing and the fixed text -----------------------------------------------------
