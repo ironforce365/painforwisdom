@@ -148,7 +148,8 @@ hours are the same day from 05:00 to 23:30, and 29 hours are the second day from
 The first row is an accepted exception, not a certainty: a "today" of 23:30 is wrong at
 01:30. The second and third almost never happen, and are wrong in a place that changed its
 clocks in between. The age itself is given in hours, and from 48 hours on as `about N days
-ago`, which also lets the coach say "about three days ago".
+ago`, which can ground "about three days ago" (the judge does not always accept it). The
+prompt explains only the marks that are in it.
 
 The dated fact stays usable at any age without the time word ("you ran 18 km"). Memories
 (`M1`) have no date, so an old "today" that became a memory is not covered.
@@ -160,15 +161,15 @@ Size in bytes of the whole judge prompt without the claims, with five principles
 
 | Content | First turn | With earlier messages |
 |---|---|---|
-| fixed text only | 3,228 | 5,041 |
+| fixed text only | 3,228 | 4,933 |
 | principles and memories of 2,500 characters, message of 12,000 | 30,228 | - |
-| the same with a short message (200 characters); earlier a brief of 4,000 and three short ones | 18,428 | 25,126 |
-| all at their budget, plain prose | 51,251 | 71,278 |
-| all at their budget, only characters that escape to six bytes | 111,251 | 107,300 |
+| the same with a short message (200 characters); earlier a brief of 4,000 and three short ones | 18,428 | 25,018 |
+| all at their budget, plain prose | 51,251 | 71,170 |
+| all at their budget, only characters that escape to six bytes | 111,251 | 107,600 |
 
 The prompt is one process argument and may have 131,071 bytes, so the worst case leaves
-19,820 bytes for the claims on a first turn and about 23,700 on a later one (some 250 fewer in the rare
-turn in which a message was sent after the one being answered). The claims are
+19,820 bytes for the claims on a first turn and over 23,300 on a later one, whatever the ages of its
+messages. The claims are
 not bounded. The earlier messages take less than what the message being answered gives
 up, so they can never make the worst case worse (`test_grounding_judge.py`). More principles
 do not change the last two rows by more than their line prefixes.
