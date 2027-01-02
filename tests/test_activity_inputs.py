@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -97,6 +98,39 @@ def test_for_run(data, tmp_path):
 ])
 def test_hide(text, expected):
     assert inputs.hide(text, ["Mount Lantern", "Mount Lantern Hut", "Ash", "2026-02-03", " "]) == expected
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("#ZermattTrail #zermatttrail #visitZermatt", "#[private]Trail #[private]trail #visit[private]"),
+    ("kilians hut, Kilian's hut, @kilian_runs", "[private]s hut, [private]'s hut, @[private]_runs"),
+    ("#MtFoo mtfoo", "#[private] [private]"),  # several words, few letters
+    ("Mount Lantern, mount_lantern", "[private], [private]"),  # listed only in its joined form
+    ("#AshTrail #ashtrail AshTrail ASHTrail Ash2 the Ashs", "#[private]Trail #[private]trail [private]Trail [private]Trail [private]2 the [private]s"),
+    ("washed ashes, crash, WASHING", "washed ashes, crash, WASHING"),  # three letters need an edge
+    ("我在北山跑步", "我在[private]跑步"),
+])
+def test_hide_finds_a_name_joined_to_other_words(text, expected):
+    assert inputs.hide(text, ["Zermatt", "Kilian", "Mt Foo", "MountLantern", "Ash", "北山"]) == expected
+
+
+@pytest.mark.parametrize("day", [
+    "03-02-26", "3.2.26", "3-2-26", "03.02.26", "03/02/26", "02-03-26", "26-02-03", "26.2.3", "3.2.2026", "3-2-2026", "3. 2. 2026",
+    "3 / 2 / 26", "3–2–26", "03_02_26", "03 02 26", "3 2 2026", "030226", "260203", "03022026", "20260203",
+    "2026/2/3", "2026 02 03", "03-02", "3-2", "03.02", "3/2", "3feb2026", "3-Feb-26", "3/Feb/2026", "3 Feb '26", "Feb '26",
+    "3_february_2026", "Feb. 3, 2026", "the third of February", "2026-02-03T10:15:00Z",
+])
+def test_hide_finds_the_day_however_it_is_written(day):
+    for text in (f"ran on {day} again", f"run_{day}_a", f"({day})", f"{day}."):
+        left = inputs.hide(text, ["2026-02-03"])
+        assert "[date]" in left and not re.search(r"\d|feb|third", left), left
+
+
+@pytest.mark.parametrize("text", [
+    "3.2 km, 210 m up", "distance 12.4 km, moving time 1:31:00", "03.02 km", "pace 5:12 /km, 148 bpm, 3226 m", "zones 1-3",
+    "1,203.5 kcal", "I may walk", "half past 3, marched on",
+])
+def test_hide_leaves_figures(text):
+    assert inputs.hide(text, ["2026-02-03", "Zermatt"]) == text
 
 
 def test_render_with_redact(data):

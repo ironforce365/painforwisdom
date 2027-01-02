@@ -198,7 +198,7 @@ def render(data: Mapping[str, Any], redact: Sequence[str] = ()) -> str:
 _MONTH = (
     r"(?:january|february|march|april|may|june|july|august|september|october|november|december"
     r"|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec"
-    r"|enero|febrero|marzo|abril|mayo|junio|julio|agosto|sep?tiembre|octubre|noviembre|diciembre|ene|abr|ago|dic)\b\.?"
+    r"|enero|febrero|marzo|abril|mayo|junio|julio|agosto|sep?tiembre|octubre|noviembre|diciembre|ene|abr|ago|dic)"
 )
 _DAY_WORD = (
     r"(?:(?:twenty|thirty)[\s-]*)?(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth)"
@@ -208,21 +208,30 @@ _DAY_WORD = (
 )
 _DAY = rf"(?:\d{{1,2}}(?:st|nd|rd|th|o)?|{_DAY_WORD})"
 _YEAR = r"(?:19|20)\d{2}"
-_OF = r"[\s,-]*(?:(?:of|de|del)\s+)?"
+_YEAR_AFTER = rf"(?:{_YEAR}|['’]\d{{2}})"
+_OF = r"[\s,./_-]*(?:(?:of|de|del)[\s_-]+)?"
 _TIME = r"(?:[t_\s-]*\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?\s*(?:z\b|[+-]\d{2}:?\d{2})?)?"
+_SEP = r"\s?[-/._‐-―−]\s?"
+_DD, _MM = r"(?:0[1-9]|[12]\d|3[01])", r"(?:0[1-9]|1[0-2])"
+# An underscore or a digit may touch a date ("run_3feb2026"), so \b does not do.
+_START, _END = r"(?<![^\W_])", r"(?![^\W_])"
+_MONTH_NAME = rf"{_MONTH}(?![^\W\d_])\.?"
+_WITH_YEAR = rf"(?:{_OF}{_YEAR_AFTER}{_END}|[-/.]\d{{2}}{_END})?"
 # Against folded text (lower case, no accents).
 _DATES = [re.compile(p) for p in (
-    rf"(?<!\d)\d{{4}}([-/._])\d{{1,2}}\1\d{{1,2}}(?!\d){_TIME}",
-    rf"(?<!\d){_YEAR}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?:[t_-]?\d{{6,9}}z?)?(?!\d)",
-    rf"(?<!\d){_YEAR}-(?:0[1-9]|1[0-2])(?!\d)",
-    rf"(?<![\d.])\d{{1,2}}([-/.])\d{{1,2}}\1{_YEAR}(?!\d){_TIME}",
-    r"(?<![\d/])\d{1,2}/\d{1,2}/\d{2}(?![\d/])",
-    rf"\b{_DAY}{_OF}{_MONTH}(?:{_OF}{_YEAR}\b)?",
-    rf"\b{_MONTH}[\s-]*(?:the\s+)?{_DAY}\b(?:{_OF}{_YEAR}\b)?",
-    rf"\b{_MONTH}{_OF}{_YEAR}\b",
+    rf"(?<!\d)\d{{4}}{_SEP}\d{{1,2}}{_SEP}\d{{1,2}}(?!\d){_TIME}",
+    rf"(?<!\d){_YEAR}{_MM}{_DD}(?:[t_-]?\d{{6,9}}z?)?(?!\d)",
+    rf"(?<!\d)(?:{_DD}{_MM}|{_MM}{_DD}){_YEAR}(?!\d)",
+    rf"(?<!\d){_YEAR}-{_MM}(?!\d)",
+    rf"(?<!\d)\d{{1,2}}{_SEP}\d{{1,2}}{_SEP}(?:{_YEAR}|\d{{2}})(?!\d){_TIME}",
+    rf"(?<!\d)\d{{1,2}}\s\d{{1,2}}\s{_YEAR}(?!\d)",
+    rf"{_START}{_DAY}{_OF}{_MONTH_NAME}{_WITH_YEAR}",
+    rf"(?<![^\W\d_]){_MONTH_NAME}[\s_-]*(?:the\s+)?{_DAY}{_END}{_WITH_YEAR}",
+    rf"(?<![^\W\d_]){_MONTH_NAME}{_OF}{_YEAR_AFTER}{_END}",
 )]
-_ISO_DATE = re.compile(r"\d{4}-(\d{2})-(\d{2})")
-_JOINED_MIN = 8  # letters of a name of several words that is also found inside a longer word ("#RidgeOfAshLoop")
+_ISO_DATE = re.compile(r"(\d{4})-(\d{2})-(\d{2})")
+_ANYWHERE_MIN = 4  # letters of a name that is also hidden inside a longer word ("#ZermattTrail", "kilians")
+_TAG = re.compile(r"[#@][\w-]+")
 
 
 def _fold(text: str) -> Tuple[str, List[int]]:
@@ -237,41 +246,68 @@ def _fold(text: str) -> Tuple[str, List[int]]:
     return "".join(out), at
 
 
-def _term_pattern(term: str) -> Optional[re.Pattern[str]]:
-    folded = _fold(term)[0].strip()
-    words = re.findall(r"[^\W_]+", folded)
-    if not words:
-        return re.compile(re.escape(folded)) if folded else None
-    body = r"[\W_]{0,5}".join(map(re.escape, words))
-    if len(words) > 1 and sum(map(len, words)) >= _JOINED_MIN:
-        return re.compile(body)
-    return re.compile(rf"(?<![^\W_]){body}(?![^\W_])")
+def _term_spans(term: str, text: str, folded: str, at: Sequence[int]) -> Iterator[Tuple[int, int]]:
+    """Where ``term`` stands in ``folded``, also joined to other words. Hiding too much costs a word; too little
+    publishes a name. Only a name of up to three letters needs an edge: "Ash" must not hide half of "washed"."""
+    spaced = re.sub(r"(?<=[^\W\d_A-Z])(?=[A-Z])", " ", term.strip())  # listed as "MountLantern", written as two words
+    name = _fold(spaced)[0]
+    words = re.findall(r"[^\W_]+", name)
+    body = r"[\W_]{0,5}".join(map(re.escape, words)) or re.escape(name)
+    letters = "".join(words)
+    if len(letters) >= _ANYWHERE_MIN or not re.fullmatch(r"[a-z0-9]+", letters):  # other scripts may not space words
+        yield from (m.span() for m in re.finditer(body, folded))
+        return
+    tags = [m.span() for m in _TAG.finditer(folded)]
+
+    def edge(i: int) -> bool:
+        """Whether a word may begin or end before folded[i]: no letter or digit on one side, a digit next to a letter,
+        or a capital that starts a new word."""
+        if i in (0, len(folded)) or not (folded[i - 1].isalnum() and folded[i].isalnum()):
+            return True
+        if folded[i - 1].isdigit() != folded[i].isdigit():
+            return True
+        here = at[i]
+        return text[here].isupper() and (text[at[i - 1]].islower() or text[here + 1:here + 2].islower())
+
+    for m in re.finditer(rf"(?=({body}))", folded):
+        start, end = m.span(1)
+        plural = end + 1 if folded[end:end + 1] == "s" else end
+        if (edge(start) and (edge(end) or edge(plural))) or any(a <= start and end <= b for a, b in tags):
+            yield start, end
 
 
-def _short_dates(term: str) -> Iterator[re.Pattern[str]]:
-    """A term that is an ISO date also hides that day written as day/month or month/day, which has no year to see."""
+def _day_patterns(term: str) -> Iterator[re.Pattern[str]]:
+    """A term that is an ISO date also hides that day in the forms that alone could be another number: without a year
+    (3/2, 03.02), or without separators (030226). "3.2" stays: it is more often a distance."""
     m = _ISO_DATE.fullmatch(term.strip())
-    if m:
-        month, day = (f"0?{int(g)}" for g in m.groups())
-        yield re.compile(rf"(?<![\d/.])(?:{month}/{day}|{day}/{month})(?![\d/])")
+    if not m:
+        return
+    year, month, day = m.groups()
+    yy = rf"(?:{year[:2]})?{year[2:]}"
+    for a, b in ((day, month), (month, day)):
+        loose_a, loose_b = f"0?{int(a)}", f"0?{int(b)}"
+        yield re.compile(rf"(?<![\d/.]){loose_a}\s?[-/‐-―−]\s?{loose_b}(?![\d/])")
+        yield re.compile(rf"(?<![\d.]){a}[._]{b}(?!\d|\s*(?:k?m|mi|h|min|kg)\b)")
+        yield re.compile(rf"(?<!\d){a}[\W_]?{b}[\W_]?{yy}(?!\d)")
+        yield re.compile(rf"(?<!\d){yy}[\W_]?{a}[\W_]?{b}(?!\d)")
+        yield re.compile(rf"(?<!\d){loose_a}\s{loose_b}\s{yy}(?!\d)")
+        yield re.compile(rf"(?<!\d){yy}{_SEP}{loose_a}{_SEP}{loose_b}(?!\d)")
 
 
 def hide(text: str, terms: Iterable[str]) -> str:
     """``text`` with every term as ``[private]`` and every absolute date as ``[date]``.
 
-    Case, accents and the separators between words do not matter, so a term is also found in a slug or a hashtag.
+    Case, accents and the separators between words do not matter, and a term is also found inside a longer word, so in
+    a slug or a hashtag.
     Terms and dates are located on the same text and overlapping ones become one: replacing them one after the other
     would leave the rest of a longer name behind.
     """
     terms = [t for t in terms if t.strip()]
     names = [t for t in terms if not _ISO_DATE.fullmatch(t.strip())]  # _DATES finds the day itself
     folded, at = _fold(text)
-    spans: List[Tuple[int, int, str]] = []
-    for label, patterns in (
-        (PRIVATE, [p for p in map(_term_pattern, names) if p]),
-        (DATE, [*_DATES, *(p for t in terms for p in _short_dates(t))]),
-    ):
-        spans += [(m.start(), m.end(), label) for p in patterns for m in p.finditer(folded)]
+    spans = [(start, end, PRIVATE) for t in names for start, end in _term_spans(t, text, folded, at)]
+    spans += [(*m.span(), DATE) for p in (*_DATES, *(p for t in terms for p in _day_patterns(t)))
+              for m in p.finditer(folded)]
     merged: List[Tuple[int, int, str]] = []
     for start, end, label in sorted(spans):
         if merged and start < merged[-1][1]:

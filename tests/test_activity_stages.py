@@ -186,12 +186,15 @@ def test_an_accepted_rejected_post_keeps_its_decision(state, llm, monkeypatch):
 
 def test_the_research_message_holds_nothing_private(state, llm):
     state["extraction_report"] += ("\nOn 2026-02-03, the Ridge of Ash Loop with brannoc, past MOUNT-LANTERN climb; "
-                                   "February 3rd, 3 de febrero, 03/02/2026.")
+                                   "February 3rd, 3 de febrero, 03/02/2026, 03-02-26, 3.2.26.")
+    data = json.loads(FIXTURE.read_text())
+    data["inputs"][3]["text"] = "#BrannocTrail and brannocs hut, 03-02-26, 3.2.26"
+    inputs.save(state["activity_inputs_path"], data)
     llm.replies = [CSV + _block()]
     out = research.node_research(state)
     user = llm.calls[0]["user"]
     assert not re.search(r"lantern|brannoc|ridge.?of.?ash|febr", user, re.IGNORECASE)
-    assert not re.search(r"\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}/\d{2}", user)
+    assert not re.search(r"\d{4}-\d{2}-\d{2}|\d{1,2}([-/.])\d{1,2}\1\d{2}", user)
     assert "example.invalid" not in user and "[private]" in user and "[date]" in user
     # The row still points at the real entry, which the model never saw.
     assert '"2026-02-03-mount-lantern"' in Path(out["research_csv_path"]).read_text()
