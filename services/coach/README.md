@@ -101,11 +101,40 @@ is sent (`agent/service.py:_slugs_to_sources`; details in `eval/grounding/README
 | Source | What it is | Can ground |
 |---|---|---|
 | `M0` | The message being answered, a run brief or a voice transcript included. Not on `/outreach`. | Facts about the user that the user stated |
+| `M11`, `M12`, ... | What the user wrote earlier in this conversation, oldest first. Not on `/outreach`. | Facts about the user that the user stated |
 | `M1` | Memories from the user's earlier messages | Facts about the user |
-| `D1`, `D2`, ... | Doctrine retrieved for the turn, one source per principle (up to `COACH_DOCTRINE_TOPK`, default 5) | General principles, never facts about the user |
+| `D` and five digits | Doctrine retrieved for the turn, one source per principle (up to `COACH_DOCTRINE_TOPK`, default 5) | General principles, never facts about the user |
 
 The ids of the doctrine are the ones the coach reads in its `<doctrine>` block; both come from
-`agent/retrieval.py:doctrine_sources`. A claim citing an id that was not offered is not asserted.
+`agent/retrieval.py:doctrine_sources`. An id is made from the text of the principle, so a principle keeps
+it on every turn, whatever its rank. A claim citing an id that was not offered on this turn is not
+asserted, also when an earlier turn offered it.
+
+The coach cites `M0` for anything the user wrote in the conversation: it is not told the ids `M11` and up,
+and a fact counts whichever of the user's messages states it.
+
+Earlier messages (owner decision 2027-01-01) are kept only with the gate on, and only in the memory of the
+process (`agent/service.py:_user_messages`), each with the time it was received, until a `/reset` or a
+restart, which drop the session too. A message is kept as its turn starts, so a turn that fails keeps it as
+well: a correction sent in it counts. The same text again within six hours takes the place of the first one,
+so a retry fills no room. A turn that reports another session id than the one it resumed drops the older
+messages. A session the CLI no longer finds is not dropped: every turn fails until a `/reset` or a
+restart. Per user at most 21 messages of at most 6,000 bytes each (126,000 bytes). Never kept: coach
+replies, the outreach directive, the composed prompt, a message the crisis filter answered.
+
+The judge is told how long ago each earlier message was sent, and the words in it that are bound to a time
+count from then: "I ran 18 km today" of three days ago does not ground "you ran 18 km today" now, but it
+does ground "you ran 18 km". The time zone of the user is not known, so an age leaves two days possible and a
+"today" or "yesterday" of the coach about an earlier message becomes a question, or the coach leaves the word
+out. Exceptions: up to two hours after the message a day word may be repeated as the user wrote it, which can
+be wrong around midnight (accepted by the client), and "yesterday" holds for a message of exactly 24 hours ago.
+
+A claim that is not grounded becomes one question, written by the judge in the same call. When that
+question is not usable, a second model call writes it; when that one fails, the claim is left out and the
+rest of the reply stays checked. When the judge itself times out or fails, every tagged claim is left out and
+the user gets the rest. No failure sends a tagged claim unchecked. What the coach does not tag is never
+checked, on any turn. The `gate_judge` line of `coach.perf` says what failed (`eval/grounding/README.md`,
+"When something in the gate fails").
 
 A turn without doctrine, because none was found or the retrieval failed, is a normal turn: the coach
 continues the conversation, does not mention it and does not retry.
@@ -140,7 +169,7 @@ Rules for clients:
 - Ignore keys you do not know: new line types may be added.
 - A stream that ends without a `done` line is a failed turn. That still happens when:
   - something outside generation raises and nothing catches it, for example writing the inbox
-    entry fails (the gate, the guard and validation detection fail open and do not count);
+    entry fails (the gate leaves claims out, the guard and validation detection fail open; none counts);
   - the coach process stops mid-turn (deploy, restart, crash);
   - the connection breaks between the coach and the client.
 - A client that disconnects once its turn has started (holds its user's lock, see below) stops only

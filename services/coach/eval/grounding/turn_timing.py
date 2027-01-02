@@ -230,8 +230,9 @@ def _wait_ready(agent: Agent, proc: subprocess.Popen, coach_dir: Path) -> None:
 
 
 @contextlib.contextmanager
-def running_agent(coach_dir: Path):
-    """The coach of ``coach_dir`` on a free local port; stopped on the way out, always."""
+def running_agent(coach_dir: Path, command=None):
+    """The coach of ``coach_dir`` on a free local port; stopped on the way out, always.
+    ``command`` replaces ``agent_command``."""
     with tempfile.TemporaryDirectory(prefix="coach-turn-timing-") as tmp:
         scratch = Path(tmp)
         cwd = scratch / "cwd"  # empty, so the CLI loads no project settings or CLAUDE.md
@@ -240,7 +241,7 @@ def running_agent(coach_dir: Path):
         with _free_socket() as sock, log.open("wb") as out:
             port = sock.getsockname()[1]
             proc = subprocess.Popen(
-                agent_command(sock.fileno()), env=agent_env(coach_dir, scratch, token), cwd=cwd,
+                (command or agent_command)(sock.fileno()), env=agent_env(coach_dir, scratch, token), cwd=cwd,
                 stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
                 pass_fds=(sock.fileno(),), start_new_session=True,
             )
@@ -255,7 +256,7 @@ def running_agent(coach_dir: Path):
 # ---- One run -----------------------------------------------------------------
 
 
-def ask(agent: Agent, user_id: str) -> tuple[dict, float]:
+def ask(agent: Agent, user_id: str, text: str = MESSAGE) -> tuple[dict, float]:
     """Send the question; ``(last line of the stream, seconds until it came)``."""
     import httpx
 
@@ -264,7 +265,7 @@ def ask(agent: Agent, user_id: str) -> tuple[dict, float]:
     with httpx.stream(
         "POST", f"{agent.url}/turn/stream", timeout=READ_TIMEOUT_S, trust_env=False,
         headers={"Authorization": f"Bearer {agent.token}"},
-        json={"user_id": user_id, "text": MESSAGE, "channel": "test"},
+        json={"user_id": user_id, "text": text, "channel": "test"},
     ) as r:
         r.raise_for_status()
         for line in r.iter_lines():
@@ -275,12 +276,12 @@ def ask(agent: Agent, user_id: str) -> tuple[dict, float]:
 
 def parse_perf(log_text: str) -> dict:
     """The figures of one turn from the coach.perf lines of its log."""
-    out: dict = {"judge_calls": [], "prompt_chars": [], "output_tokens": [],
+    out: dict = {"judge_calls": [], "rewrite_calls": [], "prompt_chars": [], "output_tokens": [],
                  "thinking_tokens": [], "guard": "", "gate_lines": 0}
     for step, rest in re.findall(r"\bperf step=(\S+)(.*)", log_text):
         f = dict(re.findall(r"(\w+)=(\S+)", rest))
-        if step == "llm_subprocess" and f.get("kind") == "judge":
-            out["judge_calls"].append({"s": int(f["ms"]) / 1000, "timeout": f.get("error") == "TimeoutExpired"})
+        if step == "llm_subprocess" and f.get("kind") in ("judge", "rewrite"):
+            out[f["kind"] + "_calls"].append({"s": int(f["ms"]) / 1000, "timeout": f.get("error") == "TimeoutExpired"})
         elif step == "judge_prompt":
             out["prompt_chars"].append(int(f["n"]))
         elif step in ("judge_output_tokens", "judge_thinking_tokens"):
@@ -290,7 +291,9 @@ def parse_perf(log_text: str) -> dict:
         elif step == "gate_judge":
             out["gate_lines"] += 1
             out["gate_s"] = int(f["ms"]) / 1000
-            out.update({k: int(f[k]) for k in ("claims", "demoted", "rewrites", "failopen") if k in f})
+            out.update({k: int(f[k]) for k in ("claims", "demoted", "rewrites", "removed", "failopen", "bad_tags",
+                                              "store_failed") if k in f})
+            out.update({"judge_error": k for k in f if k.startswith("judge_") or k == "gate_error"})
     if "topic guard classify failed" in log_text:
         out["guard"] = "fail-open (topic guard)"
     elif "topic guard blocked reply" in log_text:
@@ -308,6 +311,8 @@ def status_of(last: dict, perf: dict) -> str:
         return "failed: crisis reply, no turn ran"
     if perf.get("failopen"):
         return "FAIL-OPEN: reply sent ungated"
+    if perf.get("judge_error"):
+        return f"{perf['judge_error'].split('_')[0].upper()} FAILED: tagged claims left out"
     if perf["gate_lines"] != 1 or "failopen" not in perf:
         return "failed: no complete gate_judge line"
     return perf["guard"] or "ok"

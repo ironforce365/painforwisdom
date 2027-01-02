@@ -13,6 +13,7 @@ from eval.grounding.decide import decide
 from eval.grounding.gate import run_gate
 from eval.grounding.types import (
     KIND_DOCTRINE,
+    KIND_EARLIER_MESSAGE,
     KIND_MEMORY,
     KIND_USER_MESSAGE,
     Action,
@@ -205,3 +206,73 @@ def test_gate_user_message_grounds_the_fact_and_not_the_principle():
         rewrite_fn=lambda claim, srcs: "What do long runs build for you?",
     )
     assert result.message == "You ran 12 km today.\nWhat do long runs build for you?"
+
+
+# ---- the user's earlier messages (owner decision 2027-01-01) --------------
+# The same rule as the message being answered.
+
+EARLIER = {"M11": KIND_EARLIER_MESSAGE, "M12": KIND_EARLIER_MESSAGE}
+LATER = {**EARLIER, "M0": KIND_USER_MESSAGE}
+ALL_LATER = {**ALL, **EARLIER}
+
+
+def test_earlier_message_kind_name():
+    assert KIND_EARLIER_MESSAGE == "earlier_user_message"
+
+
+@pytest.mark.parametrize("kinds", [EARLIER, LATER, ALL_LATER])
+@pytest.mark.parametrize("grounded_by", [["M11"], ["M12", "M11"], ["M12", "D1"]])
+def test_fact_grounded_by_an_earlier_message_asserts(grounded_by, kinds):
+    assert _action(ClaimType.FACT, grounded_by, kinds) is Action.ASSERT
+
+
+@pytest.mark.parametrize("kinds", [EARLIER, LATER, ALL_LATER])
+@pytest.mark.parametrize("grounded_by", [["D1"], ["M13"], []])
+def test_fact_grounded_by_no_message_or_memory_demoted(grounded_by, kinds):
+    assert _action(ClaimType.FACT, grounded_by, kinds) is Action.DEMOTE
+
+
+@pytest.mark.parametrize("kinds", [EARLIER, LATER, ALL_LATER])
+@pytest.mark.parametrize("grounded_by", [["M11"], ["M11", "M0"], ["M11", "M12", "D9"]])
+def test_conceptual_grounded_by_user_messages_only_demoted(grounded_by, kinds):
+    assert _action(ClaimType.CONCEPTUAL, grounded_by, kinds) is Action.DEMOTE
+
+
+@pytest.mark.parametrize("other", ["D1", "M1"])
+def test_conceptual_grounded_by_another_source_too_asserts(other):
+    assert _action(ClaimType.CONCEPTUAL, ["M11", other], ALL_LATER) is Action.ASSERT
+
+
+# ---- a general claim the judge calls a fact --------------------------------
+
+
+def _labelled(label, grounded_by, kinds=ALL_LATER):
+    return decide(V(ClaimType.FACT, grounded=True, grounded_by=grounded_by), confidence=None,
+                  temperature=5, source_kinds=kinds, label=label).action
+
+
+@pytest.mark.parametrize("grounded_by", [["M0"], ["M11"], ["M0", "M11", "D9"], ["D1"]])
+def test_a_claim_labelled_conceptual_is_not_asserted_as_what_the_user_said(grounded_by):
+    assert _labelled(ClaimType.CONCEPTUAL, grounded_by) is Action.DEMOTE
+
+
+@pytest.mark.parametrize("grounded_by", [["M1"], ["M11", "D1"], ["M0", "M1"]])
+def test_a_claim_labelled_conceptual_that_passes_both_rules_is_asserted(grounded_by):
+    assert _labelled(ClaimType.CONCEPTUAL, grounded_by) is Action.ASSERT
+
+
+@pytest.mark.parametrize("label", [None, ClaimType.FACT, ClaimType.INTERPRETATION])
+def test_any_other_label_leaves_the_judge_type_as_it_is(label):
+    assert _labelled(label, ["M11"]) is Action.ASSERT
+    assert _labelled(label, ["D1"]) is Action.DEMOTE
+
+
+@pytest.mark.parametrize("kind", [KIND_USER_MESSAGE, KIND_EARLIER_MESSAGE])
+def test_the_gate_passes_the_label_of_the_coach(kind):
+    result = run_gate(
+        "[[claim id=c type=conceptual cite=M0]] Heat always costs ten percent.",
+        [Source(id="M0", tier=1, kind=kind, text="Heat always costs ten percent.")], temperature=5,
+        judge_fn=lambda claims, srcs: [V(ClaimType.FACT, grounded=True, grounded_by=["M0"])],
+        rewrite_fn=lambda claim, srcs: "What does heat do to you?",
+    )
+    assert result.message == "What does heat do to you?"

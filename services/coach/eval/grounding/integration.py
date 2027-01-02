@@ -1,26 +1,30 @@
 """Adapter that plugs the grounding gate into the coach send-path.
 
 Default OFF: with COACH_GROUNDING_GATE unset, the reply is returned untouched, so
-the deployed coach behaves exactly as before. When ON, the gate runs; any failure
-falls back to the ungated reply (a gate bug must never break a live turn).
+the deployed coach behaves exactly as before. When ON, the gate runs, and no failure sends a
+tagged claim unchecked or breaks the turn: when the judge gives no verdicts, or the gate
+itself fails, the tagged claims are left out. A store that cannot be opened or written is
+skipped and the reply is gated as usual.
 
 ``judge_claims`` and ``demote_to_question`` are imported as module globals so the
 gate uses these references (and tests can monkeypatch them).
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
+import subprocess
 from datetime import datetime
 
+from eval.llm import LLMError
 from shared.perf import perf_annotate
 
 from .config import load_config
 from .corpus import RegressionCorpus
-from .gate import run_gate
+from .gate import run_gate, without_claims
 from .judge import judge_claims
 from .rewriter import demote_to_question
-from .segmenter import strip_claim_tags
 from .types import Source
 from .validation_detector import detect
 from .validations import PendingValidations
@@ -50,9 +54,49 @@ def _validations() -> PendingValidations:
     return PendingValidations(os.environ.get("COACH_VALIDATIONS_DIR", default))
 
 
+def _opened(make):
+    """The store, or None when it cannot be opened: bookkeeping must not stop the judge."""
+    try:
+        return make()
+    except Exception as e:  # noqa: BLE001
+        perf_annotate(store_failed=1)
+        _LOG.error("cannot open a grounding store (%s)", type(e).__name__)
+        return None
+
+
 def _now() -> str:
     # the runtime boundary owns the clock; eval modules never invent timestamps
     return datetime.now().isoformat(timespec="seconds")
+
+
+def _judge_error(e: Exception) -> str:
+    """Why the judge gave no verdicts, as a fixed label. The gate_judge perf line takes only
+    numbers, so it shows as ``judge_<label>=1``: a lasting failure must not look like one
+    slow call. The CLI also exits with an error for an API error, so that is ``cli_exit``."""
+    if isinstance(e, LLMError):
+        if isinstance(e.__cause__, subprocess.TimeoutExpired):
+            return "timeout"
+        if isinstance(e.__cause__, OSError):
+            return "cli_start"
+        if isinstance(e.__cause__, json.JSONDecodeError):
+            return "cli_output"
+        return "cli_exit" if str(e).startswith("claude CLI exit") else "api_error"
+    if isinstance(e, OSError):  # not caught by call_llm, e.g. an argument that is too long
+        return "cli_start"
+    return "bad_verdicts" if isinstance(e, (ValueError, LookupError, TypeError, AttributeError)) else "other"
+
+
+class _JudgeFailed(Exception):
+    """The judge gave no verdicts. Its text is the label of ``_judge_error``."""
+
+
+def _judge(claims, sources):
+    try:
+        return judge_claims(claims, sources)
+    except Exception as e:
+        why = _judge_error(e)
+        perf_annotate(**{f"judge_{why}": 1})
+        raise _JudgeFailed(why) from e
 
 
 def maybe_gate(
@@ -65,7 +109,11 @@ def maybe_gate(
     demotions and claim-tag handling included, so test replies stay
     representative — but writes nothing to the regression corpus or the pending
     validations: fabricated persona conversations must never feed the
-    calibration data."""
+    calibration data.
+
+    The perf line of a failure has its own flag (``judge_<label>``, ``gate_error``,
+    ``bad_tags``, ``store_failed``) and the claims left out in ``removed``. ``failopen``, a
+    draft sent unchecked, is always 0 now: log checks and the evaluation still read it."""
     if not gate_enabled():
         return reply
     try:
@@ -74,22 +122,26 @@ def maybe_gate(
             reply,
             sources,
             temperature=cfg.temperature,
-            judge_fn=judge_claims,
+            judge_fn=_judge,
             rewrite_fn=demote_to_question,
-            corpus=_corpus() if persist else None,
-            validations=_validations() if persist else None,
+            corpus=_opened(_corpus) if persist else None,
+            validations=_opened(_validations) if persist else None,
             ts=_now(),
             user_id=user_id,
             thread_id=thread_id,
         )
         perf_annotate(failopen=0)  # numbers only, on the enclosing gate_judge line
         return result.message
-    except Exception:  # noqa: BLE001 - never let the gate break a live turn
-        perf_annotate(failopen=1)
-        _LOG.exception("grounding gate failed; falling back to ungated reply")
-        # With the flag on, the coach emitted [[claim]] tags; strip them so a gate
-        # error never leaks the internal protocol into the user's reply.
-        return strip_claim_tags(reply)
+    except Exception as e:  # noqa: BLE001 - never let the gate break a live turn
+        message, removed = without_claims(reply)
+        perf_annotate(failopen=0, removed=removed)
+        if isinstance(e, _JudgeFailed):
+            # only the label: the error of the CLI can quote the whole judge prompt
+            _LOG.warning("grounding judge failed (%s); %d tagged claims left out", e, removed)
+        else:
+            perf_annotate(gate_error=1)
+            _LOG.exception("grounding gate failed; %d tagged claims left out", removed)
+        return message
 
 
 def detect_validation_signals(user_text: str, *, thread_id: str, user_id: str) -> list[dict]:

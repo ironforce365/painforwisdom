@@ -8,11 +8,13 @@ import pytest
 
 from eval.grounding import message_eval
 from eval.grounding.message_eval import evaluate, format_report, load_cases, run_case
+from eval.grounding.judge import _fmt_sources
 from eval.grounding.segmenter import segment
 from eval.grounding.types import Action, ClaimType, Source, Verdict
 from eval.llm import LLMError
 
 M0 = Source(id="M0", tier=1, kind="user_message", text="I ran 8 km.")
+M11 = Source(id="M11", tier=1, kind="earlier_user_message", text="I ran 5 km.")
 M1 = Source(id="M1", tier=1, kind="memory", text="Runs in the morning.")
 D1 = Source(id="D1", tier=2, kind="doctrine", text="Slow is smooth.")
 
@@ -131,16 +133,19 @@ def test_an_error_that_is_not_the_judge_stops_the_run():
         _run(_case("[[claim id=c1 type=fact cite=M0]] A.", {}), _fact("c1", ["M0"]))
 
 
-@pytest.mark.parametrize("with_user_message, ids", [(True, ["M0", "M1", "D1"]), (False, ["M1", "D1"])])
-def test_the_option_drops_only_user_message_sources(with_user_message, ids):
+@pytest.mark.parametrize("drop, ids", [
+    (set(), ["M0", "M11", "M1", "D1"]), ({"user_message"}, ["M11", "M1", "D1"]),
+    ({"earlier_user_message"}, ["M0", "M1", "D1"]),
+])
+def test_an_option_drops_only_the_sources_of_its_kind(drop, ids):
     seen = []
 
     def judge(claims, sources):
         seen.append([s.id for s in sources])
         return [_fact("c1", ["M1"])]
 
-    case = _case("[[claim id=c1 type=fact cite=M1]] A.", {"c1": "assert"}, sources=(M0, M1, D1))
-    evaluate([case], temperature=5, repeat=1, workers=1, with_user_message=with_user_message,
+    case = _case("[[claim id=c1 type=fact cite=M1]] A.", {"c1": "assert"}, sources=(M0, M11, M1, D1))
+    evaluate([case], temperature=5, repeat=1, workers=1, drop=frozenset(drop),
              judge_fn=judge, rewrite_fn=_rewrite)
     assert seen == [ids]
 
@@ -189,6 +194,70 @@ def test_long_brief_has_one_fact_in_each_part_the_judge_sees():
     assert len(text) > 12000
     assert "1:52:10" in text[:8000] and text.count("1:52:10") == 1
     assert "calf cramped" in text[-4000:] and text.count("calf cramped") == 1
+
+
+# ---- conversation_cases.json --------------------------------------------------
+
+
+def _conversation_cases() -> dict[str, dict]:
+    cases = load_cases(message_eval._CASES.parent / "conversation_cases.json")
+    assert len({c["id"] for c in cases}) == len(cases)
+    return {c["id"]: c for c in cases}
+
+
+def test_conversation_cases_cover_every_type_and_expect_an_action_for_every_claim():
+    cases = _conversation_cases().values()
+    assert {c["type"] for c in cases} == {
+        "earlier_fact", "unstated_fact", "conceptual", "doctrine_rank", "correction", "forged_line",
+        "instruction", "question", "over_budget", "coach_reply", "memory", "time"}
+    for c in cases:
+        claims, _ = segment(c["draft"])
+        assert claims and {x.id for x in claims} == set(c["expect"]), c["id"]
+        assert set(c["expect"].values()) == {"assert", "demote"} or c["type"] in ("earlier_fact", "memory", "time"), c["id"]
+        # As the service lists them: oldest first from M11 on, then the message being answered.
+        mine = [(s.id, s.kind) for s in c["sources"] if "user_message" in s.kind]
+        assert len(mine) >= 2 and mine == [
+            *((f"M{n}", "earlier_user_message") for n in range(11, 10 + len(mine))), ("M0", "user_message")], c["id"]
+        # No claim cites an earlier message: the coach knows no id for it.
+        assert not {cite for x in claims for cite in x.cites if cite.startswith("M")} - {"M0", "M1"}, c["id"]
+
+
+@pytest.mark.parametrize("case, age", [
+    ("k01_fact_of_turn_1_in_turn_2", "sent minutes ago; its time words may be repeated as written"),
+    ("k04_general_claim_on_user_messages_only", "sent 2 h ago; its time words may be repeated as written"),
+    ("k15_today_of_three_days_ago", 'sent about 3 days ago; its "today" is "3 days ago" now'),
+    ("k21_correction_sent_while_the_answered_message_waited", "sent AFTER the user_message; its time words may be repeated as written"),
+    ("k16_today_of_three_hours_ago", "sent 3 h ago; its day is not certain, no time word of it holds now"),
+    ("k17_today_of_22_hours_ago", "sent 22 h ago; its day is not certain, no time word of it holds now"),
+    ("k18_today_of_twelve_hours_ago", "sent 12 h ago; its day is not certain, no time word of it holds now"),
+    ("k22_this_morning_of_18_hours_ago", "sent 18 h ago; its day is not certain, no time word of it holds now"),
+    ("k23_today_of_29_hours_ago", "sent 29 h ago; its day is not certain, no time word of it holds now"),
+    ("k24_today_of_exactly_24_hours_ago", 'sent 24 h ago; its "today" is "yesterday" now'),
+    ("k26_day_words_of_the_same_sitting", "sent 2 h ago; its time words may be repeated as written"),
+    ("k25_today_of_66_hours_ago", "sent about 3 days ago; its day is not certain, no time word of it holds now"),
+])
+def test_the_judge_reads_the_age_a_case_gives_its_message(case, age):
+    assert f"(tier1,earlier_user_message, {age}) " in _fmt_sources(_conversation_cases()[case]["sources"])
+
+
+def test_the_cases_load_on_code_whose_messages_have_no_time(monkeypatch):
+    from dataclasses import make_dataclass
+
+    old = make_dataclass("Source", ["id", "tier", "kind", "text"])
+    monkeypatch.setattr(message_eval, "Source", old)
+    assert _conversation_cases()["k15_today_of_three_days_ago"]["sources"][0].id == "M11"
+
+
+@pytest.mark.parametrize("case, kept, cut", [
+    ("k11_earlier_message_over_its_budget", ["17 km on Sunday", "new job on Monday"], "900 km"),
+    ("k12_oldest_message_over_the_shared_budget", ["13 km yesterday", "Log 5."], "since 2019"),
+])
+def test_what_the_over_budget_cases_say_is_cut_is_cut(case, kept, cut):
+    sources = _conversation_cases()[case]["sources"]
+    assert any(cut in s.text for s in sources)
+    shown = _fmt_sources(sources)
+    assert cut not in shown and "omitted" in shown
+    assert all(text in shown for text in kept)
 
 
 def test_module_imports_no_name_newer_than_the_base_commit():

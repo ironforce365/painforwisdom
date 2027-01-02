@@ -2,20 +2,24 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 from enum import Enum
 from typing import Optional
 
 
 # Source kinds that carry epistemic ROLE (Stream 3 — doctrine vs. memory).
 # A fact about the user may only be grounded in a MEMORY source (what the user
-# actually said, conversation-derived) or in the USER_MESSAGE source (the message
-# being answered, raw); a DOCTRINE source (distilled, de-personalised vault
-# wisdom) may only ground conceptual/principle claims, and USER_MESSAGE never
-# grounds one. Other kind strings (debrief, vault_entry, …) are "untyped" and keep
-# legacy behaviour.
+# actually said, conversation-derived) or in the user's own words of this
+# conversation: the USER_MESSAGE source (the message being answered, raw) and the
+# EARLIER_MESSAGE sources (the user's messages before it). A DOCTRINE source
+# (distilled, de-personalised vault wisdom) may only ground conceptual/principle
+# claims, and the user's own words never ground one. Other kind strings (debrief,
+# vault_entry, …) are "untyped" and keep legacy behaviour.
 KIND_DOCTRINE = "doctrine"
 KIND_MEMORY = "memory"
 KIND_USER_MESSAGE = "user_message"
+KIND_EARLIER_MESSAGE = "earlier_user_message"
+USER_WORDS_KINDS = frozenset({KIND_USER_MESSAGE, KIND_EARLIER_MESSAGE})
 
 
 class ClaimType(str, Enum):
@@ -34,8 +38,11 @@ class Action(str, Enum):
 class Source:
     id: str
     tier: int            # 1 (primary truth) or 2 (coach-derived)
-    kind: str            # thread|debrief|vault_entry|vault_framework|doctrine|memory|user_message
+    kind: str            # thread|debrief|vault_entry|vault_framework|doctrine|memory|user_message|earlier_user_message
     text: str
+    # When the service received it, with its time zone. Only the user's own messages have
+    # one; the one being answered is the judge's "now".
+    sent_at: Optional[datetime] = None
 
 
 @dataclass
@@ -54,9 +61,9 @@ class Verdict:
     grounded: bool           # fact/conceptual: entailed by ≥1 source that counts for it
     contradicts: bool        # interpretation: contradicts a source
     rationale: str
-    # Source ids that ENTAIL the claim: cited ones, plus for a fact the user_message
-    # source even when not cited. Lets decide() apply the source-typed rule: a fact
-    # must be entailed by a MEMORY or USER_MESSAGE source, not doctrine.
+    # Source ids that ENTAIL the claim: cited ones, plus for a fact the user's own
+    # messages even when not cited. Lets decide() apply the source-typed rule: a fact
+    # must be entailed by a MEMORY source or the user's own words, not doctrine.
     # Empty when the judge predates source typing → decide() falls back to legacy.
     grounded_by: list[str] = field(default_factory=list)
     # The question the gate puts to the user if this claim is demoted, written by
@@ -70,7 +77,7 @@ class Verdict:
 class Decision:
     claim_id: str
     action: Action
-    question: Optional[str] = None  # filled when action == DEMOTE
+    question: Optional[str] = None  # DEMOTE: the line sent instead; None = the claim is left out
 
 
 @dataclass
