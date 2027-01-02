@@ -130,18 +130,26 @@ the rules for earlier messages only when there are some, so the prompt of a firs
 has no word about them.
 
 Each earlier message has its age next to its kind, outside the JSON string, so its text
-cannot change it: `[M11] (tier1,earlier_user_message, sent about 3 days ago) "..."`. A line
+cannot change it: `[M11] (tier1,earlier_user_message, sent 12 h ago; its day is not certain, no time word of it holds now) "..."`. A line
 `NOW: ... UTC` stands above the sources. The ages are counted from the time the message
 being answered was received, and the judge has one rule for words bound to a time, in any
 language: they count from when their message was sent. The time zone of the user is not
-known, so the age alone decides what an old "today" means now, on the safe side:
+known, and with it their midnight, so an age nearly always leaves two days possible: 18.5
+hours are the same day from 05:00 to 23:30, and 29 hours are the second day from 20:00 to
+01:00. The code therefore says what may be said, and the judge works out no day:
 
-| Age | The judge reads | An old "today" is |
+| Exact age | The judge reads after the age | An old "today" may be said as |
 |---|---|---|
-| up to 6 hours | `same day` | today |
-| 18 to 30 hours | `day before` | yesterday |
-| 6 to 18 and 30 to 48 hours | `day not known` | neither: the claim becomes a question |
-| 48 hours and more | `about N days ago` | N days ago |
+| up to 2 hours | `its time words may be repeated as written` | "today"; "this morning" stays "this morning" |
+| exactly 24 hours, to the minute | `its "today" is "yesterday" now` | "yesterday" |
+| exactly N days, to the minute | `its "today" is "N days ago" now` | "N days ago" |
+| any other | `its day is not certain, no time word of it holds now` | no day word: the claim becomes a question that asks when |
+
+The first row is an accepted exception, not a certainty: a "today" of 23:30 is wrong at
+01:30. The second and third almost never happen, and are wrong in a place that changed its
+clocks in between. The age itself is given in hours, and from 48 hours on as `about N days
+ago`, which can ground "about three days ago" (the judge does not always accept it). The
+prompt explains only the marks that are in it.
 
 The dated fact stays usable at any age without the time word ("you ran 18 km"). Memories
 (`M1`) have no date, so an old "today" that became a memory is not covered.
@@ -153,15 +161,15 @@ Size in bytes of the whole judge prompt without the claims, with five principles
 
 | Content | First turn | With earlier messages |
 |---|---|---|
-| fixed text only | 3,228 | 4,469 |
+| fixed text only | 3,228 | 4,933 |
 | principles and memories of 2,500 characters, message of 12,000 | 30,228 | - |
-| the same with a short message (200 characters); earlier a brief of 4,000 and three short ones | 18,428 | 24,503 |
-| all at their budget, plain prose | 51,251 | 70,672 |
-| all at their budget, only characters that escape to six bytes | 111,251 | 106,728 |
+| the same with a short message (200 characters); earlier a brief of 4,000 and three short ones | 18,428 | 25,018 |
+| all at their budget, plain prose | 51,251 | 71,170 |
+| all at their budget, only characters that escape to six bytes | 111,251 | 107,600 |
 
 The prompt is one process argument and may have 131,071 bytes, so the worst case leaves
-19,820 bytes for the claims on a first turn and 24,343 on a later one (209 fewer in the rare
-turn in which a message was sent after the one being answered). The claims are
+19,820 bytes for the claims on a first turn and over 23,300 on a later one, whatever the ages of its
+messages. The claims are
 not bounded. The earlier messages take less than what the message being answered gives
 up, so they can never make the worst case worse (`test_grounding_judge.py`). More principles
 do not change the last two rows by more than their line prefixes.

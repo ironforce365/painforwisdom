@@ -280,8 +280,10 @@ What is new beside sections 2 to 4:
   then says that it is the newer one, and the service keeps the messages in the order they arrived.
 - **Age.** The service keeps the time each message was received. The judge reads the age of each one outside its text, and
   the present time. Words bound to a time ("today", "this week", "now", in any language) count from when their message was
-  sent. The time zone of the user is not known, so "today" holds for six hours, "yesterday" from 18 to 30 hours, and
-  between those neither is granted. Without its time word the fact stays usable at any age.
+  sent. The time zone of the user is not known, so an age does not give a day: a day word of the coach is grounded only when
+  the age makes the day certain, which is at exactly 24 hours ("yesterday") or a whole number of days. One accepted
+  exception: up to two hours a day word may be repeated as the user wrote it. Without its time word the fact stays usable
+  at any age.
 - **When the gate fails.** Nothing that fails in it sends a tagged claim unchecked. A demoted claim whose question could not
   be written is left out and the rest stays gated; when the judge or the gate itself fails, all tagged claims are left
   out. This replaces "the draft goes out ungated" wherever this spec says it.
@@ -301,8 +303,10 @@ Evidence: `conversation_cases.json` and `conversation_eval.py`. Decisions with t
 Known limits:
 
 - `/outreach` has no source of the user's words, neither the current nor the earlier ones. Decided, to keep it as it is.
-- A message sent more than six hours ago and a claim with "today" about it: a question, also when it still is the same day
-  for the user. The service does not know the time zone.
+- A message sent more than two hours ago and a claim with "today" or "yesterday" about it: a question, also when it is
+  right. Up to two hours a repeated "today" can be wrong around midnight. The service does not know the time zone.
+- Two claims with the same id share one verdict, and text before a tag in the middle of a sentence is not judged
+  (`docs/os/not-verified.md`). Separate orders of the client.
 - Memories have no date, so an old "today" that became a memory is not covered.
 - A message that arrives while a `/reset` still waits for an earlier turn, and gives up its own wait for the lock, is
   dropped by that reset although it was sent after it.

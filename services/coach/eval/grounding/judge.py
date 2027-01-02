@@ -58,6 +58,14 @@ _RULES = (
     "plan. It never entails what the coach or this check said, confirmed or verified. "
     "Where it contradicts a memory it is newer: leave the memory out of grounded_by.\n"
 )
+# What the parentheses of an earlier message say of its time words, by _time_words.
+_MAY_REPEAT = "its time words may be repeated as written"
+_NOT_CERTAIN = "its day is not certain, no time word of it holds now"
+# The one exception to "only a certain day is said" (client decision 2027-01-01): up to
+# SAME_SITTING after it was sent, a day word of a message may be repeated as the user wrote
+# it, which quotes them. No other day word follows from it. An accepted error, not a
+# certainty: a "today" of 23:30 is wrong at 01:30.
+SAME_SITTING = timedelta(hours=2)
 # Only on a turn that has earlier messages: a first turn's prompt stays as it was.
 # No source id in here: gate.PROMPT_SOURCE_IDS reads the ids of _SYSTEM alone.
 _EARLIER_RULES = (
@@ -70,17 +78,33 @@ _EARLIER_RULES = (
     "older one counts for nothing on that point, leave it out of grounded_by. What the "
     "coach replied in between is not listed: a fact that no message or memory states is "
     "grounded=false.\n"
-    "A word bound to a time, in any language (today, this morning, yesterday, this week, "
-    "now), counts from when its message was sent: \"I ran 18 km today\" marked 'day "
-    "before' entails \"yesterday you ran 18 km\", marked 'about 3 days ago' \"18 km three "
-    "days ago\", and either one \"you ran 18 km\" with no time. Only marked 'same day' "
-    "does it entail \"today\" or \"this morning\". Grounded=false: a claim that puts it "
-    "today, this week, yesterday or on a weekday when the mark and the words do not "
-    "settle that.\n"
+    "A time word, in any language (today, this morning, tonight, last night, yesterday, "
+    "this week, now, three days ago), counts from when its message was sent, and no one "
+    "knows when the user's midnight is. So take no day from the hours or from NOW: the "
+    "mark after the age alone decides which time word it entails.\n"
+    "Any other time word in a claim: grounded=false, and its question asks only when it "
+    "was. Without a time word the fact stays entailed: \"I ran 18 km today\" entails \"you "
+    "ran 18 km\" at any age. So do a weekday or a date as the user named it, and \"about "
+    "three days ago\" by that age. The time words of the user_message stand as they are.\n"
 )
+# What each mark means, sent only when a message has it: a judge that read the rule of
+# another mark took "this morning" of 18 hours ago for a word that may be repeated.
+_MARK_RULES = {
+    _MAY_REPEAT: (
+        f"'{_MAY_REPEAT}': the same word and no other. \"This morning\" entails "
+        "\"this morning\", not \"today\" or \"yesterday\". A weekday is not such a word: \"I ran on "
+        "Saturday\" entails \"last Saturday you ran\" here.\n"
+    ),
+    'its "today" is': (
+        "'its \"today\" is \"yesterday\" now', or \"3 days ago\": that one, for a \"today\".\n"
+    ),
+    _NOT_CERTAIN: (
+        f"'{_NOT_CERTAIN}': none, also when the claim repeats the word of the user.\n"
+    ),
+}
 # Only when one of them is newer than the message being answered: its turn gave up while
 # this one still waited. It can be the correction of this one.
-_SENT_LATER = "sent AFTER the user_message, same day"
+_SENT_LATER = "sent AFTER the user_message"
 _LATER_RULES = (
     "The user sent a message marked 'sent AFTER the user_message' later than the "
     "user_message, so it is the newer one of the two: where they contradict each other the "
@@ -186,13 +210,6 @@ _EARLIER_MESSAGE_BYTES = 6000
 _EARLIER_BYTES = 23000
 _USER_TEXT_BYTES = 48100
 _EARLIER_OMITTED = "(older user messages omitted)"
-# The user's time zone is not known, so no clock tells when their day ends. Each earlier
-# message carries its age, and the age alone decides what its "today" still means, on the
-# safe side: up to SAME_DAY it is the same day, also for someone up past midnight; from 18
-# to 30 hours it is the day before; between the two it may be either, and then neither
-# "today" nor "yesterday" is granted (the coach asks instead).
-SAME_DAY = timedelta(hours=6)
-_DAY_BEFORE = (timedelta(hours=18), timedelta(hours=30))
 # What json.dumps(ensure_ascii=False) leaves raw and must not reach the prompt:
 # three characters that end a line, and lone surrogates, which cannot be encoded
 # as a process argument (UnicodeEncodeError, so again no claim is left).
@@ -251,22 +268,39 @@ def cut_earlier_message(text: str) -> str:
     return _cut_middle(text, _EARLIER_MESSAGE_BYTES)
 
 
+def _time_words(sent: datetime, now: datetime) -> str:
+    """What the time words of a message sent at ``sent`` still say at ``now``.
+
+    The user's time zone is not known, so neither is their midnight, and an age leaves two
+    days possible: after 18.5 hours it can be the same day (05:00 to 23:30), after 29 the
+    second day (20:00 to 01:00). Only a whole number of days, counted from minute to minute,
+    is the same number of midnights everywhere, except where the clocks change in between.
+    So "yesterday" is said for a message of exactly 24 hours ago: in practice almost never."""
+    def minute(t: datetime) -> datetime:
+        return t.astimezone(timezone.utc).replace(second=0, microsecond=0)
+
+    age = minute(now) - minute(sent)
+    if not age % timedelta(days=1):
+        days = age // timedelta(days=1)
+        if days > 0:
+            then = "yesterday" if days == 1 else f"{days} days ago"
+            return f'its "today" is "{then}" now'
+    return _MAY_REPEAT if abs(now - sent) <= SAME_SITTING else _NOT_CERTAIN
+
+
 def _fmt_age(sent: Optional[datetime], now: Optional[datetime]) -> str:
-    """How long before ``now`` a message was sent, and which day that was as far as the
-    age alone can tell."""
+    """How long before ``now`` a message was sent, and what may be said of its day."""
     if sent is None or now is None:
-        return "sent at an unknown time, day not known"
+        return f"sent at an unknown time; {_NOT_CERTAIN}"
     age = now - sent
-    if age < timedelta(0):
-        return _SENT_LATER
     hours = round(age / timedelta(hours=1))
-    if age <= SAME_DAY:
-        return (f"sent {hours} h ago" if hours else "sent minutes ago") + ", same day"
-    if _DAY_BEFORE[0] <= age <= _DAY_BEFORE[1]:
-        return f"sent {hours} h ago, day before"
-    if age < timedelta(hours=48):
-        return f"sent {hours} h ago, day not known"
-    return f"sent about {round(age / timedelta(days=1))} days ago"
+    if age < timedelta(0):
+        text = _SENT_LATER
+    elif age < timedelta(hours=48):
+        text = f"sent {hours} h ago" if hours else "sent minutes ago"
+    else:
+        text = f"sent about {round(age / timedelta(days=1))} days ago"
+    return f"{text}; {_time_words(sent, now)}"
 
 
 def _fmt_earlier(sources: list[Source], now: Optional[datetime]) -> list[str]:
@@ -342,8 +376,10 @@ def judge_claims(
     user = f"SOURCES:\n{_fmt_sources(sources)}\n\nCLAIMS:\n{_fmt_claims(claims)}\n\n{_CLOSING}"
     earlier = any(s.kind == KIND_EARLIER_MESSAGE for s in sources)
     now = next((s.sent_at for s in sources if s.kind == KIND_USER_MESSAGE), None)
-    later = any(s.kind == KIND_EARLIER_MESSAGE and _fmt_age(s.sent_at, now) == _SENT_LATER for s in sources)
-    system = _RULES + _EARLIER_RULES + _LATER_RULES * later + _FORMAT if earlier else _SYSTEM
+    ages = " ".join(_fmt_age(s.sent_at, now) for s in sources if s.kind == KIND_EARLIER_MESSAGE)
+    marks = "".join(rule for mark, rule in _MARK_RULES.items() if mark in ages)
+    later = _LATER_RULES * (_SENT_LATER in ages)
+    system = _RULES + _EARLIER_RULES + marks + later + _FORMAT if earlier else _SYSTEM
     raw = call_llm(system=system, user=user, model=model, kind="judge")
     verdict_part, question_part = split_reply(raw)
     data = _parse_verdict_json(verdict_part)
