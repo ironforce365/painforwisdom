@@ -565,5 +565,50 @@
       "integration": "the adapter is tested with YouTube stubbed; a real scheduled upload would publish to the channel",
       "browser": true
     }
+  },
+  "D12": {
+    "title": "Where the inputs came from",
+    "user_action": "See each input, and whether each content type used it and why",
+    "levels": {
+      "unit": true,
+      "integration": true,
+      "browser": true
+    }
+  },
+  "D13": {
+    "title": "Outputs skipped",
+    "user_action": "See which outputs were skipped and why, before anything else",
+    "levels": {
+      "unit": true,
+      "integration": true,
+      "browser": true
+    }
+  },
+  "D14": {
+    "title": "Source of the run",
+    "user_action": "See in the header what the run started from",
+    "levels": {
+      "unit": true,
+      "integration": true,
+      "browser": true
+    }
+  },
+  "P15": {
+    "title": "Private details before publishing",
+    "user_action": "Read each warning, then confirm or edit",
+    "levels": {
+      "unit": true,
+      "integration": true,
+      "browser": true
+    }
+  },
+  "P16": {
+    "title": "Link to the activity refused",
+    "user_action": "Remove the link or the foreign file, then publish",
+    "levels": {
+      "unit": true,
+      "integration": true,
+      "browser": true
+    }
   }
 }

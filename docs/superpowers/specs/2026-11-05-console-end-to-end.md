@@ -68,7 +68,10 @@ ENDED, OK
 ├─ D8 delete a run ─▶ gone; the input can run again
 ├─ D9 delete refused ─▶ reason shown
 ├─ D10 latest themes and the knowledge base
-└─ D11 dry run page: marked as one, nothing to publish, Run for real
+├─ D11 dry run page: marked as one, nothing to publish, Run for real
+├─ D12 where the inputs came from ─▶ each input: text, time, file, used or not per content type, why missing
+├─ D13 outputs skipped ─▶ listed first, each with its reason
+└─ D14 source in the header: video, transcript, activity, video + activity
 PUBLISH (target = youtube | wordpress)
 ├─ P1 mode off ─▶ reason shown, no action
 ├─ P2 no package, can prepare ─▶ prepare, then P3 (older runs)
@@ -83,7 +86,9 @@ PUBLISH (target = youtube | wordpress)
 ├─ P11 publisher died ─▶ failed, publish again
 ├─ P12 video the browser cannot decode ─▶ converted copy swaps in; the upload keeps the original
 ├─ P13 copy started by the run ─▶ plays at once, or an animation until it is ready (2026-11-07-preview-at-run-end-design)
-└─ P14 publish time set ─▶ uploaded private, YouTube makes it public then; the card says Scheduled
+├─ P14 publish time set ─▶ uploaded private, YouTube makes it public then; the card says Scheduled
+├─ P15 made from an activity, private details in it ─▶ each listed, publish only after ticking; a new one asks again
+└─ P16 made from an activity, a link to it or a file from elsewhere ─▶ refused, no way to confirm it
 NAVIGATION
 ├─ N1 needs-you bar lists every run wanting a decision; one click to it
 ├─ N2 deep links: #/runs/<id>/{graph,output,logs}, reload keeps the view

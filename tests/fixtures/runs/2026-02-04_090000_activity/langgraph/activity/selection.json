@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "activity_id": "invented-1",
+  "title": "Ridge of Ash Loop",
+  "date": "2026-02-03",
+  "page_public": false,
+  "whole": false,
+  "segments": [
+    {
+      "id": "w1",
+      "kind": "climb",
+      "label": "Mount Lantern climb",
+      "start_s": 600.0,
+      "end_s": 1200.0
+    },
+    {
+      "id": "w2",
+      "kind": "lap",
+      "label": "Lap 2",
+      "start_s": 2400.0,
+      "end_s": 3000.0
+    }
+  ],
+  "window": null
+}

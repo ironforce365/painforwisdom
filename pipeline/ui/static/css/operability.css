@@ -1,2 +1,3 @@
 /* Output workspace (spec 2026-11-05-console-end-to-end §4). Tokens from css/app.css; .art and .md from css/drawer.css. */
 @import url("./output.css");
+@import url("./inputs.css");

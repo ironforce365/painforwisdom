@@ -1,6 +1,7 @@
 // One run's Output workspace: left section nav, one section visible, data loads (spec 2026-11-05-console-end-to-end §4).
 import { el, icon } from '../drawer.js';
 import { editorStore } from './editors.js';
+import { inputsSection } from './inputs.js';
 import { chips, isActive, SECTIONS } from './model.js';
 import { publishSection } from './publish.js';
 import { researchSection } from './research.js';
@@ -11,7 +12,7 @@ const ORDER = SECTIONS.map(([name]) => name);
 
 export function createView(ctx, runId, shared) {
   const { api } = ctx;
-  const data = { run: null, artifacts: [], targets: {}, prepare: null, research: [], result: null };
+  const data = { run: null, artifacts: [], targets: {}, prepare: null, research: [], inputs: null, result: null };
   let shown = false;
   let timer;
 
@@ -45,11 +46,13 @@ export function createView(ctx, runId, shared) {
       data.targets = body.targets;
       data.prepare = body.prepare;
       data.warnings = body.warnings ?? []; // a server older than readiness sends none
+      data.targetWarnings = body.target_warnings ?? {}; // only a run from an activity has them: the privacy check
     }).then(schedule);
   }
   const refresh = () => {
     load(api.listArtifacts(runId), (body) => { data.artifacts = body.artifacts; });
     load(api.getResearch(runId), (body) => { data.research = body.items; });
+    load(api.getInputs(runId), (body) => { data.inputs = body; });
     // A ready result does not change; asking again would hit Notion on every poll.
     if (data.result?.status !== 'ready') load(api.getResult(runId), (body) => { data.result = body; });
     refreshPublish();
@@ -80,6 +83,7 @@ export function createView(ctx, runId, shared) {
     site: publishSection(env, 'blog'),
     kb: kbSection(env),
     research: researchSection(env),
+    inputs: inputsSection(),
     audit: auditSection(env),
     files: filesSection(env),
   };

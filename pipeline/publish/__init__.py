@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from pipeline import dry_run, post_override
+from pipeline.activity import privacy
 from pipeline.publish import package as _package
 
 
@@ -63,8 +64,9 @@ def run_target(run_dir: Path, target: str) -> dict[str, Any]:
                 raise ValueError(f"no adapter for target {target!r}")
             fields = package.get("fields") or {}
             markers = _package.marker_errors(fields) + _non_post_errors(run_dir, target, fields)
-            if markers:
-                raise ValueError("; ".join(markers))
+            blocked, _ = privacy.check(run_dir, target, fields, package.get("assets") or [])
+            if markers or blocked:
+                raise ValueError("; ".join(markers + blocked))
             result = TARGETS[target](run_dir, package)
         except Exception as exc:  # noqa: BLE001 - any failure must land in the package, never leave it publishing
             return _package.write(run_dir, {**package, "status": "failed", "error": f"{type(exc).__name__}: {exc}"})

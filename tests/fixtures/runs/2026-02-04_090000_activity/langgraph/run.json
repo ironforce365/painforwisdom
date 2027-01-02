@@ -1,0 +1,41 @@
+{
+  "run_id": "2026-02-04_090000_activity",
+  "status": "done",
+  "verdict": "PASS",
+  "pid": 0,
+  "profile": "sandbox",
+  "language": "en",
+  "input": {
+    "kind": "activity",
+    "path": "processed/2026-02-04_090000_activity/langgraph/activity/selection.json"
+  },
+  "activity": {
+    "activity_id": "invented-1",
+    "title": "Ridge of Ash Loop",
+    "date": "2026-02-03",
+    "page_public": false,
+    "whole": false,
+    "segments": [
+      {
+        "id": "w1",
+        "kind": "climb",
+        "label": "Mount Lantern climb",
+        "start_s": 600.0,
+        "end_s": 1200.0
+      },
+      {
+        "id": "w2",
+        "kind": "lap",
+        "label": "Lap 2",
+        "start_s": 2400.0,
+        "end_s": 3000.0
+      }
+    ],
+    "window": null
+  },
+  "started_at": 1770195600.0,
+  "ended_at": 1770195900.0,
+  "hitl_wait_s": 0.0,
+  "billing_mode": "subscription",
+  "error": null
+}

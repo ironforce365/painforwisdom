@@ -59,6 +59,7 @@ export const getKnowledge = (limit) => request(limit ? `/api/knowledge?limit=${l
 export const getKnowledgeEntry = (slug) => request(`/api/knowledge/${enc(slug)}`);
 export const dismissRun = (id, dismissed = true) => send('POST', `/api/runs/${enc(id)}/dismiss`, { dismissed });
 export const getLog = (id, tail = 500) => request(`/api/runs/${enc(id)}/log?tail=${tail}`);
+export const getInputs = (id) => request(`/api/runs/${enc(id)}/inputs`);
 export const getResearch = (id) => request(`/api/runs/${enc(id)}/research`);
 export const researchFileUrl = (id, n) => `/api/runs/${enc(id)}/research/${enc(n)}/file`;
 export const saveArtifact = (id, artifactId, text) => request(`/api/runs/${enc(id)}/artifacts/${enc(artifactId)}`, { method: 'PUT', body: text });
@@ -72,8 +73,9 @@ export const assetPreview = (id, target, role) => request(`${packageAssetUrl(id,
 export const startAssetPreview = (id, target, role) => send('POST', `${packageAssetUrl(id, target, role)}/preview`, {});
 export const assetPreviewUrl = (id, target, role) => `${packageAssetUrl(id, target, role)}/preview/file`;
 export const publishPackages = (id) => request(`/api/runs/${enc(id)}/publish`);
-export const publish = (id, target, fields, acknowledgeWarnings, version) => request(`/api/runs/${enc(id)}/publish/${enc(target)}`, {
+/** `acknowledged`: the warnings that were on screen; a run from an activity publishes only when they are all of them. */
+export const publish = (id, target, fields, acknowledgeWarnings, version, acknowledged) => request(`/api/runs/${enc(id)}/publish/${enc(target)}`, {
   method: 'POST',
   headers: { 'content-type': 'application/json' },
-  body: JSON.stringify({ fields, acknowledge_warnings: acknowledgeWarnings, version }),
+  body: JSON.stringify({ fields, acknowledge_warnings: acknowledgeWarnings, version, acknowledged }),
 });

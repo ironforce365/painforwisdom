@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "stage": "writer",
+  "content": "blog post",
+  "decision": "use",
+  "reason": "the clip and the note make one story",
+  "inputs": [
+    {
+      "id": "C1",
+      "used": true,
+      "reason": "the post is built on these words"
+    },
+    {
+      "id": "C2",
+      "used": false,
+      "reason": "it says nothing this content needs"
+    },
+    {
+      "id": "K1",
+      "used": false,
+      "reason": "it says nothing this content needs"
+    },
+    {
+      "id": "N1",
+      "used": true,
+      "reason": "it opens the post"
+    },
+    {
+      "id": "S1",
+      "used": false,
+      "reason": "it says nothing this content needs"
+    },
+    {
+      "id": "S2",
+      "used": true,
+      "reason": "one exact figure"
+    },
+    {
+      "id": "G1",
+      "used": false,
+      "reason": "it says nothing this content needs"
+    },
+    {
+      "id": "P1",
+      "used": false,
+      "reason": "it says nothing this content needs"
+    }
+  ],
+  "private_terms": null,
+  "source": null,
+  "rejected": [],
+  "complete": true
+}

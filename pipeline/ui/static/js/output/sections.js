@@ -1,6 +1,7 @@
 // Summary, and the sections made of artifact editors (blog, KB, audit, files).
 import { el, icon } from '../drawer.js';
-import { base, editable, failingChecks, findings, LABELS, nextSteps, nodeCost, PICKS, runCost, SECTION_OF, SECTIONS, TARGETS, targetLabel, thumbnail } from './model.js';
+import { inputName } from '../format.js';
+import { editable, failingChecks, findings, LABELS, nextSteps, nodeCost, PICKS, runCost, SECTION_OF, SECTIONS, TARGETS, targetLabel, thumbnail } from './model.js';
 import { attach, button, linkEl, sync } from './ui.js';
 
 const empty = (name, text) => el('p', { class: 'section-empty', 'data-testid': `section-empty-${name}` }, text);
@@ -36,7 +37,7 @@ function summaryEls(env, data) {
   const tele = run.telemetry;
   const verdict = el('div', { class: 'sum-verdict', 'data-testid': 'summary-verdict', 'data-value': run.verdict ?? run.status },
     el('strong', {}, run.verdict ?? 'No verdict'), el('span', { class: 'muted' }, run.status));
-  const input = el('div', { class: 'muted', 'data-testid': 'summary-input' }, base(run.input.path || 'unknown input'));
+  const input = el('div', { class: 'muted', 'data-testid': 'summary-input' }, inputName(run) || 'unknown input');
   const stepEls = steps.map((s) => el('li', { class: 'sum-row', 'data-testid': 'summary-next-item' }, el('span', {}, s.text), goButton(env, s.section, `Go to ${LABELS[s.section]}`, {})));
   const others = SECTIONS.map(([name]) => name).filter((name) => !Object.values(SECTION_OF).includes(name) && name !== 'summary');
   const links = others.map((name) => goButton(env, name, LABELS[name], { 'data-testid': `summary-go-${name}` }));

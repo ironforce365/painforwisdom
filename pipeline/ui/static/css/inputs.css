@@ -1,0 +1,23 @@
+/* Output section "Inputs" (spec 2027-01-01-activity-source §7.1). */
+.in-card { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.in-card h3 { margin: 0; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+.in-card p { margin: 0; }
+.in-card[data-testid="inputs-skipped"] { border-color: var(--pause); }
+.in-facts { display: grid; gap: 4px; margin: 0; }
+.in-facts > div { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 10px; }
+.in-facts dt { color: var(--muted); }
+.in-facts dd { margin: 0; }
+.in-list { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.in-list > li { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; }
+.in-list .icon, .in-missing .icon { flex: none; align-self: center; width: 14px; height: 14px; color: var(--muted); }
+.in-output[data-state="use"] .icon, .in-list > li[data-used="true"] .icon, .in-list > li[data-used="true"] .in-used { color: var(--done); }
+.in-output:is([data-state="skip"], [data-state="unknown"]) .icon { color: var(--pause); }
+.in-used { color: var(--muted); }
+.in-rejected { flex: 1 0 100%; margin: 0; padding-left: 40px; color: var(--muted); }
+.in-input { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 8px 24px; padding: 10px 0; border-top: 1px solid var(--line); }
+.in-what { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.in-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; }
+.in-kind { padding: 0 7px; border: 1px solid var(--line); border-radius: 999px; font-size: 11px; color: var(--muted); }
+.in-text { white-space: pre-wrap; }
+.in-text:empty { display: none; }
+.in-missing { display: flex; align-items: center; gap: 6px; color: var(--pause); }

@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { test, expect, freshServerState, addRun, PROCESSED } from '../fixtures.js';
 
 const JS_OUTPUT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../static/js/output');
-const SECTIONS = ['summary', 'blog', 'youtube', 'wordpress', 'kb', 'research', 'audit', 'files'];
+const SECTIONS = ['summary', 'blog', 'youtube', 'wordpress', 'kb', 'inputs', 'research', 'audit', 'files'];
 
 const output = (page) => page.getByTestId('output');
 const nav = (page, name) => page.getByTestId(`output-nav-${name}`);

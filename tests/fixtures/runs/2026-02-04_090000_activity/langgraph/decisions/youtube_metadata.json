@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "stage": "youtube_metadata",
+  "content": "YouTube Short",
+  "decision": "skip",
+  "reason": "no clip holds one clear thought in one piece",
+  "inputs": [
+    {
+      "id": "C1",
+      "used": false,
+      "reason": "no clip holds one clear thought in one piece"
+    },
+    {
+      "id": "C2",
+      "used": false,
+      "reason": "no clip holds one clear thought in one piece"
+    },
+    {
+      "id": "K1",
+      "used": false,
+      "reason": "no clip holds one clear thought in one piece"
+    },
+    {
+      "id": "N1",
+      "used": false,
+      "reason": "no clip holds one clear thought in one piece"
+    },
+    {
+      "id": "S1",
+      "used": false,
+      "reason": "no clip holds one clear thought in one piece"
+    },
+    {
+      "id": "S2",
+      "used": false,
+      "reason": "no clip holds one clear thought in one piece"
+    },
+    {
+      "id": "G1",
+      "used": false,
+      "reason": "no clip holds one clear thought in one piece"
+    },
+    {
+      "id": "P1",
+      "used": false,
+      "reason": "no clip holds one clear thought in one piece"
+    }
+  ],
+  "private_terms": null,
+  "source": null,
+  "rejected": [
+    {
+      "id": "M1",
+      "reason": "the thought starts before the clip does"
+    },
+    {
+      "id": "M3",
+      "reason": "download failed: 404"
+    }
+  ],
+  "complete": true
+}

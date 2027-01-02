@@ -28,6 +28,12 @@ export const costTip = (cost, estimated) => {
 
 export const fmtRatio = (r) => (r === null ? '–' : `${Math.round(r * 100)}%`);
 
+/** What a run started from: `video`, `transcript`, `activity` or `video + activity`. */
+export const sourceOf = ({ input, activity }) => [...new Set([input.kind, activity && 'activity'])].filter(Boolean).join(' + ');
+
+/** The file a run was launched on, or the title of its activity: the selection file's own name says nothing. */
+export const inputName = ({ input, activity }) => (activity && input.kind === 'activity' ? activity.title : input.path?.split('/').pop());
+
 /** Local date and time from epoch seconds. */
 export const fmtWhen = (ts) => (ts == null ? '–' : new Date(ts * 1000).toLocaleString('en-GB', {
   month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',

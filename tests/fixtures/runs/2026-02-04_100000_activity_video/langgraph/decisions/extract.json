@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "stage": "extract",
+  "content": "coaching thought",
+  "decision": "skip",
+  "reason": "there is nothing he said to build on",
+  "inputs": [
+    {
+      "id": "T1",
+      "used": false,
+      "reason": "the stage did not say"
+    },
+    {
+      "id": "S1",
+      "used": false,
+      "reason": "the stage did not say"
+    }
+  ],
+  "private_terms": null,
+  "source": null,
+  "rejected": [],
+  "complete": false
+}

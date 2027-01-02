@@ -1,7 +1,7 @@
 // What the Output workspace derives from a run's data; no DOM (spec 2026-11-05-console-end-to-end §4).
 export const SECTIONS = [
   ['summary', 'Summary', 'output'], ['blog', 'Blog', 'pen'], ['youtube', 'YouTube', 'video'], ['wordpress', 'WordPress', 'globe'],
-  ['site', 'Blog site', 'send'], ['kb', 'Knowledge base', 'book'], ['research', 'Research', 'search'], ['audit', 'Audit', 'check'], ['files', 'Files', 'file'],
+  ['site', 'Blog site', 'send'], ['kb', 'Knowledge base', 'book'], ['inputs', 'Inputs', 'inbox'], ['research', 'Research', 'search'], ['audit', 'Audit', 'check'], ['files', 'Files', 'file'],
 ];
 export const TARGETS = ['youtube', 'wordpress', 'blog'];
 // Section 'blog' is the writer's Notion draft, so the blog target lives in section 'site'.
@@ -48,8 +48,14 @@ const publishChip = (pkg, prep) => {
   return prep.mode === 'off' ? 'off' : 'no package';
 };
 
+const inputsChip = ({ source, inputs, decisions }) => {
+  const skipped = decisions.filter((d) => d.decision === 'skip').length;
+  if (skipped) return `${skipped} skipped`;
+  return source.activity ? String(inputs.length) : 'file';
+};
+
 export function chips(data) {
-  const { run, artifacts, targets, prepare, research } = data;
+  const { run, artifacts, targets, prepare, research, inputs } = data;
   const failing = failingChecks(run).length;
   const count = (name) => artifacts.filter(PICKS[name]).length;
   const auditChip = failing ? `${failing} failing` : 'ready';
@@ -61,6 +67,7 @@ export function chips(data) {
     site: publishChip(targets.blog, prepare?.blog),
     kb: String(count('kb')),
     research: String(research.length),
+    inputs: inputs ? inputsChip(inputs) : '…',
     audit: count('audit') ? auditChip : 'none',
     files: String(artifacts.length),
   };
