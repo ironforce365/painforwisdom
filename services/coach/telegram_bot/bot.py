@@ -75,6 +75,16 @@ async def _keep_typing(bot, chat_id, interval: float = _TYPING_INTERVAL_SECONDS)
         await asyncio.sleep(interval)
 
 
+def _sent_at(msg) -> datetime | None:
+    """When the user sent this message: Telegram's date (UTC), also when the bot was down and
+    gets it hours later. None for an edited one: ``date`` is that of the first text and
+    ``edit_date`` that of the last change, and its words can be of either."""
+    if isinstance(getattr(msg, "edit_date", None), datetime):
+        return None
+    date = getattr(msg, "date", None)
+    return date if isinstance(date, datetime) else None
+
+
 async def _stream_reply(coach, user, msg, ctx, text: str, convo=None, outreach=None) -> None:
     """Stream a coaching turn into Telegram as a story (2026-07-04 review, R7).
 
@@ -174,7 +184,7 @@ async def _stream_reply(coach, user, msg, ctx, text: str, convo=None, outreach=N
         chat_id = placeholder.chat_id
         edit_rationale = _make_editor(placeholder.message_id)
         it = await asyncio.to_thread(
-            coach.stream_turn, str(user.id), text, lang,
+            coach.stream_turn, str(user.id), text, lang, sent_at=_sent_at(msg),
             record_metrics=False, report_error=True,
         )
         while True:

@@ -7,6 +7,7 @@ carries the complete concatenated reply.
 from __future__ import annotations
 import asyncio
 import json
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -359,3 +360,33 @@ async def test_stream_under_the_turn_limit_is_unchanged(built, tmp_path):
     assert TIMEOUT_REPLY not in shown
     assert not any("stage" in s or "checking" in s for s in shown)
     assert [r["text"] for r in _coach_lines(tmp_path)] == ["The real answer."]
+
+
+SENT = datetime(2027, 1, 6, 22, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize("kind", ["text", "voice"])
+@pytest.mark.parametrize("edited, passed", [(None, SENT), (SENT + timedelta(hours=9), None)], ids=["sent", "edited"])
+async def test_the_coach_gets_the_time_telegram_gives_the_message(built, monkeypatch, kind, edited, passed):
+    """Also hours later, after a downtime. An edited text has no one time."""
+    built.coach.stream_turn.return_value = iter(["Good."])
+    update, msg, _ = _make_update()
+    msg.date, msg.edit_date = SENT, edited
+    if kind == "voice":
+        msg.text, msg.voice = None, MagicMock()
+        msg.voice.get_file = AsyncMock(return_value=SimpleNamespace(download_to_drive=AsyncMock()))
+        monkeypatch.setattr(bot, "transcribe_voice", lambda _path: "hello")
+
+    await built.on_message(update, _make_ctx())
+
+    call = built.coach.stream_turn.call_args
+    assert call.args[1] == "hello" and call.kwargs["sent_at"] == passed
+
+
+def test_a_real_telegram_message_gives_an_aware_time():
+    from telegram import Message
+
+    data = {"message_id": 1, "date": int(SENT.timestamp()), "chat": {"id": 99, "type": "private"}, "text": "hi"}
+    assert bot._sent_at(Message.de_json(data, None)) == SENT
+    assert bot._sent_at(Message.de_json(data, None)).tzinfo is not None
+    assert bot._sent_at(Message.de_json({**data, "edit_date": data["date"] + 60}, None)) is None

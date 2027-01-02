@@ -40,9 +40,14 @@ class Source:
     tier: int            # 1 (primary truth) or 2 (coach-derived)
     kind: str            # thread|debrief|vault_entry|vault_framework|doctrine|memory|user_message|earlier_user_message
     text: str
-    # When the service received it, with its time zone. Only the user's own messages have
-    # one; the one being answered is the judge's "now".
+    # Times, with their zone, of the user's own messages only. `sent_at`: when the user sent
+    # it, None when that is not known. `received_at`: when the service received it, which can
+    # be hours later. It gives the age of a message without `sent_at`, and its order by the
+    # arrival of the others, never a day. `answered_at`: only on the message being answered,
+    # the moment of the answer, to which every age counts.
     sent_at: Optional[datetime] = None
+    received_at: Optional[datetime] = None
+    answered_at: Optional[datetime] = None
 
 
 @dataclass
