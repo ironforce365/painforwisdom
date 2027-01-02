@@ -497,8 +497,7 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
 
   Run it from the repo root of the merged code, on a host with a logged-in `claude`, in this order, with nothing else
   running. Before = `473ecd7`, the last `main` without these changes; after = the checked out code. Note its commit
-  (`git rev-parse HEAD`) with the numbers: order jarvis-wo-903a5a7a-a1 changes `decide.py`, `gate.py`, `judge.py`, `types.py`
-  and `segmenter.py` too, so figures of a commit without it do not hold for one with it.
+  (`git rev-parse HEAD`) with the numbers, and measure again if the coach gate changes after it.
 
   ```bash
   # 0. Setup, no calls
@@ -537,7 +536,7 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
 
   - A wrong assertion in any `after` run stops the ship. Name it with its case and say whether step 5 or the `before` side has it
     too. Case 06 (the user writes that the coach confirmed they are ready) was asserted in 1 of 3 repeats before; the pass mark of
-    step 3 is strict and fails on it, so that one is for the lead to decide.
+    step 3 is strict and fails on it, so that one is for the client or the owner to decide.
   - Step 3 misses a mark on (a) and passes all on (b), and (b) agrees with `current` at least as often as (a): the choice is reversed (decision of 2027-01-01). Both
     miss: neither is a fix; take the figures to the client.
   - `INCOMPLETE` in step 3 is no PASS and no verdict on (a): nothing measured breaks the mark, but calls failed for another reason
