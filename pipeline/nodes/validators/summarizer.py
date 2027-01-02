@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
 from pipeline import post_override
+from pipeline.activity.inputs import is_activity_run
 from pipeline.nodes.validators.branch_wordpress import POST_CHECK
 from pipeline.runtime import append_metric, run_telemetry_path
 from pipeline.state import State
@@ -119,17 +120,29 @@ def _render_pipeline_summary(state: State, verdict: str) -> str:
         if override:
             writer_line += f" — {override}"
         notion_line = f"Stage 4 — notion blog post:  ✓ {state.get('notion_blog_url','-')}"
+    name = Path(state.get("transcript_path", "")).stem
+    vault_line = f"Stage 2 — kb-curator:        ✓ entry [[{state.get('vault_entry_slug','')}]]"
+    research_line = f"Stage 5 — research:          ✓ research_report.csv ({csv_rows} refs)"
+    notion_research_line = f"Stage 6 — notion research:   ✓ {state.get('notion_task_count', 0)} tasks"
+    if is_activity_run(state):
+        name = name or f"activity {state.get('video_date', '')}"
+        if state.get("vault_skipped"):
+            vault_line = f"Stage 2 — kb-curator:        ⏭ skipped: {state.get('vault_skip_reason', '')}"
+        if state.get("research_skipped"):
+            reason = state.get("research_skip_reason", "")
+            research_line = f"Stage 5 — research:          ⏭ skipped: {reason}"
+            notion_research_line = f"Stage 6 — notion research:   ⏭ skipped: {reason}"
     flag = " (override)" if override else ""  # a non-post override (python -m pipeline.post_override); verdict as is
     lines = [
-        f"{icon} Pipeline {verdict}{flag} — {Path(state.get('transcript_path','')).stem}",
+        f"{icon} Pipeline {verdict}{flag} — {name}",
         f"RUN ID: {state.get('run_id','')}",
         "",
         f"Stage 1 — extraction:        ✓ extraction_report.md — {quality}",
-        f"Stage 2 — kb-curator:        ✓ entry [[{state.get('vault_entry_slug','')}]]",
+        vault_line,
         writer_line,
         notion_line,
-        f"Stage 5 — research:          ✓ research_report.csv ({csv_rows} refs)",
-        f"Stage 6 — notion research:   ✓ {state.get('notion_task_count', 0)} tasks",
+        research_line,
+        notion_research_line,
         _wp_line(state),
         _yt_line(state),
         _image_line(state),

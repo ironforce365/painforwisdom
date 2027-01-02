@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List
 
+from pipeline.activity.inputs import is_activity_run
 from pipeline.contracts import assert_inputs
 from pipeline import themes_db
 from pipeline.notion_client import (
@@ -127,6 +128,11 @@ def _read_csv_rows(csv_path: str) -> List[Dict[str, str]]:
 
 
 def node_notion_research(state: State) -> Dict[str, Any]:
+    if is_activity_run(state) and state.get("research_skipped"):
+        reason = state.get("research_skip_reason", "")
+        append_metric(run_telemetry_path(state["run_dir"]), "notion-research", duration_s=0.0, skipped=True, reason=reason)
+        print(f"[notion-research] skipped ({reason})")
+        return {}
     assert_inputs("notion_research", state)
     t0 = time.time()
     print("[notion-research] start")

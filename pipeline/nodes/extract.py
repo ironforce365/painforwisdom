@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List
 
+from pipeline.activity import decisions, inputs
 from pipeline.contracts import assert_inputs
 from pipeline.llm import call_llm
 from pipeline.runtime import (
@@ -100,19 +101,29 @@ def node_extract(state: State) -> Dict[str, Any]:
     t0 = time.time()
     print("[extract] start")
 
+    activity = inputs.for_run(state)
     system_prompt = _build_system_prompt()
     user_msg = (
         f"Video date: {state.get('video_date','')}\n"
-        f"Transcript file: {os.path.basename(state.get('transcript_path',''))}\n\n"
-        f"Transcript:\n{state['transcript_text']}\n"
+        f"Transcript file: {os.path.basename(state.get('transcript_path','')) or '(none)'}\n\n"
     )
+    max_tokens = MAX_TOKENS
+    if activity:
+        system_prompt += inputs.system_appendix()
+        user_msg += inputs.render(activity)
+        max_tokens += decisions.BLOCK_TOKENS
+    else:
+        user_msg += f"Transcript:\n{state['transcript_text']}\n"
     model = os.environ.get("PIPELINE_MODEL", DEFAULT_MODEL)
-    result = call_llm(model, system_prompt, user_msg, max_tokens=MAX_TOKENS)
+    result = call_llm(model, system_prompt, user_msg, max_tokens=max_tokens)
 
     text = result["text"]
+    block = None
+    if activity:  # the block lists private names: it must not stay in the report the other stages read
+        text, block = decisions.split(text)
     stop_reason = result.get("stop_reason")
     if stop_reason in TRUNCATED:
-        print(f"[extract] WARNING: report cut at max_tokens={MAX_TOKENS}; trailing fields may be missing")
+        print(f"[extract] WARNING: report cut at max_tokens={max_tokens}; trailing fields may be missing")
 
     # Always stash the raw response to disk so debugging is possible regardless
     # of parse outcome.
@@ -141,6 +152,9 @@ def node_extract(state: State) -> Dict[str, Any]:
     shape_hint = hint_words[0] if hint_words else ""
     themes = _parse_list_field(text, "Themes")
     frameworks = _parse_list_field(text, "Frameworks")
+
+    if activity:
+        decisions.record(run_dir, "extract", decisions.CONTENT["extract"], block, activity, decision="use")
 
     duration = time.time() - t0
     append_metric(

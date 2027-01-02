@@ -8,7 +8,8 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 from pipeline import post_override
-from pipeline.nodes.validators.shared import check, verdict_from
+from pipeline.activity.inputs import is_activity_run
+from pipeline.nodes.validators.shared import check, skip_check, verdict_from
 from pipeline.post_guard import non_post_reason_for_markdown
 from pipeline.state import State
 
@@ -30,6 +31,8 @@ def _audit(state: State) -> List[Dict[str, Any]]:
     findings: List[Dict[str, Any]] = []
     if state.get("writer_declined"):
         reason = state.get("writer_decline_reason", "")
+        if is_activity_run(state):
+            return [skip_check("writer produced a post or skipped with a reason", reason)]
         return [check("writer produced a post", False, f"writer declined: {reason}", severity="secondary")]
 
     bp = state.get("blog_post_path", "")

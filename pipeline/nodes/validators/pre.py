@@ -11,7 +11,8 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List
 
-from pipeline.nodes.validators.shared import check, verdict_from
+from pipeline.activity.inputs import is_activity_run
+from pipeline.nodes.validators.shared import check, skip_check, verdict_from
 from pipeline.runtime import VAULT_PATH
 from pipeline.state import State
 
@@ -36,13 +37,15 @@ def _audit_pre(state: State) -> List[Dict[str, Any]]:
 
     # Stage 1 — transcript
     tp = state.get("transcript_path", "")
-    findings.append(check("transcript exists", bool(tp) and Path(tp).is_file(), tp))
-    findings.append(check(
-        "transcript word count > 50",
-        int(state.get("transcript_word_count", 0)) > 50,
-        str(state.get("transcript_word_count", 0)),
-        severity="secondary",
-    ))
+    activity = is_activity_run(state)
+    if tp or not activity:  # an activity run may have no transcript
+        findings.append(check("transcript exists", bool(tp) and Path(tp).is_file(), tp))
+        findings.append(check(
+            "transcript word count > 50",
+            int(state.get("transcript_word_count", 0)) > 50,
+            str(state.get("transcript_word_count", 0)),
+            severity="secondary",
+        ))
 
     # Stage 2 — extraction
     erp = state.get("extraction_report_path", "")
@@ -55,6 +58,9 @@ def _audit_pre(state: State) -> List[Dict[str, Any]]:
     ))
 
     # Stage 3 — kb-curator vault writes
+    if activity and state.get("vault_skipped"):
+        findings.append(skip_check("vault entry written or skipped with a reason", state.get("vault_skip_reason")))
+        return findings
     vep = state.get("vault_entry_path", "")
     findings.append(check("vault entry exists", bool(vep) and Path(vep).is_file(), vep))
     if vep and Path(vep).is_file():
