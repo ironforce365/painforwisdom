@@ -344,7 +344,8 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
   - the saving of about 6.5 s per demoted claim: an estimate (one cold `claude -p` measured 2026-07-04);
     only the call count and the 1 s fake timings were measured;
   - judge call duration on multi-claim drafts, with and without the question block;
-  - the fail-open rate (`failopen=1` on `perf step=gate_judge` lines once shipped);
+  - how often the judge gives no verdicts (a `judge_` flag on `perf step=gate_judge` lines once shipped;
+    the version before this has `failopen=1` instead);
   - question quality and language against the rewriter's, and how often the real judge writes a usable
     question (`rewrites=` against `demoted=`; `kind=rewrite` `llm_subprocess` lines per turn);
   - the judge calibration before and after the prompt change, and the judge-vs-rewriter question
@@ -355,7 +356,8 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
   demotion), with 2 of its 45 judge calls cut at 60 s. The next entry holds the
   judge duration. Check after the ship, on a real first turn whose message holds a run brief:
   - `docker logs coach-coach-agent 2>&1 | grep 'step=gate_judge' | tail -5`: the turn's line shows `demoted=`
-    at or near 0 **and** `failopen=0`. `demoted=0` with `failopen=1` is no success: nothing was checked.
+    at or near 0 **and** no `judge_` or `gate_error` flag. `demoted=0` with such a flag is no success: nothing was
+    checked, and the tagged claims were left out (`removed=`).
   - The reply does not ask back what the brief already says.
   - `docker logs coach-coach-agent 2>&1 | grep 'step=llm_subprocess' | grep 'kind=judge' | tail -5`: `ms=` stays
     under 60000 and there is no `error=TimeoutExpired`.
@@ -381,8 +383,8 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
     question. The judge accepted nearly the same sentence in four other turns.
   - Not run: the same on production, which has another CLI version, perhaps another default reasoning effort (this
     host sets it to high), real memory and doctrine, and longer briefs.
-  - What a real first turn with a run brief must show after the ship: one `step=gate_judge` line with `failopen=0`,
-    and its `step=llm_subprocess` line with `kind=judge`, `ms=` under 60000 and no `error=TimeoutExpired` (the
+  - What a real first turn with a run brief must show after the ship: one `step=gate_judge` line without a `judge_`
+    flag, and its `step=llm_subprocess` line with `kind=judge`, `ms=` under 60000 and no `error=TimeoutExpired` (the
     commands are in the entry above). One turn proves little: look at the first ten.
 - **One source id per doctrine principle, and a judge that reads them whole (decisions 2026-12-31, task t-e3b71cf3):
   needs a coach ship.** This closes the gap of the coach citing a `D2` that did not exist. Measured on the host on
@@ -405,8 +407,90 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
     rests only on it is demoted.
   - Not run: real doctrine, real memories, five principles through the real coach model, production. Check after the
     ship, on the first ten turns with doctrine: `docker logs coach-coach-agent 2>&1 | grep 'step=gate_judge' | tail`
-    shows `failopen=0` and `demoted=` at or near 0, and `grep 'step=llm_subprocess' | grep 'kind=judge'` shows `ms=`
+    shows no `judge_` flag and `demoted=` at or near 0, and `grep 'step=llm_subprocess' | grep 'kind=judge'` shows `ms=`
     under 60000 and no `error=`.
+- **Earlier user messages as a source, and doctrine ids from the text (decisions 2027-01-01, task t-a3ceb4db): needs a
+  coach ship.** Measured on the host on 2027-01-01 with `conversation_eval`, five repeats, the three versions alternating:
+  before (`bea79a4`), PR #301 (`fcd332b`) and the final code. 150 turns, no failed call. Turns 2 and 3:
+
+  | | before | PR #301 | final |
+  |---|---|---|---|
+  | added test claims: a fact of an earlier turn asserted | 0 of 25 | 25 of 25 | 25 of 25 |
+  | a principle at another rank, cited by its id of turn 1, asserted | 3 of 15 | 15 of 15 | 15 of 15 |
+  | a fact never stated demoted | 15 of 15 | 15 of 15 | 15 of 15 |
+  | a general claim on the user's words only demoted | 5 of 5 | 5 of 5 | 5 of 5 |
+  | the coach's own facts asserted, run with / without the test claims | 1 of 18 / 1 of 11 | 14 of 14 / 14 of 14 | 10 of 10 / 10 of 12 |
+  | the coach's own general claims asserted, with / without | 25 of 27 / 23 of 25 | 22 of 25 / 27 of 28 | 23 of 23 / 16 of 17 |
+  | rewrite calls, claims left out, replies sent unchecked | 0, 0, 0 | 0, 0, 0 | 0, 0, 0 |
+  | judge, median of turn 2 / turn 3, only the coach's claims | 13.3 / 17.5 s | 15.5 / 7.2 s | 17.4 / 19.3 s |
+  | the same with the test claims | 18.7 / 23.8 s | 24.0 / 22.8 s | 21.5 / 29.8 s |
+  | longest judge call of a follow-up, without / with the test claims | 38.8 / 37.6 s | 42.1 / 38.6 s | 46.4 / 38.2 s |
+
+  Fixed drafts (`message_eval`): follow-up cases k01 to k14 without one false accept on any version; false demotions 60
+  of 129 before, 1 of 129 in PR #301, 4 of 172 now (all in k02, see below). The six cases on time words (k15 to k20): PR #301
+  accepted 21 of 60 claims wrongly and demoted 12 wrongly, for example the "today" of three days ago; after PR #303 0 and 0
+  of 80. Two of those expectations were wrong themselves (k16, k17: a day taken from the age alone). With the rule that only
+  a certain day is said, k04 and k15 to k26, 300 claims: no wrong assertion and 4 wrong demotions; the code of PR #303
+  asserts the wrong day in 4 of 4 repeats of k17, k22 and k23.
+  First-turn cases, 132 claims: 1, 0 and 1 false accept, no false demotion. That one is the same claim before and now, in 1 of 3
+  repeats (case 06: the user writes that the coach confirmed they are ready for the marathon); it is not new and not solved.
+
+  **How often the judge is cut at 60 s.** The reply then goes out without its tagged claims, never unchecked (decided by the
+  client). No call was cut on any version in the 150 turns above. The final code has 50 of them, 30 on follow-ups, so the
+  sample cannot exclude a rate of up to about 10 percent. The turn at risk is the one after a long run brief:
+  - **One judge call at a time, final code, no test claims: 1 of 60 calls was cut, 1.7%, 95% interval 0.04 to 8.9%.** Median
+    29.6 s, longest call that finished 57.1 s, 8 of 60 over 45 s. These are 30 drafts of the real coach model, judged twice;
+    the one that was cut finished on its other pass. So a cut depends on the call more than on the draft.
+  - Eight judge calls at a time, both claim contracts and both kinds of ids: 17 of 720 calls on follow-up turns, all 17 on
+    the turn after the brief (17 of 240); none of the 240 calls on turn 3.
+  - The age of the messages does not add timeouts: on the same 120 drafts of that turn the judge of PR #301 and the final
+    one were each cut 5 times. It does add time: the median went from 23.0 to 30.5 s.
+  - Nothing bounds it but the limit itself. A lower effort or a split call is a separate order by the client's decision.
+
+  What the user gets in such a turn: on the 30 drafts of that turn the fallback leaves out 3 tagged claims at the
+  median, 5 at most, and keeps 53% of the words, 33% at the least, never fewer than 71 words. In the one cut call it was 4
+  claims out and 114 of 273 words left. In most of the 30 the reply still begins with a direct answer, which the coach
+  does not tag. Part of its reasons is gone, and it may refer to them ("that pattern"). What is left can hold figures too:
+  untagged text is never checked, on any turn.
+
+  - Known miss: "You train four days a week" after "I can train four days a week" is often read as a plan. Case k02, 16
+    repeats: 8 of 48 claims wrongly demoted in PR #301, 13 of 48 in the final code. It becomes a question, never a wrong
+    assertion.
+  - Known limits that a separate order of the client is to close:
+    - Two claims with the same id share one verdict in `gate.py`, and the last one wins. So when the coach repeats an id, a
+      claim the judge rejected can go out as a fact. Closed by: a verdict per claim and not per id, for example ids given
+      by the parser, with a case in which the coach repeats an id.
+    - Text before a tag in the middle of a sentence is sent without being judged (`segmenter.py`): the claim begins at its
+      tag. Closed by: judging the whole sentence as the claim, or leaving it out, checked on recorded drafts.
+    - The judge time on a follow-up to a run brief: 1 of 60 calls cut at 60 s, median 29.6 s, 8 of 60 over 45 s (figures of
+      PR #303, above). With the rule on certain days, 15 drafts on each version, two calls at a time: 2 of 15 cut and median
+      31.3 s, against 1 of 15 and 32.4 s; too few to tell them apart. Closed by: a lower effort, a split call or another limit, with the verdicts measured again and a
+      sample that shows the rate of cut calls.
+  - Known limits. A day word about a message of more than two hours ago becomes a question, also when it is right, and the
+    coach is not told the ages, so it may write such a claim. Up to two hours a repeated "today" can be wrong around
+    midnight (accepted by the client). A weekday the user named is repeated at any age, so "on Saturday" can mean the one
+    before last. "About three days ago" is right from the age and was still demoted in 2 of 4 repeats (k25). A memory (`M1`) has no date. A message that
+    arrives while a `/reset` still waits for an earlier turn, and then gives up its own wait, is dropped by that reset. The
+    same text again after more than six hours counts as a second message. A message the crisis filter answers is not kept.
+    When the session id changes, only the newest message stays. A claim tag alone on its line that touches a text on one
+    side only is taken as the tag of that text, and the text beyond the blank line on its other side is not checked.
+    What the coach does not tag is never checked, and after a
+    failed judge it may refer to a sentence that is gone. An `/outreach` with a failed judge can be only the request to
+    say more.
+  - Not run: production, real memories and doctrine, conversations longer than three turns or over several days with the
+    real coach model (the ages are tested on fixed drafts), more than one long brief.
+  - Check after the ship, in a conversation where a run brief is sent and then asked about. The log does not say which
+    turn is a follow-up, so note the time of the question. The reply uses the figures of the brief and does not ask for
+    them back.
+  - Check the first 20 follow-up turns: `docker logs coach-coach-agent 2>&1 | grep 'step=gate_judge'` for a `judge_` flag,
+    `gate_error=1`, `store_failed=1`, `bad_tags=`, `removed=` and `rewrites=`; and
+    `docker logs coach-coach-agent 2>&1 | grep 'step=llm_subprocess' | grep -E 'kind=(judge|rewrite)'` for `ms=`. Count both
+    kinds: a rewrite runs after the judge, one call per claim without a usable question, and the user waits for the sum.
+    **Act when two of the 20 have `judge_timeout=1`, or when one turn spends over 60000 ms in the two kinds together:** then
+    the separate order on the effort or the split of the judge call is due. `store_failed=1` on every turn means the corpus
+    folder cannot be written. `failopen=` is always 0 now and says nothing.
+  - Check once, the next day, in a conversation that was not reset: send "I ran 5 km today", and a day later ask about it.
+    The reply does not say "today" about that run.
 - **A turn without doctrine (O2, decisions 2026-12-24): needs a coach ship.** Tested only with a fake agent, never
   with the real model (`turn_timing` always supplies two principles). Check after the ship: find a turn with
   `docker logs coach-coach-agent 2>&1 | grep 'step=doctrine_retrieve' | grep 'chunks=0'`; its reply answers

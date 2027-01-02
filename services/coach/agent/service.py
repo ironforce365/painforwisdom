@@ -15,8 +15,9 @@ import logging
 import os
 import re
 import socket
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import AsyncIterator, Sequence, Tuple
+from typing import AsyncIterator, NamedTuple, Sequence, Tuple
 
 from claude_agent_sdk import (
     AssistantMessage,
@@ -58,7 +59,7 @@ _turn_slug_text: contextvars.ContextVar[dict] = contextvars.ContextVar(
 )
 
 # Doctrine + user-memory world (Stream 3): this turn's doctrine principles, as the
-# (id, text) pairs the coach was shown (D1..Dn), and the text of its M1 (memory)
+# (id, text) pairs the coach was shown (retrieval.doctrine_sources), and the text of its M1 (memory)
 # grounding source, bound fresh per endpoint and filled by `_compose_turn_prompt`.
 # ContextVar for per-task isolation, same as `_turn_slug_text`.
 _turn_doctrine: contextvars.ContextVar[Sequence[Tuple[str, str]]] = contextvars.ContextVar(
@@ -67,6 +68,17 @@ _turn_doctrine: contextvars.ContextVar[Sequence[Tuple[str, str]]] = contextvars.
 _turn_memory_text: contextvars.ContextVar[str] = contextvars.ContextVar(
     "_turn_memory_text", default=""
 )
+
+
+class _UserMessage(NamedTuple):
+    """One message of the user as it is kept for the turns after it."""
+    text: str
+    received: datetime  # aware, UTC
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
 
 # Grounding gate (Stream 0) + validation loop (Stream 2), default OFF via
 # COACH_GROUNDING_GATE. Import-guarded so a problem in the eval package can never
@@ -78,12 +90,21 @@ try:
         gate_enabled,
         maybe_gate,
     )
-    from eval.grounding.types import KIND_DOCTRINE, KIND_MEMORY, KIND_USER_MESSAGE
+    from eval.grounding.judge import EARLIER_MESSAGES_MAX, cut_earlier_message
+    from eval.grounding.types import (
+        KIND_DOCTRINE,
+        KIND_EARLIER_MESSAGE,
+        KIND_MEMORY,
+        KIND_USER_MESSAGE,
+    )
     from eval.grounding.types import Source as _GroundingSource
 
-    def _slugs_to_sources(slugs: list[str], user_text: str = "") -> list["_GroundingSource"]:
+    def _slugs_to_sources(
+        slugs: list[str], user_text: str = "", earlier: Sequence[_UserMessage] = (),
+        received: datetime | None = None,
+    ) -> list["_GroundingSource"]:
         # Doctrine/memory world (Stream 3): one doctrine source per principle
-        # (D1..Dn, tier 2), with the id the coach read in its <doctrine> block, and
+        # (D + digits, tier 2), with the id the coach read in its <doctrine> block, and
         # a user-memory source (M1, tier 1), built from what was stashed this turn,
         # plus the message being answered (M0, tier 1; owner decision O1,
         # 2026-12-24). The gate then enforces: a FACT about the user needs M1 or
@@ -93,18 +114,33 @@ try:
         # and escapes them. It is a parameter so that only the user's turns pass
         # it: /outreach also runs through _compose_turn_prompt, with a directive
         # the service wrote, and must never turn that into a source.
+        #
+        # ``earlier``: the user's other messages in this session, oldest first
+        # (`_take_message`; owner decision 2027-01-01). One source each, M11,
+        # M12, ..., same role as M0: facts about the user only. The coach never sees
+        # these ids. It cites M0 for anything the user said in the conversation, and
+        # the judge counts every message of the user for a fact, cited or not.
+        # ``received`` is when ``user_text`` came in: the judge reads the age of every
+        # earlier message from there.
         doctrine = _turn_doctrine.get()
         mt = _turn_memory_text.get()
         ut = user_text if gate_enabled() and user_text.strip() else ""
-        if doctrine or mt or ut:
+        before = earlier if gate_enabled() else ()
+        if doctrine or mt or ut or before:
             out: list["_GroundingSource"] = [
                 _GroundingSource(id=sid, tier=2, kind=KIND_DOCTRINE, text=text)
                 for sid, text in doctrine
             ]
             if mt:
                 out.append(_GroundingSource(id="M1", tier=1, kind=KIND_MEMORY, text=mt))
+            out += [
+                _GroundingSource(id=f"M{n}", tier=1, kind=KIND_EARLIER_MESSAGE,
+                                 text=m.text, sent_at=m.received)
+                for n, m in enumerate(before, 11)
+            ]
             if ut:
-                out.append(_GroundingSource(id="M0", tier=1, kind=KIND_USER_MESSAGE, text=ut))
+                out.append(_GroundingSource(id="M0", tier=1, kind=KIND_USER_MESSAGE,
+                                            text=ut, sent_at=received))
             return out
         # Legacy (flag-off / nothing above captured): single S1 from vault
         # chunk text, or text-less per-slug sources for fakes / no retrieval.
@@ -124,7 +160,10 @@ except Exception:  # noqa: BLE001 - never let eval-package issues break the serv
     def detect_validation_signals(user_text: str, **_kw) -> list:
         return []
 
-    def _slugs_to_sources(slugs: list[str], user_text: str = "") -> list:
+    def _slugs_to_sources(
+        slugs: list[str], user_text: str = "", earlier: Sequence[_UserMessage] = (),
+        received: datetime | None = None,
+    ) -> list:
         return []
 
 
@@ -168,6 +207,60 @@ app = FastAPI(title="painforwisdom-coach", lifespan=_lifespan)
 # Bearer token on every route except the liveness probes (agent/auth.py).
 app.add_middleware(BearerAuthMiddleware)
 _sessions = SessionMap()
+
+# The user's own messages since their last reset, oldest first, each with the time it was
+# received, as grounding sources for facts about them (owner decisions 2027-01-01). In
+# this process's memory only, like `_sessions`, and only with the gate on. The CLI's
+# session file is no substitute: it holds the composed prompts and the coach's words.
+# `_take_message` is the only one that adds. Bounded per user: each message is cut to what
+# the judge can get of it, and one more than the judge can get is kept, so that its
+# omission note stays true.
+_user_messages: dict[str, collections.deque[_UserMessage]] = {}
+_RESENT_WITHIN = timedelta(hours=6)
+
+
+def _take_message(user_id: str, text: str, received: datetime) -> tuple[_UserMessage, ...]:
+    """Keep the message of a turn and return the user's other messages, oldest first.
+
+    Called under the user's turn lock as the turn starts, so that the message stays
+    whatever becomes of the turn: a correction sent in one that fails counts later. A
+    reset takes the same lock, so it drops the message. A turn that gives up its wait for
+    the lock calls it too, and then it may be kept before an older one whose turn still
+    waits. So the order is that of ``received``, and what is returned can hold a message
+    newer than this one: the judge reads from its age that it is.
+
+    The same text again within _RESENT_WITHIN is the same message, sent again because the turn
+    failed: it says nothing the first one did not. It is kept once, as the newer of the two."""
+    if not gate_enabled() or not text.strip():
+        return ()
+    text = cut_earlier_message(text)
+    kept = _user_messages.get(user_id, ())
+    same = [m for m in kept if m.text == text and abs(received - m.received) <= _RESENT_WITHIN]
+    others = [m for m in kept if m not in same]
+    message = _UserMessage(text, max([received, *(m.received for m in same)]))
+    _user_messages[user_id] = collections.deque(
+        sorted([*others, message], key=lambda m: m.received), maxlen=EARLIER_MESSAGES_MAX + 1)
+    return tuple(others)
+
+
+def _store_session(user_id: str, sid: str) -> None:
+    """``sid`` is the session the user's next turn resumes. A turn keeps the id it
+    resumed, so another id is another session and only the newest message stays: the one
+    it was made with, or one sent after that. Without an id before, all messages are of
+    turns that failed since the last reset and stay. An outreach changes the id of the
+    same conversation: its fork holds the user's earlier messages too."""
+    before = _sessions.get(user_id)
+    kept = _user_messages.get(user_id)
+    if kept and before is not None and before != sid and not _outreach_fork.get():
+        _user_messages[user_id] = collections.deque([kept[-1]], maxlen=kept.maxlen)
+    _sessions.set(user_id, sid)
+
+
+def _drop_session(user_id: str) -> None:
+    _sessions.reset(user_id)
+    _user_messages.pop(user_id, None)
+
+
 log = logging.getLogger("coach.service")
 
 
@@ -1088,9 +1181,9 @@ async def _compose_turn_prompt(user_id: str, text: str) -> Tuple[str, list[str]]
     """
     parts = [f"<user_id>{user_id}</user_id>"]
     if gate_enabled():
-        # Doctrine + memory world: ground teaching on distilled doctrine (D1..Dn) and
+        # Doctrine + memory world: ground teaching on distilled doctrine (D ids) and
         # facts about the user ONLY on conversation-derived memory (M1) or the
-        # message being answered (M0, see _slugs_to_sources). The raw vault is
+        # user's messages of this session (see _slugs_to_sources). The raw vault is
         # never retrieved at coach-time here — it is only distillation input.
         # Slugs (doctrine principles) still feed the inbox + debug canary.
         # No doctrine, found or failed, is a normal turn: no block, no retry
@@ -1349,7 +1442,7 @@ async def _chat_with_agent(user_id: str, text: str) -> Tuple[str, list[str]]:
                 _sniff_session(client.receive_response(), captured), stats
             )
     if captured.get("sid"):
-        _sessions.set(user_id, captured["sid"])
+        _store_session(user_id, captured["sid"])
     # Inbox records the deterministic pre-retrieval plus any slugs the model
     # pulled itself via search_vault, deduped.
     return reply, _merge_sources(pre_slugs, tool_slugs)
@@ -1391,7 +1484,7 @@ async def _stream_agent(user_id: str, text: str) -> AsyncIterator:
         ):
             yield item
     if captured.get("sid"):
-        _sessions.set(user_id, captured["sid"])
+        _store_session(user_id, captured["sid"])
     perf_count("agent_roundtrips", counter.get("roundtrips", 0))
 
 
@@ -1433,6 +1526,7 @@ async def turn(t: Turn, background: BackgroundTasks) -> Reply:
     hit = check_message(t.text)
     if hit is not None:
         return Reply(reply=hit.canned_reply, crisis=True)
+    received = _now()
 
     # One turn of a user at a time (`_user_turns`). The wait for the lock has
     # its own bound; the turn's budget starts once it holds the lock.
@@ -1443,10 +1537,11 @@ async def turn(t: Turn, background: BackgroundTasks) -> Reply:
     except TimeoutError:
         log.error("turn of user %s waited %.0fs for the previous turn; giving up",
                   t.user_id, _lock_wait_s())
+        _take_message(t.user_id, t.text, received)
         return Reply(reply=conn_trouble_reply(t.language_code), crisis=False)
     deadline = asyncio.get_running_loop().time() + _stream_budget_s()
     try:
-        reply, memory_task = await _turn_locked(t, deadline)
+        reply, memory_task = await _turn_locked(t, deadline, received)
     finally:
         # Released once the session and the inbox entry are done (or the turn
         # failed); the memory write runs on without the lock.
@@ -1457,11 +1552,14 @@ async def turn(t: Turn, background: BackgroundTasks) -> Reply:
     return reply
 
 
-async def _turn_locked(t: Turn, deadline: float) -> Tuple[Reply, asyncio.Task | None]:
+async def _turn_locked(
+    t: Turn, deadline: float, received: datetime
+) -> Tuple[Reply, asyncio.Task | None]:
     """/turn once it holds its user's lock. Returns the reply and the detached
     memory write, if one was started."""
     is_test = t.channel == "test"
     thread_id = _grounding_thread(t.user_id)
+    earlier = _take_message(t.user_id, t.text, received)
     # Stream 2: match the incoming text against this thread's open validations
     # (questions the coach previously asked / reads it stated). Confirmations and
     # corrections are logged to the corpus and close their items. No-op when the
@@ -1537,7 +1635,7 @@ async def _turn_locked(t: Turn, deadline: float) -> Tuple[Reply, asyncio.Task | 
             with perf_step("gate_judge"):
                 reply_text = await _gate_and_guard(
                     reply_text,
-                    sources=_slugs_to_sources(sources, t.text),
+                    sources=_slugs_to_sources(sources, t.text, earlier, received),
                     user_id=t.user_id,
                     thread_id=thread_id,
                     language_code=t.language_code,
@@ -1616,6 +1714,7 @@ async def turn_stream(t: Turn) -> StreamingResponse:
             ch.emit(json.dumps({"done": True, "crisis": True}) + "\n")
             return
 
+        received = _now()
         # First line of every non-crisis turn, handed to the server before any
         # retrieval work starts, and before waiting for the user's previous turn.
         ch.emit(stage.start(STAGE_RETRIEVING))
@@ -1632,6 +1731,8 @@ async def turn_stream(t: Turn) -> StreamingResponse:
                 _yielding(t.user_id, "a turn of this user arrived"))
         finally:
             stage.waiting = False
+        if hold is None or hold is _GONE:
+            _take_message(t.user_id, t.text, received)
         if hold is None:  # the wait for the lock ran out
             _fail(ch, "budget_exceeded")
             return
@@ -1640,16 +1741,17 @@ async def turn_stream(t: Turn) -> StreamingResponse:
             return
         deadline = asyncio.get_running_loop().time() + _stream_budget_s()
         try:
-            await _locked(ch, deadline)
+            await _locked(ch, deadline, received)
         finally:
             # Released once the session and the inbox entry are done (or the
             # turn failed); the memory write runs on without the lock.
             hold.release()
 
-    async def _locked(ch: _LineChannel, deadline: float) -> None:
+    async def _locked(ch: _LineChannel, deadline: float, received: datetime) -> None:
         """The turn once it holds its user's lock."""
         is_test = t.channel == "test"
         thread_id = _grounding_thread(t.user_id)
+        earlier = _take_message(t.user_id, t.text, received)
         # Stream 2: incoming text vs this thread's open validations (see /turn).
         # R5: bookkeeping → run concurrently with generation, join before the gate.
         detect_task = None
@@ -1789,7 +1891,7 @@ async def turn_stream(t: Turn) -> StreamingResponse:
                 with perf_step("gate_judge"):
                     final_text = await _gate_and_guard(
                         final_text,
-                        sources=_slugs_to_sources(merged, t.text),
+                        sources=_slugs_to_sources(merged, t.text, earlier, received),
                         user_id=t.user_id,
                         thread_id=thread_id,
                         language_code=t.language_code,
@@ -1919,7 +2021,7 @@ async def _outreach_held(req: OutreachRequest, hold: _TurnHold, run: _OutreachRu
         if run.cancelled_by and _sessions.get(user_id) != session_before:
             _fork_threads.pop(_sessions.get(user_id) or "", None)
             if session_before is None:
-                _sessions.reset(user_id)
+                _sessions.reset(user_id)  # what the user wrote before it stays
             else:
                 _sessions.set(user_id, session_before)
         _end_outreach_run(user_id, run, hold)
@@ -1963,7 +2065,8 @@ async def _outreach_locked(req: OutreachRequest) -> Reply:
             raise HTTPException(status_code=503, detail="api unreachable; outreach skipped")
         reply_text = await _gate_and_guard(
             reply_text,
-            # No user_text: the directive is service text and quotes the coach.
+            # No user_text: the directive is service text and quotes the coach. No
+            # earlier messages either: a known limit, see docs/os/decisions.md.
             sources=_slugs_to_sources(sources),
             user_id=req.user_id,
             thread_id=_grounding_thread(req.user_id),
@@ -2010,7 +2113,7 @@ async def reset(t: ResetRequest) -> dict:
 
 async def _reset_now(user_id: str) -> None:
     _fork_threads.pop(_sessions.get(user_id) or "", None)
-    _sessions.reset(user_id)
+    _drop_session(user_id)
     await asyncio.to_thread(delete_user_memory, user_id)
 
 
