@@ -22,6 +22,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import yaml
 from langgraph.types import interrupt
 
+from pipeline.activity import decisions, inputs
 from pipeline.contracts import assert_inputs
 from pipeline.llm import call_llm
 from pipeline.runtime import (
@@ -189,6 +190,8 @@ _MAX_TOKENS = 16000
 
 _PLAN_PATTERN = re.compile(r"---kb-plan---\s*\n(.*?)\n---kb-plan---", re.DOTALL)
 _USAGE_KEYS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens", "cost_usd", "duration_s")
+_SKIP = "SKIP"  # plan action offered only in an activity run (pipeline/agents/activity-inputs.md)
+_RETRY_BLOCK = f"\n\nAfter the closing marker, end with the `{decisions.MARKER}` block again."
 _DISCARDED = "discarded"  # in plans.json, beside the sha256 keys: usage of the calls whose plan was thrown away
 
 
@@ -305,11 +308,21 @@ def _call_llm_for_plan(state: State, approval_history: List[Tuple[str, str]]) ->
     `---kb-plan---` markers), retry ONCE with a corrective user message.
     Sonnet sometimes drops the structured output on resume turns, especially
     when the prior turn's user message contains a rejected proposal.
+
+    In an activity run the result also carries the decision block, as ``decision``.
     """
+    activity = inputs.for_run(state)
     system_prompt = _build_system_prompt()
     user_msg = _user_message(state, approval_history=approval_history)
+    max_tokens = _MAX_TOKENS
+    if activity:
+        system_prompt += inputs.system_appendix()
+        user_msg += "\n" + inputs.render(activity)
+        max_tokens += decisions.BLOCK_TOKENS
     model = os.environ.get("PIPELINE_MODEL", DEEP_MODEL)
-    result = call_llm(model, system_prompt, user_msg, max_tokens=_MAX_TOKENS)
+    result = call_llm(model, system_prompt, user_msg, max_tokens=max_tokens)
+    if activity:
+        result["text"], result["decision"] = decisions.split(result["text"])
     try:
         plan = _parse_plan(result["text"], diag=result)
         return plan, result
@@ -325,7 +338,12 @@ def _call_llm_for_plan(state: State, approval_history: List[Tuple[str, str]]) ->
         else:
             print("[kb-curator] YAML parse error, retrying once with block-scalar guidance")
             retry_msg = user_msg + "\n\n" + _retry_prompt_for_yaml(result["text"], msg)
-        result2 = call_llm(model, system_prompt, retry_msg, max_tokens=_MAX_TOKENS)
+        if activity:
+            retry_msg += _RETRY_BLOCK
+        result2 = call_llm(model, system_prompt, retry_msg, max_tokens=max_tokens)
+        if activity:
+            result2["text"], block = decisions.split(result2["text"])
+            result2["decision"] = block or result["decision"]
         plan = _parse_plan(result2["text"], diag=result2)
         # Sum cost / tokens conservatively across both calls
         for k in _USAGE_KEYS:
@@ -357,8 +375,11 @@ def _write_plans(path: Path, plans: Dict[str, Any]) -> None:
     os.replace(tmp, path)
 
 
-def _plan_for(state: State, approval_history: List[Tuple[str, str]]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
-    """The plan for this history, and what its LLM call cost. Asks the LLM only the first time.
+def _plan_for(
+    state: State, approval_history: List[Tuple[str, str]]
+) -> Tuple[Dict[str, Any], Dict[str, Any], Optional[Dict[str, Any]]]:
+    """The plan for this history, what its LLM call cost, and its decision block (activity runs, None without one).
+    Asks the LLM only the first time.
 
     interrupt() replays the node from its top on every resume, and on a retry. A fresh call there could answer
     differently from the plan the user replied to, so the reply would be dropped or land on a proposal never shown.
@@ -367,15 +388,17 @@ def _plan_for(state: State, approval_history: List[Tuple[str, str]]) -> Tuple[Di
     key = _plan_key(approval_history)
     known = _read_plans(path).get(key)
     if known is not None:
-        return known["plan"], known["usage"]
+        return known["plan"], known["usage"], known.get("decision")  # a file from before activity runs has none
     plan, result = _call_llm_for_plan(state, approval_history)
     usage = {**{k: result.get(k, 0) for k in _USAGE_KEYS}, "llm_calls": result.get("llm_calls", 1)}
     if not isinstance(plan, dict):  # raises in the caller as before; nothing here to replay
-        return plan, usage
+        return plan, usage, None
     # The stored form from the start (YAML reads a date, JSON keeps a string): a replay must build the same proposal.
     plan = json.loads(json.dumps(plan, default=str))
-    _write_plans(path, {**_read_plans(path), key: {"plan": plan, "usage": usage}})
-    return plan, usage
+    block = result.get("decision")
+    kept = {"decision": block} if inputs.is_activity_run(state) else {}
+    _write_plans(path, {**_read_plans(path), key: {"plan": plan, "usage": usage, **kept}})
+    return plan, usage, block
 
 
 def _discard_plan(state: State, approval_history: List[Tuple[str, str]]) -> None:
@@ -565,6 +588,10 @@ def _interrupt_payload(plan: Dict[str, Any]) -> Dict[str, Any]:
             "raw_plan": plan}
 
 
+def _skip_reason(plan: Dict[str, Any], block: Optional[Dict[str, Any]]) -> str:
+    return decisions.one_line(plan.get("reason")) or decisions.one_line((block or {}).get("reason")) or decisions.NO_REASON
+
+
 def _call_metric(usage: Dict[str, Any], phase: str) -> Dict[str, Any]:
     return {**usage, "duration_s": round(usage["duration_s"], 2), "phase": phase}
 
@@ -578,11 +605,12 @@ def curate(state: State, ask: Callable[[Dict[str, Any]], Optional[str]]) -> Dict
     approval_history: List[Tuple[str, str]] = []
     metrics: List[Dict[str, Any]] = []
 
-    plan, usage = _plan_for(state, approval_history)
+    activity = inputs.for_run(state)
+    plan, usage, block = _plan_for(state, approval_history)
     metrics.append(_call_metric(usage, "initial"))
 
     # Any action but PROCEED asks: an unknown one (ALREADY_PROCESSED) must not crash a run that a retry would repeat.
-    while plan.get("action") != "PROCEED":
+    while plan.get("action") != "PROCEED" and not (activity and plan.get("action") == _SKIP):
         payload = _interrupt_payload(plan)
         proposal_msg = payload["proposal"]
         print(f"[kb-curator] suspending for approval:\n{proposal_msg}")
@@ -591,14 +619,24 @@ def curate(state: State, ask: Callable[[Dict[str, Any]], Optional[str]]) -> Dict
         reply = (reply or "").strip()
         print(f"[kb-curator] resumed with reply: {reply!r}")
         approval_history.append((proposal_msg, reply))
-        plan, usage = _plan_for(state, approval_history)
+        plan, usage, answer = _plan_for(state, approval_history)
+        block = answer or block  # a reply to an approval may leave the block out: what the stage said before stands
         metrics.append(_call_metric(usage, f"resume_{len(approval_history)}"))
 
-    try:
-        out = _apply_proceed(state, plan)
-    except Exception:
-        _discard_plan(state, approval_history)
-        raise
+    skipped: Dict[str, Any] = {}
+    if plan["action"] == _SKIP:
+        reason = _skip_reason(plan, block)
+        skipped = {"skipped": True, "reason": reason}
+        out: Dict[str, Any] = {"vault_skipped": True, "vault_skip_reason": reason}
+    else:
+        try:
+            out = _apply_proceed(state, plan)
+        except Exception:
+            _discard_plan(state, approval_history)
+            raise
+    if activity:
+        decisions.record(state["run_dir"], "kb_curator", decisions.CONTENT["kb_curator"], block, activity,
+                         decision="skip" if skipped else "use", reason=skipped.get("reason"))
     duration = time.time() - t0
 
     metrics += [_call_metric(usage, "discarded") for usage in _read_plans(_plans_path(state)).get(_DISCARDED, [])]
@@ -611,10 +649,12 @@ def curate(state: State, ask: Callable[[Dict[str, Any]], Optional[str]]) -> Dict
         approvals=len(approval_history),
         total_cost_usd=round(total_cost, 6),
         per_call=metrics,
+        **skipped,
     )
     print(
         f"[kb-curator] done {duration:.1f}s calls={len(metrics)} "
-        f"approvals={len(approval_history)} entry={out['vault_entry_slug']}"
+        f"approvals={len(approval_history)} "
+        + (f"skipped ({skipped['reason']})" if skipped else f"entry={out['vault_entry_slug']}")
     )
     return out
 

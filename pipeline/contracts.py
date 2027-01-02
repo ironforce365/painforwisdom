@@ -45,6 +45,12 @@ NODE_INPUTS: Dict[str, List[str]] = {
     "validator":        [],
 }
 
+# In an activity run these stages read inputs.json; there may be no transcript (spec 2027-01-01-activity-source 3.1).
+ACTIVITY_NODE_INPUTS: Dict[str, List[str]] = {
+    "extract":          ["activity_inputs_path", "run_dir"],
+    "writer":           ["extraction_report", "activity_inputs_path", "video_date", "run_dir"],
+}
+
 
 def assert_inputs(node_name: str, state: Mapping[str, object]) -> None:
     """Raise InputContractError if any required field for `node_name` is
@@ -52,6 +58,9 @@ def assert_inputs(node_name: str, state: Mapping[str, object]) -> None:
     """
     if node_name not in NODE_INPUTS:
         raise KeyError(f"unknown node {node_name!r}; add it to NODE_INPUTS")
-    missing = [k for k in NODE_INPUTS[node_name] if not state.get(k)]
+    required = NODE_INPUTS[node_name]
+    if state.get("activity_selection_path"):
+        required = ACTIVITY_NODE_INPUTS.get(node_name, required)
+    missing = [k for k in required if not state.get(k)]
     if missing:
         raise InputContractError(node=node_name, missing=missing)

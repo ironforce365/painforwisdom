@@ -11,12 +11,14 @@ can accept that kept output (``python -m pipeline.post_override``); a retry of t
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import time
 from pathlib import Path
 from typing import Any, Dict
 
+from pipeline.activity import decisions, inputs
 from pipeline.blog_context import get_backend
 from pipeline.contracts import assert_inputs
 from pipeline.llm import call_llm
@@ -33,6 +35,8 @@ from pipeline.publish.post_text import SHAPE_LINE, post_excerpt, split_post
 
 
 DECLINE_MARKER = "WRITER_DECLINED:"
+MAX_TOKENS = 3000
+REJECTED_DECISION = "rejected_decision.json"  # activity run: the decision block of rejected_output.md
 
 # Post shapes (queue item 113): the writer picks one from the material.
 POST_SHAPES = ("story", "reflection", "lesson", "technical")
@@ -307,7 +311,12 @@ def node_writer(state: State) -> Dict[str, Any]:
     if accepted is not None:
         return _accepted_post(state, accepted, t0)
 
+    activity = inputs.for_run(state)
     system_prompt = _build_system_prompt()
+    max_tokens = MAX_TOKENS
+    if activity:
+        system_prompt += inputs.system_appendix()
+        max_tokens += decisions.BLOCK_TOKENS
     date_mmddyy = _yyyymmdd_to_mmddyy(state.get("video_date", ""))
     cross_post_context = _build_cross_post_context(
         list(state.get("themes_attached") or state.get("themes") or [])
@@ -325,14 +334,20 @@ def node_writer(state: State) -> Dict[str, Any]:
     sections.append(state.get("extraction_report", ""))
     sections.append("```")
     sections.append("")
-    sections.append("## RAW TRANSCRIPT (for sensory detail and authentic phrasing)")
-    sections.append("```")
-    sections.append(state.get("transcript_text", ""))
-    sections.append("```")
+    if activity:
+        sections.append(inputs.render(activity))
+    else:
+        sections.append("## RAW TRANSCRIPT (for sensory detail and authentic phrasing)")
+        sections.append("```")
+        sections.append(state.get("transcript_text", ""))
+        sections.append("```")
     user_msg = "\n".join(sections)
     model = os.environ.get("PIPELINE_MODEL", DEFAULT_MODEL)
-    result = call_llm(model, system_prompt, user_msg, max_tokens=3000)
+    result = call_llm(model, system_prompt, user_msg, max_tokens=max_tokens)
     text = result["text"]
+    block = None
+    if activity:
+        text, block = decisions.split(text)
     out_dir = run_dir / "painforwisdom-writer"
     out_dir.mkdir(parents=True, exist_ok=True)
     usage = {
@@ -347,9 +362,16 @@ def node_writer(state: State) -> Dict[str, Any]:
     declined = _parse_decline(text)
     if declined:
         reason, needed = declined
+        skipped: Dict[str, Any] = {}
+        if activity:
+            if reason == decisions.NO_REASON and block:
+                reason = decisions.one_line(block.get("reason")) or reason
+            decisions.record(run_dir, "writer", decisions.CONTENT["writer"], block, activity,
+                             decision="skip", reason=reason)
+            skipped = {"skipped": True}
         (out_dir / "DECLINED.md").write_text(text.strip() + "\n")
         append_metric(run_telemetry_path(state["run_dir"]), "writer",
-                      duration_s=round(time.time() - t0, 2), **usage, declined=True, reason=reason)
+                      duration_s=round(time.time() - t0, 2), **usage, declined=True, reason=reason, **skipped)
         print(f"[writer] declined: {reason}")
         return {"writer_declined": True, "writer_decline_reason": reason, "writer_decline_needed": needed}
 
@@ -358,11 +380,16 @@ def node_writer(state: State) -> Dict[str, Any]:
     except WriterOutputError as exc:
         rejected = out_dir / "rejected_output.md"
         rejected.write_text(text.strip() + "\n")
+        if activity:  # an operator may still accept this output (pipeline.post_override): its decision goes with it
+            inputs.write_json(out_dir / REJECTED_DECISION, block)
         append_metric(run_telemetry_path(state["run_dir"]), "writer",
                       duration_s=round(time.time() - t0, 2), **usage, rejected=str(exc))
         raise WriterOutputError(f"{exc} Raw output: {rejected}") from None
 
-    return _post_result(state, out_dir, text, shape, word_count, t0, usage)
+    out = _post_result(state, out_dir, text, shape, word_count, t0, usage)
+    if activity:
+        decisions.record(run_dir, "writer", decisions.CONTENT["writer"], block, activity, decision="use")
+    return out
 
 
 def _accepted_post(state: State, text: str, t0: float) -> Dict[str, Any]:
@@ -374,8 +401,21 @@ def _accepted_post(state: State, text: str, t0: float) -> Dict[str, Any]:
         raise WriterOutputError(f"writer: the accepted output contains a {LINK_MARKER}...]] marker. Retry the writer.")
     shape, word_count = _check_shape_and_length(text)
     out_dir = Path(state["run_dir"]) / "painforwisdom-writer"
-    return _post_result(state, out_dir, text, shape, word_count, t0,
-                        {"non_post_override": post_override.RECORD, "overridden": record.get("detector_reason")})
+    out = _post_result(state, out_dir, text, shape, word_count, t0,
+                       {"non_post_override": post_override.RECORD, "overridden": record.get("detector_reason")})
+    activity = inputs.for_run(state)
+    if activity:
+        decisions.record(state["run_dir"], "writer", decisions.CONTENT["writer"],
+                         _rejected_decision(out_dir / REJECTED_DECISION), activity, decision="use")
+    return out
+
+
+def _rejected_decision(path: Path) -> Dict[str, Any] | None:
+    try:
+        block = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return block if isinstance(block, dict) else None
 
 
 def _post_result(state: State, out_dir: Path, text: str, shape: str, word_count: int, t0: float,

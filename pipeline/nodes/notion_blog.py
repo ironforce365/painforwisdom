@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict
 
+from pipeline.activity.inputs import is_activity_run
 from pipeline.contracts import assert_inputs
 from pipeline.notion_client import (
     create_blog_page,
@@ -40,6 +41,9 @@ def _strip_title_line(body: str) -> str:
 def node_notion_blog(state: State) -> Dict[str, Any]:
     if state.get("writer_declined"):
         print("[notion-blog] skipped (writer declined)")
+        if is_activity_run(state):
+            append_metric(run_telemetry_path(state["run_dir"]), "notion-blog", duration_s=0.0, skipped=True,
+                          reason=state.get("writer_decline_reason", ""))
         return {}
     assert_inputs("notion_blog", state)
     t0 = time.time()

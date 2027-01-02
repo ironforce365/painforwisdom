@@ -27,6 +27,7 @@ try:
 except ImportError:  # pragma: no cover
     trafilatura = None  # type: ignore
 
+from pipeline.activity import decisions, inputs
 from pipeline.banned_sources import banned_reason
 from pipeline.contracts import assert_inputs
 from pipeline.llm import call_llm
@@ -90,6 +91,10 @@ Rules:
 - If an entire angle yields no verifiable references, skip the angle. Do not pad.
 """
 
+
+MAX_TOKENS = 8000
+SKIP_MARKER = "RESEARCH_SKIPPED:"  # offered only in an activity run (pipeline/agents/activity-inputs.md)
+NO_TERMS = "private names could not be listed"
 
 _CSV_FENCE = re.compile(r"```csv\s*\n(.*?)```", re.DOTALL)
 
@@ -283,9 +288,33 @@ def _verify_rows(
     return kept, dropped
 
 
+def _hidden(activity: Dict[str, Any], terms: List[str]) -> List[str]:
+    """What must not reach a search engine: ``terms``, the activity's title and day, and the window labels."""
+    labels = [w["label"] for w in activity["selection"]["windows"]]
+    return [activity["activity"]["title"], activity["activity"]["date"], *labels, *terms]
+
+
+def _skip(state: State, t0: float, reason: str, **usage: Any) -> Dict[str, Any]:
+    append_metric(run_telemetry_path(state["run_dir"]), "research", duration_s=round(time.time() - t0, 2),
+                  **usage, skipped=True, reason=reason)
+    print(f"[research] skipped ({reason})")
+    return {"research_skipped": True, "research_skip_reason": reason}
+
+
 def node_research(state: State) -> Dict[str, Any]:
-    assert_inputs("research", state)
     t0 = time.time()
+    activity = inputs.for_run(state)
+    terms: List[str] = []
+    if activity:  # before assert_inputs: a skipped vault entry leaves no slug
+        listed = decisions.private_terms(state["run_dir"])
+        reason = state.get("vault_skip_reason") or decisions.NO_REASON if state.get("vault_skipped") else None
+        if reason is None and listed is None:
+            reason = NO_TERMS
+        if reason is not None:
+            decisions.record_skip(state["run_dir"], "research", decisions.CONTENT["research"], reason, activity)
+            return _skip(state, t0, reason)
+        terms = _hidden(activity, listed or [])
+    assert_inputs("research", state)
     print("[research] start")
 
     system_prompt = _build_system_prompt()
@@ -301,18 +330,46 @@ def node_research(state: State) -> Dict[str, Any]:
         + "Identify 2-4 research angles, then web_search to verify references "
         f"before producing the CSV block.\n"
     )
+    max_tokens = MAX_TOKENS
+    if activity:
+        # The whole message, not only the report: the research index and the slug carry names and days too.
+        system_prompt += inputs.system_appendix()
+        user_msg = f"{inputs.hide(user_msg, terms)}\n{inputs.render(activity, redact=terms)}"
+        max_tokens += decisions.BLOCK_TOKENS
     model = os.environ.get("PIPELINE_MODEL", DEFAULT_MODEL)
-    result = call_llm(model, system_prompt, user_msg, max_tokens=8000, web_search=True)
+    result = call_llm(model, system_prompt, user_msg, max_tokens=max_tokens, web_search=True)
     text = result["text"]
+    block = None
+    if activity:
+        text, block = decisions.split(text)
     # provider_stop_reason/continuations come from call_llm's litellm path only (pause_turn handling).
     print(f"[research] llm stop={result.get('provider_stop_reason', result.get('stop_reason'))} "
           f"continuations={result.get('continuations', 0)} "
           f"web_search_requests={result.get('web_search_requests', '?')} "
           f"call={result.get('duration_s', 0.0):.1f}s")
 
+    usage = {
+        "model": result["model"],
+        "input_tokens": result["input_tokens"],
+        "output_tokens": result["output_tokens"],
+        "cache_read_tokens": result["cache_read_tokens"],
+        "cache_creation_tokens": result["cache_creation_tokens"],
+        "cost_usd": round(result["cost_usd"], 6),
+    }
+    declined = decisions.skip_line(text, SKIP_MARKER) if activity else None
+    if activity and declined is not None:
+        if declined == decisions.NO_REASON and block:
+            declined = decisions.one_line(block.get("reason")) or declined
+        decisions.record(state["run_dir"], "research", decisions.CONTENT["research"], block, activity,
+                         decision="skip", reason=declined)
+        return _skip(state, t0, declined, **usage)
+
     rows = _parse_csv(text)
     if not rows:
         raise RuntimeError("research: no CSV rows parsed from model output:\n" + text[:600])
+    if activity:  # the model saw the slug without its day and names
+        for r in rows:
+            r["Vault Entry"] = state.get("vault_entry_slug", "")
 
     # Phase 3b — full reachability check: HEAD→GET→trafilatura→paywall + banned.
     # Mutates rows in-place: Reachable / Reachability Reason filled when missing.
@@ -344,12 +401,7 @@ def node_research(state: State) -> Dict[str, Any]:
         run_telemetry_path(state["run_dir"]),
         "research",
         duration_s=round(duration, 2),
-        model=result["model"],
-        input_tokens=result["input_tokens"],
-        output_tokens=result["output_tokens"],
-        cache_read_tokens=result["cache_read_tokens"],
-        cache_creation_tokens=result["cache_creation_tokens"],
-        cost_usd=round(result["cost_usd"], 6),
+        **usage,
         rows_count=len(rows),
         urls_dropped_unreachable=urls_dropped_unreachable,
     )
@@ -357,6 +409,8 @@ def node_research(state: State) -> Dict[str, Any]:
         f"[research] done {duration:.1f}s rows={len(rows)} "
         f"unreachable={urls_dropped_unreachable}"
     )
+    if activity:
+        decisions.record(run_dir, "research", decisions.CONTENT["research"], block, activity, decision="use")
     return {
         "research_csv_path": str(csv_path),
         "research_count": len(rows),

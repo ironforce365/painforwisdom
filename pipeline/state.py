@@ -17,6 +17,10 @@ class State(TypedDict, total=False):
     video_date: str
     language: str  # code spoken in the video, e.g. en
 
+    # Activity run (spec 2027-01-01-activity-source): set exactly when the run starts from, or has, an activity
+    activity_selection_path: str  # set before any node runs
+    activity_inputs_path: str  # inputs.json, everything a stage may use
+
     # Stage 1 — transcribe
     transcript_path: str
     transcript_text: str
@@ -40,6 +44,8 @@ class State(TypedDict, total=False):
     themes_attached: List[str]
     frameworks_attached: List[str]
     pending_approval: Optional[Dict[str, Any]]  # {"kind": "theme"|"framework", "name": ..., "reason": ...}
+    vault_skipped: bool  # activity run: nothing worth an entry, no vault_entry_* keys are set
+    vault_skip_reason: str
 
     # Stage 4a — writer
     blog_post_path: str
@@ -55,6 +61,8 @@ class State(TypedDict, total=False):
     # Stage 4b — research
     research_csv_path: str
     research_count: int
+    research_skipped: bool  # activity run: no CSV, no Notion research pages
+    research_skip_reason: str
 
     # Stage 4c — extract_image (parallel branch from extract)
     featured_image_path: str
@@ -68,6 +76,7 @@ class State(TypedDict, total=False):
     youtube_url: str
     youtube_skipped: bool
     youtube_skip_reason: str
+    short_video_path: str  # activity run: the file to upload, in place of video_path
 
     # Stage 5a — notion-blog
     notion_blog_url: str

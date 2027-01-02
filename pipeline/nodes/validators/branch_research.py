@@ -10,12 +10,15 @@ import io
 from pathlib import Path
 from typing import Any, Dict, List
 
-from pipeline.nodes.validators.shared import check, verdict_from
+from pipeline.activity.inputs import is_activity_run
+from pipeline.nodes.validators.shared import check, skip_check, verdict_from
 from pipeline.state import State
 
 
 def _audit(state: State) -> List[Dict[str, Any]]:
     findings: List[Dict[str, Any]] = []
+    if is_activity_run(state) and state.get("research_skipped"):
+        return [skip_check("research done or skipped with a reason", state.get("research_skip_reason"))]
 
     rcp = state.get("research_csv_path", "")
     findings.append(check("research_report.csv exists", bool(rcp) and Path(rcp).is_file(), str(rcp)))

@@ -6,6 +6,7 @@ import pytest
 from pipeline.runtime import PROJECT_ROOT, load_agent_prompt
 
 STAGE_PROMPTS = [
+    "activity-inputs.md",  # appended to a stage's prompt in an activity run
     "coaching-thought-extractor.md",
     "kb-curator.md",
     "painforwisdom-writer.md",
