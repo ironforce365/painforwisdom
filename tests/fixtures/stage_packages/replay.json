@@ -1,0 +1,117 @@
+{
+ "out": {
+  "youtube_skipped": true,
+  "youtube_skip_reason": "manual"
+ },
+ "package": {
+  "schema": 1,
+  "target": "youtube",
+  "mode": "manual",
+  "status": "pending",
+  "fields": {
+   "title": "mine",
+   "description": "start anyway Suffix.",
+   "tags": [
+    "painforwisdom",
+    "hills"
+   ],
+   "privacy_status": "private",
+   "kind": "short",
+   "recording_date": "2026-02-03",
+   "location": "9.99, 9.99",
+   "publish_at": "",
+   "audio_language": "en",
+   "text_language": "en"
+  },
+  "field_specs": {
+   "title": {
+    "type": "string",
+    "label": "Title",
+    "max": 100,
+    "options": null,
+    "required": true
+   },
+   "description": {
+    "type": "text",
+    "label": "Description",
+    "max": 5000,
+    "options": null,
+    "required": false
+   },
+   "tags": {
+    "type": "tags",
+    "label": "Tags",
+    "max": 500,
+    "options": null,
+    "required": false
+   },
+   "privacy_status": {
+    "type": "enum",
+    "label": "Privacy",
+    "max": null,
+    "options": [
+     "private",
+     "unlisted",
+     "public"
+    ],
+    "required": false
+   },
+   "kind": {
+    "type": "enum",
+    "label": "Kind",
+    "max": null,
+    "options": [
+     "short",
+     "video"
+    ],
+    "required": false
+   },
+   "recording_date": {
+    "type": "date",
+    "label": "Recording date",
+    "max": null,
+    "options": null,
+    "required": false
+   },
+   "location": {
+    "type": "string",
+    "label": "Video location (latitude, longitude). YouTube ignores it: set it in Studio",
+    "max": 40,
+    "options": null,
+    "required": false
+   },
+   "publish_at": {
+    "type": "datetime",
+    "label": "Publish on (empty: when you click Publish). Private until then, public after",
+    "max": 16,
+    "options": null,
+    "required": false
+   },
+   "audio_language": {
+    "type": "string",
+    "label": "Video language (code, e.g. en)",
+    "max": 35,
+    "options": null,
+    "required": false
+   },
+   "text_language": {
+    "type": "string",
+    "label": "Title and description language (code, e.g. en)",
+    "max": 35,
+    "options": null,
+    "required": false
+   }
+  },
+  "readonly": {
+   "duration_s": 42.0
+  },
+  "assets": [
+   {
+    "role": "video",
+    "path": "<TMP>/v.mp4"
+   }
+  ],
+  "result": null,
+  "error": null
+ }
+}

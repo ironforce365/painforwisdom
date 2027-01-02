@@ -1,7 +1,9 @@
 """YouTube upload: builds the C9 package from ``metadata.json`` and C10, then follows the mode table
 (spec 2026-11-03-console-operability §1.3, §7.3).
 
-Skips without a package on ``validator_verdict == "FAIL"`` or a missing video.
+Skips without a package on ``validator_verdict == "FAIL"`` or a missing video. In an activity run the video is the
+``short.mp4`` of ``youtube_metadata``, never ``video_path``, and nothing is uploaded from here
+(spec 2027-01-01-activity-source 5.3).
 """
 from __future__ import annotations
 
@@ -11,9 +13,12 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from pipeline import video_preview
+from pipeline.activity.decisions import NO_REASON
+from pipeline.activity.inputs import is_activity_run
+from pipeline.activity.short import package_mode
 from pipeline.contracts import assert_inputs
 from pipeline.image_extractor import get_duration_seconds
-from pipeline.nodes.youtube_metadata import skip_reason
+from pipeline.nodes.youtube_metadata import drop_stale, skip_reason
 from pipeline.publish import package as publish_package
 from pipeline.publish import run_target, specs, video_meta
 from pipeline.publishing_config import current_profile, load, run_language
@@ -45,6 +50,16 @@ def _start_preview(run_dir: Path, video: Path) -> None:
         print(f"[youtube-upload] preview copy not started: {type(exc).__name__}: {exc}")
 
 
+def _activity_skip_reason(state: State) -> Optional[str]:
+    """Why an activity run has no Short. The raw video is no way out: a skipped Short stays skipped."""
+    if state.get("validator_verdict") == "FAIL":
+        return "validator FAIL"
+    if state.get("youtube_skipped"):
+        return state.get("youtube_skip_reason") or NO_REASON
+    made = state.get("short_video_path", "")
+    return None if made and Path(made).is_file() else "the Short's file is not there"
+
+
 def _read_metadata(state: State) -> Dict[str, Any]:
     path = Path(state.get("youtube_metadata_path") or "")
     return json.loads(path.read_text()) if path.is_file() else {"warning": "no metadata.json"}
@@ -59,11 +74,14 @@ def node_youtube_upload(state: State) -> Dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True)
     telemetry = run_telemetry_path(state["run_dir"])
 
-    reason = skip_reason(state)
+    activity = is_activity_run(state)
+    reason = _activity_skip_reason(state) if activity else skip_reason(state)
     if reason:
+        if activity:
+            drop_stale(run_dir)
         _write_marker(out_dir, "SKIPPED.md", f"YouTube upload skipped: {reason}.\n")
         append_metric(telemetry, "youtube-upload", duration_s=round(time.time() - t0, 2), skipped=True, reason=reason)
-        print(f"[youtube-upload] skipped ({reason})")
+        print(f"[youtube-upload] skipped ({'see the decision record' if activity else reason})")
         return {"youtube_skipped": True, "youtube_skip_reason": reason}
 
     # A retry or resume replays the node: never upload twice.
@@ -78,14 +96,14 @@ def node_youtube_upload(state: State) -> Dict[str, Any]:
         return {"youtube_skipped": True, "youtube_skip_reason": "publishing"}
 
     config = load(current_profile())["youtube"]
-    mode = publish_package.replay_mode(existing, config["mode"])
+    mode = package_mode(config["mode"]) if activity else publish_package.replay_mode(existing, config["mode"])
     metadata = _read_metadata(state)
     title, tags = metadata.get("title", ""), metadata.get("tags", [])
 
     if mode != "off":
-        video = Path(state["video_path"])
+        video = Path(state["short_video_path"] if activity else state["video_path"])
         warning = metadata.get("warning")
-        publish_package.write(run_dir, publish_package.kept_on_replay(existing, publish_package.new_package(
+        package = publish_package.kept_on_replay(existing, publish_package.new_package(
             "youtube",
             mode,
             {
@@ -99,7 +117,10 @@ def node_youtube_upload(state: State) -> Dict[str, Any]:
             FIELD_SPECS,
             readonly={"duration_s": _duration_s(video), **({"warning": warning} if warning else {})},
             assets=[{"role": "video", "path": str(video)}],
-        )))
+        ))
+        if activity:  # also over what an earlier attempt left: where and when stays out of anything published
+            package = {**package, "mode": mode, "fields": {**package["fields"], "recording_date": "", "location": ""}}
+        publish_package.write(run_dir, package)
         _start_preview(run_dir, video)
 
     if mode != "auto":
@@ -107,7 +128,8 @@ def node_youtube_upload(state: State) -> Dict[str, Any]:
         duration = time.time() - t0
         append_metric(telemetry, "youtube-upload", duration_s=round(duration, 2), skipped=True, reason=mode,
                       title=title, tag_count=len(tags))
-        print(f"[youtube-upload] {mode} {duration:.1f}s title={title!r}")
+        # a title made from a recorded activity can hold a place
+        print(f"[youtube-upload] {mode} {duration:.1f}s" + ("" if activity else f" title={title!r}"))
         return {"youtube_skipped": True, "youtube_skip_reason": mode}
 
     # Any error lands in the package and never raises into the graph.

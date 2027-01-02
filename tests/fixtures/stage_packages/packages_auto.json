@@ -1,0 +1,349 @@
+{
+ "upload": {
+  "youtube_video_id": "7",
+  "youtube_url": "https://example.invalid/youtube",
+  "youtube_skipped": false
+ },
+ "post": {
+  "wordpress_post_id": 7,
+  "wordpress_url": "https://example.invalid/wordpress",
+  "wordpress_skipped": false,
+  "wordpress_bundle_path": "<TMP>/processed/run/langgraph/wordpress-draft"
+ },
+ "published": [
+  "youtube",
+  "blog",
+  "wordpress"
+ ],
+ "rows": [
+  {
+   "stage": "youtube-metadata",
+   "model": "claude-sonnet-5-5",
+   "input_tokens": 1,
+   "output_tokens": 1,
+   "cache_read_tokens": 0,
+   "cache_creation_tokens": 0,
+   "cost_usd": 0.01,
+   "llm_calls": 1,
+   "title": "keep walking",
+   "tag_count": 2,
+   "stop_reason": "stop"
+  },
+  {
+   "stage": "youtube-upload",
+   "video_id": "7",
+   "url": "https://example.invalid/youtube",
+   "title": "keep walking",
+   "tag_count": 2
+  },
+  {
+   "stage": "wordpress-draft",
+   "post_id": 7,
+   "url": "https://example.invalid/wordpress",
+   "tag_count": 3,
+   "has_image": true
+  }
+ ],
+ "packages": {
+  "wordpress": {
+   "schema": 1,
+   "target": "wordpress",
+   "mode": "auto",
+   "status": "published",
+   "fields": {
+    "title": "keep walking",
+    "body": "**Shape:** reflection\n\n*02/03/26*\n\nI kept walking.\n\n**Excerpt:** I kept walking.",
+    "excerpt": "I kept walking.",
+    "tags": [
+     "painforwisdom",
+     "d",
+     "starting anyway"
+    ],
+    "categories": [
+     "c"
+    ],
+    "status": "draft",
+    "youtube_url": ""
+   },
+   "field_specs": {
+    "title": {
+     "type": "string",
+     "label": "Title",
+     "max": 200,
+     "options": null,
+     "required": true
+    },
+    "body": {
+     "type": "markdown",
+     "label": "Body",
+     "max": null,
+     "options": null,
+     "required": true
+    },
+    "excerpt": {
+     "type": "text",
+     "label": "Excerpt",
+     "max": 300,
+     "options": null,
+     "required": false
+    },
+    "tags": {
+     "type": "tags",
+     "label": "Tags",
+     "max": null,
+     "options": null,
+     "required": false
+    },
+    "categories": {
+     "type": "tags",
+     "label": "Categories",
+     "max": null,
+     "options": null,
+     "required": false
+    },
+    "status": {
+     "type": "enum",
+     "label": "Status",
+     "max": null,
+     "options": [
+      "draft",
+      "publish"
+     ],
+     "required": false
+    },
+    "youtube_url": {
+     "type": "url",
+     "label": "YouTube URL",
+     "max": null,
+     "options": null,
+     "required": false
+    }
+   },
+   "readonly": {
+    "date_mmddyy": "02/03/26",
+    "notion_blog_url": "",
+    "notion_blog_page_id": ""
+   },
+   "assets": [
+    {
+     "role": "featured_image",
+     "path": "<TMP>/processed/run/langgraph/wordpress-draft/featured.jpg"
+    }
+   ],
+   "result": {
+    "id": "7",
+    "url": "https://example.invalid/wordpress"
+   },
+   "error": null
+  },
+  "youtube": {
+   "schema": 1,
+   "target": "youtube",
+   "mode": "auto",
+   "status": "published",
+   "fields": {
+    "title": "keep walking",
+    "description": "start anyway Suffix.",
+    "tags": [
+     "painforwisdom",
+     "hills"
+    ],
+    "privacy_status": "private",
+    "kind": "short",
+    "recording_date": "2026-02-03",
+    "location": "1.23, 4.56",
+    "publish_at": "",
+    "audio_language": "en",
+    "text_language": "en"
+   },
+   "field_specs": {
+    "title": {
+     "type": "string",
+     "label": "Title",
+     "max": 100,
+     "options": null,
+     "required": true
+    },
+    "description": {
+     "type": "text",
+     "label": "Description",
+     "max": 5000,
+     "options": null,
+     "required": false
+    },
+    "tags": {
+     "type": "tags",
+     "label": "Tags",
+     "max": 500,
+     "options": null,
+     "required": false
+    },
+    "privacy_status": {
+     "type": "enum",
+     "label": "Privacy",
+     "max": null,
+     "options": [
+      "private",
+      "unlisted",
+      "public"
+     ],
+     "required": false
+    },
+    "kind": {
+     "type": "enum",
+     "label": "Kind",
+     "max": null,
+     "options": [
+      "short",
+      "video"
+     ],
+     "required": false
+    },
+    "recording_date": {
+     "type": "date",
+     "label": "Recording date",
+     "max": null,
+     "options": null,
+     "required": false
+    },
+    "location": {
+     "type": "string",
+     "label": "Video location (latitude, longitude). YouTube ignores it: set it in Studio",
+     "max": 40,
+     "options": null,
+     "required": false
+    },
+    "publish_at": {
+     "type": "datetime",
+     "label": "Publish on (empty: when you click Publish). Private until then, public after",
+     "max": 16,
+     "options": null,
+     "required": false
+    },
+    "audio_language": {
+     "type": "string",
+     "label": "Video language (code, e.g. en)",
+     "max": 35,
+     "options": null,
+     "required": false
+    },
+    "text_language": {
+     "type": "string",
+     "label": "Title and description language (code, e.g. en)",
+     "max": 35,
+     "options": null,
+     "required": false
+    }
+   },
+   "readonly": {
+    "duration_s": 42.0
+   },
+   "assets": [
+    {
+     "role": "video",
+     "path": "<TMP>/v.mp4"
+    }
+   ],
+   "result": {
+    "id": "7",
+    "url": "https://example.invalid/youtube"
+   },
+   "error": null
+  },
+  "blog": {
+   "schema": 1,
+   "target": "blog",
+   "mode": "auto",
+   "status": "published",
+   "fields": {
+    "title": "keep walking",
+    "slug": "keep-walking",
+    "date": "2026-02-03",
+    "body": "I kept walking.\n",
+    "excerpt": "I kept walking.",
+    "tags": [
+     "painforwisdom",
+     "starting anyway"
+    ],
+    "youtube_url": ""
+   },
+   "field_specs": {
+    "title": {
+     "type": "string",
+     "label": "Title",
+     "max": 200,
+     "options": null,
+     "required": true
+    },
+    "slug": {
+     "type": "string",
+     "label": "Slug (lowercase words joined by -)",
+     "max": 100,
+     "options": null,
+     "required": true
+    },
+    "date": {
+     "type": "date",
+     "label": "Post date (YYYY-MM-DD)",
+     "max": 10,
+     "options": null,
+     "required": true
+    },
+    "body": {
+     "type": "markdown",
+     "label": "Body",
+     "max": null,
+     "options": null,
+     "required": true
+    },
+    "excerpt": {
+     "type": "text",
+     "label": "Excerpt",
+     "max": 300,
+     "options": null,
+     "required": false
+    },
+    "tags": {
+     "type": "tags",
+     "label": "Tags",
+     "max": null,
+     "options": null,
+     "required": false
+    },
+    "youtube_url": {
+     "type": "url",
+     "label": "YouTube URL",
+     "max": null,
+     "options": null,
+     "required": false
+    }
+   },
+   "readonly": {
+    "notion_blog_page_id": ""
+   },
+   "assets": [
+    {
+     "role": "featured_image",
+     "path": "<TMP>/processed/run/langgraph/wordpress-draft/featured.jpg"
+    }
+   ],
+   "result": {
+    "id": "7",
+    "url": "https://example.invalid/blog"
+   },
+   "error": null
+  }
+ },
+ "files": {
+  "youtube-upload": {
+   "metadata.json": "{\n  \"title\": \"keep walking\",\n  \"description\": \"start anyway Suffix.\",\n  \"tags\": [\n    \"painforwisdom\",\n    \"hills\"\n  ],\n  \"warning\": null,\n  \"stop_reason\": \"stop\"\n}"
+  },
+  "wordpress-draft": {
+   "featured.jpg": "jpeg",
+   "meta.json": "{\n  \"title\": \"keep walking\",\n  \"excerpt\": \"I kept walking.\",\n  \"tags\": [\n    \"painforwisdom\",\n    \"d\",\n    \"starting anyway\"\n  ],\n  \"featured_image\": \"<TMP>/processed/run/langgraph/wordpress-draft/featured.jpg\",\n  \"video_date\": \"2026-02-03\",\n  \"date_mmddyy\": \"02/03/26\",\n  \"youtube_url_placeholder\": \"[YOUTUBE_SHORT_URL]\",\n  \"youtube_url\": \"\",\n  \"notion_blog_url\": \"\",\n  \"notion_blog_page_id\": \"\",\n  \"themes_attached\": [\n    \"starting-anyway\"\n  ],\n  \"frameworks_attached\": []\n}",
+   "post.html": "<p><em>02/03/26 — <a href=\"[YOUTUBE_SHORT_URL]\">YouTube short</a></em></p>\n<p><strong>Shape:</strong> reflection</p>\n<p><em>02/03/26</em></p>\n<p>I kept walking.</p>\n<p><strong>Excerpt:</strong> I kept walking.</p>",
+   "post.md": "**Shape:** reflection\n\n*02/03/26*\n\nI kept walking.\n\n**Excerpt:** I kept walking."
+  },
+  "blog-publish": {}
+ }
+}

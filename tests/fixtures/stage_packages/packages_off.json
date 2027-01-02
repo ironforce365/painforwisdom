@@ -1,0 +1,60 @@
+{
+ "upload": {
+  "youtube_skipped": true,
+  "youtube_skip_reason": "off"
+ },
+ "post": {
+  "wordpress_skipped": true,
+  "wordpress_skip_reason": "off",
+  "wordpress_bundle_path": "<TMP>/processed/run/langgraph/wordpress-draft"
+ },
+ "published": [],
+ "rows": [
+  {
+   "stage": "youtube-metadata",
+   "model": "claude-sonnet-5-5",
+   "input_tokens": 1,
+   "output_tokens": 1,
+   "cache_read_tokens": 0,
+   "cache_creation_tokens": 0,
+   "cost_usd": 0.01,
+   "llm_calls": 1,
+   "title": "keep walking",
+   "tag_count": 2,
+   "stop_reason": "stop"
+  },
+  {
+   "stage": "youtube-upload",
+   "skipped": true,
+   "reason": "off",
+   "title": "keep walking",
+   "tag_count": 2
+  },
+  {
+   "stage": "wordpress-draft",
+   "skipped": true,
+   "reason": "off",
+   "tag_count": 3,
+   "has_image": true
+  }
+ ],
+ "packages": {
+  "wordpress": null,
+  "youtube": null,
+  "blog": null
+ },
+ "files": {
+  "youtube-upload": {
+   "SKIPPED.md": "YouTube upload skipped: mode=off.\n",
+   "metadata.json": "{\n  \"title\": \"keep walking\",\n  \"description\": \"start anyway Suffix.\",\n  \"tags\": [\n    \"painforwisdom\",\n    \"hills\"\n  ],\n  \"warning\": null,\n  \"stop_reason\": \"stop\"\n}"
+  },
+  "wordpress-draft": {
+   "SKIPPED.md": "WordPress publish skipped: mode=off.\nBundle written for manual upload (post.md / post.html / meta.json).\n",
+   "featured.jpg": "jpeg",
+   "meta.json": "{\n  \"title\": \"keep walking\",\n  \"excerpt\": \"I kept walking.\",\n  \"tags\": [\n    \"painforwisdom\",\n    \"d\",\n    \"starting anyway\"\n  ],\n  \"featured_image\": \"<TMP>/processed/run/langgraph/wordpress-draft/featured.jpg\",\n  \"video_date\": \"2026-02-03\",\n  \"date_mmddyy\": \"02/03/26\",\n  \"youtube_url_placeholder\": \"[YOUTUBE_SHORT_URL]\",\n  \"youtube_url\": \"\",\n  \"notion_blog_url\": \"\",\n  \"notion_blog_page_id\": \"\",\n  \"themes_attached\": [\n    \"starting-anyway\"\n  ],\n  \"frameworks_attached\": []\n}",
+   "post.html": "<p><em>02/03/26 — <a href=\"[YOUTUBE_SHORT_URL]\">YouTube short</a></em></p>\n<p><strong>Shape:</strong> reflection</p>\n<p><em>02/03/26</em></p>\n<p>I kept walking.</p>\n<p><strong>Excerpt:</strong> I kept walking.</p>",
+   "post.md": "**Shape:** reflection\n\n*02/03/26*\n\nI kept walking.\n\n**Excerpt:** I kept walking."
+  },
+  "blog-publish": {}
+ }
+}
