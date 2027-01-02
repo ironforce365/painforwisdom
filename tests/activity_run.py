@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 WINDOW = {"id": "w1", "kind": "climb", "label": "Mount Lantern climb", "start_s": 600.0, "end_s": 1200.0}
 XMP_MARK = b"invented-xmp-block"
-ICC_MARK = b"8BIM"
+IPTC_MARK = b"8BIM"
 
 
 def clip(n: int, length: Optional[float] = 20.0, offset: Optional[float] = None, path: Optional[str] = "") -> Dict[str, Any]:
@@ -101,7 +101,7 @@ def exif(orientation: int) -> bytes:
 def phone_photo(jpeg: bytes, orientation: int) -> bytes:
     """``jpeg`` with the metadata of a phone: EXIF with GPS, XMP and IPTC."""
     xmp = b"http://ns.adobe.com/xap/1.0/\0<x:xmpmeta xmlns:x='adobe:ns:meta/'>" + XMP_MARK + b"</x:xmpmeta>"
-    iptc = b"Photoshop 3.0\0" + ICC_MARK + b"\x04\x04\0\0" + struct.pack(">I", 8) + b"\x1c\x02\x5a\0\x03Ash"
+    iptc = b"Photoshop 3.0\0" + IPTC_MARK + b"\x04\x04\0\0" + struct.pack(">I", 8) + b"\x1c\x02\x5a\0\x03Ash"
     assert jpeg[:2] == b"\xff\xd8"
     return jpeg[:2] + _segment(0xE1, exif(orientation)) + _segment(0xE1, xmp) + _segment(0xED, iptc) + jpeg[2:]
 

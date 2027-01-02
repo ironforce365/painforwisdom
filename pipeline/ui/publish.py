@@ -12,6 +12,7 @@ from typing import Any, Optional
 from urllib.parse import quote
 
 from pipeline import publishing_config, runtime
+from pipeline.activity import decisions, short
 from pipeline.publish import blog, package, post_text, specs, video_meta
 from pipeline.ui import launcher, picture, runs
 from pipeline.ui.settings import Settings
@@ -230,6 +231,9 @@ def _prepare_state(settings: Settings, rd: Path, rec: dict, target: str, exists:
         reason = f"{target} publishing is off for profile {profile}"
     elif target in {"wordpress", "blog"}:
         reason = None if _blog_source(rd) else "this run has no blog post"
+    elif short.is_activity_dir(rd):  # never the raw video: it says where it was recorded
+        why = decisions.one_line(_read_json(decisions.path_for(rd, "youtube_metadata")).get("reason"))
+        reason = None if short.file_for(rd).is_file() else f"this run made no Short{f': {why}' if why else ''}"
     else:
         reason = None if _input_video(rd, rec) else "this run has no video"
     return {"can": reason is None, "reason": reason, "mode": mode}
@@ -257,8 +261,12 @@ def prepare(settings: Settings, run_id: str, target: str) -> dict:
             return versioned(package.write(rd, _wordpress_package(rd, rec, config, _blog_source(rd))))
         if target == "blog":
             return versioned(package.write(rd, _blog_package(rd, rec, _blog_source(rd))))
-        return versioned(package.write(rd, _youtube_package(rd, config, _input_video(rd, rec),
-                                                            rec["language"] or catalog["language"])))
+        activity = short.is_activity_dir(rd)
+        pkg = _youtube_package(rd, config, short.file_for(rd) if activity else _input_video(rd, rec),
+                               rec["language"] or catalog["language"])
+        if activity:  # where and when stays out of anything published
+            pkg["fields"].update(recording_date="", location="")
+        return versioned(package.write(rd, pkg))
     finally:
         package.release_lock(rd, target)
 

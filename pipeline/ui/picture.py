@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from pipeline import framing, image_extractor
+from pipeline.activity import short
 
 ROLE = "featured_image"
 TARGET = "blog"
@@ -74,7 +75,7 @@ def _extract(rd: Path, video: Optional[Path]) -> Optional[str]:
     return None if manifest(rd) else "frames could not be extracted: the frames folder is incomplete"
 
 
-def _extract_job(rd: Path, video: Path) -> None:
+def _extract_job(rd: Path, video: Optional[Path]) -> None:
     reason = _extract(rd, video)
     with _lock:
         _jobs.discard(rd)
@@ -89,7 +90,8 @@ def extracting(rd: Path) -> bool:
 
 
 def state(rd: Path, video: Optional[Path], active: bool) -> dict:
-    """ready, extracting or unavailable. Starts one extraction per run when its frames are gone and its video is not.
+    """ready, extracting or unavailable. Starts one extraction per run when its frames are gone and its video is not;
+    an activity run has its own photos and clips to start from, with or without a video.
 
     A failed extraction is reported once; asking again after that retries it."""
     rd = rd.resolve()
@@ -101,7 +103,7 @@ def state(rd: Path, video: Optional[Path], active: bool) -> dict:
     if data is None and reason is None:
         if active:
             reason = ACTIVE_REASON
-        elif video is not None and video.is_file():
+        elif (video is not None and video.is_file()) or short.is_activity_dir(rd):
             with _lock:
                 started = rd not in _jobs
                 _jobs.add(rd)

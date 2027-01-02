@@ -15,6 +15,11 @@ Strategy:
 ``ensure_candidates`` gives the console the stored candidates of a run, and
 extracts them again for a run that has none.
 
+An activity run (spec 2027-01-01-activity-source 5.4) takes its candidates from
+the photos of the selection and from frames of its video or clips:
+``pick_from_activity``. Phone photos carry the place they were taken at, so a
+photo enters ``frames/`` only as a new JPEG made from its pixels.
+
 Hard requirements on the host:
   - ``ffmpeg`` and ``ffprobe`` binaries on PATH.
   - ``opencv-python-headless`` and ``numpy`` Python packages.
@@ -29,17 +34,20 @@ import os
 import shutil
 import subprocess
 import tempfile
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 from pipeline import framing
+from pipeline.activity import inputs, short
 
 FRAMES_DIR = "frames"
 MANIFEST = "frames.json"
 MANIFEST_SCHEMA = 1
 DETECTOR = "haar-opencv"
 MAX_FRAMES = 10
+MAX_PHOTOS_BESIDE_VIDEO = 7  # of MAX_FRAMES, in an activity run that also has a video or clips
 MAX_SHORT_EDGE = 1080
 FRAME_JPEG_QUALITY = 90
 
@@ -54,10 +62,20 @@ class FrameCandidate:
     width: int
     height: int
     face: Optional[framing.Rect]
+    origin: str = ""  # activity run: the photo, clip or video it comes from. Never in the manifest
 
 
 class ImageExtractionError(RuntimeError):
     """Raised when ffmpeg, ffprobe, OpenCV, or numpy are unavailable or fail."""
+
+
+class NoCandidatesError(ImageExtractionError):
+    """An activity run without one usable photo or frame. ``rejected``: each one and why."""
+
+    def __init__(self, rejected: List[Dict[str, str]]) -> None:
+        super().__init__("; ".join(f"{r['id']}: {r['reason']}" for r in rejected)
+                         or "this activity has no photo or video to take it from")
+        self.rejected = rejected
 
 
 def _require_ffmpeg() -> None:
@@ -270,14 +288,28 @@ def _manifest(candidates: List[FrameCandidate], source: str) -> Dict[str, Any]:
     }
 
 
+@contextmanager
+def _building(frames_dir: Path) -> Iterator[Path]:
+    """A folder that becomes ``frames_dir`` when the block ends well.
+
+    A failure leaves the previous one as it was, and no frame of an earlier run survives a success.
+    """
+    building = frames_dir.with_name(f"{frames_dir.name}.tmp")
+    shutil.rmtree(building, ignore_errors=True)  # left by a killed run
+    building.mkdir(parents=True)
+    try:
+        yield building
+        if frames_dir.exists():
+            shutil.rmtree(frames_dir)
+        os.replace(building, frames_dir)
+    finally:
+        shutil.rmtree(building, ignore_errors=True)
+
+
 def _extract_candidates(
     video_path: Path, frames_dir: Path, *, samples: int, source: str
 ) -> List[FrameCandidate]:
-    """Sample, score and store the candidates of a video as the new ``frames_dir``.
-
-    The folder is built aside and swapped in when complete: a failure leaves the
-    previous one as it was, and no frame of an earlier run survives a success.
-    """
+    """Sample, score and store the candidates of a video as the new ``frames_dir``."""
     _require_ffmpeg()
     duration = get_duration_seconds(video_path)
     if duration <= 0:
@@ -287,11 +319,8 @@ def _extract_candidates(
     if not timestamps:
         raise ImageExtractionError(f"No candidate timestamps for {video_path}")
 
-    building = frames_dir.with_name(f"{frames_dir.name}.tmp")
-    shutil.rmtree(building, ignore_errors=True)  # left by a killed run
-    building.mkdir(parents=True)
     candidates: List[FrameCandidate] = []
-    try:
+    with _building(frames_dir) as building:
         with tempfile.TemporaryDirectory(prefix="painforwisdom_frames_") as tmp:
             for i, ts in enumerate(timestamps):
                 name = f"frame_{i:02d}.jpg"
@@ -322,12 +351,141 @@ def _extract_candidates(
             raise ImageExtractionError(f"No frames could be scored for {video_path}")
 
         (building / MANIFEST).write_text(json.dumps(_manifest(candidates, source), indent=2))
-        if frames_dir.exists():
-            shutil.rmtree(frames_dir)
-        os.replace(building, frames_dir)
-    finally:
-        shutil.rmtree(building, ignore_errors=True)
     return candidates
+
+
+# --- an activity run's candidates ---------------------------------------------------------
+
+
+def _clean_candidate(src: Path, dst: Path, origin: str, timestamp_s: float) -> Optional[FrameCandidate]:
+    """``src`` decoded, turned upright and written as the new JPEG ``dst``, scored as written; None if undecodable.
+
+    The one way a photo gets into ``frames/``: only pixels pass, so no EXIF, XMP or IPTC does. The score is taken
+    after scaling, so a 12 megapixel photo and a video frame are measured at the same size.
+    """
+    import cv2  # type: ignore
+
+    try:
+        stored = _store_frame(src, dst)  # IMREAD_COLOR applies the EXIF orientation to the pixels
+    except cv2.error:  # a broken header, or more pixels than OpenCV accepts
+        stored = None
+    if stored is None:
+        return None
+    focus, brightness_term, score = _score_components(dst)
+    width, height, face = stored
+    return FrameCandidate(timestamp_s=float(timestamp_s), path=dst, score=score, focus=focus,
+                          brightness_term=brightness_term, width=width, height=height, face=face, origin=origin)
+
+
+def _activity_photos(
+    run_dir: Path, data: Mapping[str, Any], work: Path
+) -> Tuple[List[FrameCandidate], List[Dict[str, str]]]:
+    """(the selection's photos, best first, and why each of the others is not one)."""
+    photos: List[FrameCandidate] = []
+    rejected: List[Dict[str, str]] = []
+    for n, medium in enumerate(m for m in data["media"] if m["kind"] == "photo"):
+        if medium["path"] is None:
+            rejected.append({"id": medium["id"], "reason": short.missing_reason(data, medium)})
+        elif not (run_dir / medium["path"]).is_file():
+            rejected.append({"id": medium["id"], "reason": "its file is no longer there"})
+        else:
+            photo = _clean_candidate(run_dir / medium["path"], work / f"photo_{n}.jpg", medium["id"], medium["offset_s"] or 0.0)
+            if photo is None:
+                rejected.append({"id": medium["id"], "reason": "the photo cannot be decoded"})
+            else:
+                photos.append(photo)
+    return sorted(photos, key=lambda c: -c.score), rejected
+
+
+def _activity_videos(run_dir: Path, data: Mapping[str, Any]) -> Tuple[List[Tuple[str, Path, float, float]], List[Dict[str, str]]]:
+    """(id, file, start, end) of every stretch a frame may come from: the same parts of the owner's video that a Short
+    may use, so none from outside the selection, and the clips. Then why the rest is not used."""
+    rows: List[Tuple[str, Path, float, float]] = []
+    rejected: List[Dict[str, str]] = []
+
+    def length(path: Path) -> Optional[float]:
+        try:
+            return get_duration_seconds(path) or None
+        except Exception:  # noqa: BLE001 - no ffmpeg, or not a video: the photos are still there
+            return None
+
+    if data["video"]:
+        video = Path(data["video"]["path"])
+        duration = length(video)
+        if duration is None:
+            rejected.append({"id": "V0", "reason": "the video cannot be read"})
+        else:
+            spans, rejected = short.video_spans(data, duration)
+            rows += [(s["id"], video, s["start_s"] or 0.0, duration if s["end_s"] is None else s["end_s"]) for s in spans]
+    for medium in data["media"]:
+        if medium["kind"] == "clip":
+            duration = length(run_dir / medium["path"]) if medium["path"] else None
+            if duration is None:
+                reason = "the clip cannot be read" if medium["path"] else short.missing_reason(data, medium)
+                rejected.append({"id": medium["id"], "reason": reason})
+            else:
+                rows.append((medium["id"], run_dir / medium["path"], 0.0, duration))
+    return rows, rejected
+
+
+def _activity_frames(
+    videos: Sequence[Tuple[str, Path, float, float]], slots: int, work: Path
+) -> List[FrameCandidate]:
+    """Up to ``slots`` frames, shared evenly among the videos; with more videos than slots, every so many-th one."""
+    if len(videos) > slots:
+        videos = [videos[i * len(videos) // slots] for i in range(slots)]
+    found: List[FrameCandidate] = []
+    for n, (origin, path, start, end) in enumerate(videos):
+        share = slots // len(videos) + (1 if n < slots % len(videos) else 0)
+        for i, at in enumerate(sample_candidate_timestamps(end - start, samples=share)):
+            raw = work / f"raw_{n}_{i}.jpg"
+            try:
+                extract_frame(path, start + at, raw)
+            except (subprocess.SubprocessError, ImageExtractionError):
+                continue
+            frame = _clean_candidate(raw, work / f"video_{n}_{i}.jpg", origin, start + at)
+            if frame:
+                found.append(frame)
+    return found
+
+
+def _extract_activity(
+    run_dir: Path, data: Mapping[str, Any], frames_dir: Path, source: str
+) -> Tuple[List[FrameCandidate], List[Dict[str, str]]]:
+    """Build ``frames_dir`` from the selection: photos first, best first, then video frames.
+
+    Returns (candidates, why each photo or video that gave none did not). Raises NoCandidatesError without any.
+    """
+    with tempfile.TemporaryDirectory(prefix="painforwisdom_frames_") as tmp:
+        work = Path(tmp)
+        photos, rejected = _activity_photos(run_dir, data, work)
+        videos, without = _activity_videos(run_dir, data)
+        rejected += without
+        frames = _activity_frames(videos, MAX_FRAMES - min(len(photos), MAX_PHOTOS_BESIDE_VIDEO), work) if videos else []
+        gave = {c.origin for c in frames}
+        rejected += [{"id": v[0], "reason": "no frame of it is a candidate"} for v in videos if v[0] not in gave]
+        kept = MAX_PHOTOS_BESIDE_VIDEO if frames else MAX_FRAMES
+        rejected += [{"id": c.origin, "reason": f"not among the {kept} best-scoring photos"} for c in photos[kept:]]
+        candidates = photos[:kept] + frames
+        if not candidates:
+            raise NoCandidatesError(rejected)
+        with _building(frames_dir) as building:
+            for i, c in enumerate(candidates):
+                name = f"frame_{i:02d}.jpg"  # never the original's name
+                shutil.copyfile(c.path, building / name)
+                c.path = frames_dir / name
+            (building / MANIFEST).write_text(json.dumps(_manifest(candidates, source), indent=2))
+    return candidates, rejected
+
+
+def pick_from_activity(
+    run_dir: Path, data: Mapping[str, Any], out_path: Path
+) -> Tuple[FrameCandidate, List[FrameCandidate], List[Dict[str, str]]]:
+    """``pick_and_resize_best`` for an activity run: (the chosen one, all candidates, what was no candidate and why)."""
+    candidates, rejected = _extract_activity(run_dir, data, out_path.parent / FRAMES_DIR, "pipeline")
+    best = _choose(candidates)
+    framing.render(best.path, framing.auto_rect(best.width, best.height, best.face), out_path)
+    return best, candidates, rejected
 
 
 def pick_and_resize_best(
@@ -381,11 +539,24 @@ def ensure_candidates(run_dir: Path, video: Optional[Path]) -> Dict[str, Any] | 
 
     Stored candidates are returned as they are; a run without them gets them extracted
     from ``video`` again. Only ``frames/`` is written: never the picture, never a package.
+
+    An activity run is built again from its own photos and videos, whatever ``video`` is: the run's
+    video alone would lose the photos.
     """
     frames_dir = run_dir / "wordpress-draft" / FRAMES_DIR
     stored = _stored_manifest(frames_dir)
     if stored is not None:
         return stored
+    if short.is_activity_dir(run_dir):
+        try:
+            data = inputs.load(run_dir / "activity" / "inputs.json")
+        except (OSError, ValueError):
+            return "this run's activity inputs cannot be read"
+        try:
+            _extract_activity(run_dir, data, frames_dir, "reextracted")
+            return json.loads((frames_dir / MANIFEST).read_text())
+        except Exception as exc:  # noqa: BLE001 - as below
+            return f"frames could not be extracted: {_describe(exc)}"
     if video is None:
         return "this run has no video"
     if not video.is_file():
