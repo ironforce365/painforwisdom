@@ -1,0 +1,51 @@
+Video date: 2026-02-03
+Run dir: <TMP>/run
+Vault path: <TMP>/vault
+
+## CURRENT VAULT SNAPSHOT
+VAULT_ROOT: <TMP>/vault/gonzalo-book
+
+Existing themes (1):
+  - starting-anyway
+
+Existing frameworks (1):
+  - first-hill
+
+Existing entries (last 10 of 1):
+  - 2026-01-02-cold-start
+
+_index.md (tail):
+```
+| Date | Entry |
+|---|---|
+| 2026-01-02 | [[2026-01-02-cold-start]] |
+```
+
+themes/starting-anyway.md (current):
+```
+# Starting anyway
+
+## Entries
+
+```
+
+book-outline.md (current):
+```
+# Book Outline
+
+```
+
+## EXTRACTION REPORT
+```
+**Content Quality:** Strong
+
+**Core Insight:**
+Starting is the hard part.
+
+**Themes:**
+starting-anyway
+```
+
+## PRIOR APPROVAL EXCHANGE
+- Proposal: NEW THEME first-hill
+  Gonzalo's reply: yes, but call it cold-start

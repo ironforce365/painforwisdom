@@ -1,0 +1,1 @@
+{"max_tokens": 8000, "model": "claude-sonnet-5-5", "web_search": true}

@@ -1,0 +1,31 @@
+## INPUTS
+Vault entry slug: 2026-02-03-first-hill
+Vault path: <TMP>/vault
+
+## EXTRACTION REPORT
+```
+**Content Quality:** Strong
+
+**Core Insight:**
+Starting is the hard part.
+
+**Themes:**
+starting-anyway
+```
+
+## CURRENT RESEARCH INDEX (last 40 lines, for de-duplication)
+```
+| Title | Entry |
+|---|---|
+| A Book | 2026-01-02-cold-start |
+```
+
+## THEME SATURATION INTEL
+As of 2026-02-01, saturation threshold = 30.
+Saturated themes require novel angle OR sub-theme split OR zero references.
+
+### starting-anyway  (pending=3 total=40)
+- habit
+
+
+Identify 2-4 research angles, then web_search to verify references before producing the CSV block.

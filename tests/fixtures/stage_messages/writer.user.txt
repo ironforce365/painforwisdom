@@ -1,0 +1,22 @@
+Video date (use this for the date stamp): 2026-02-03
+Required MM/DD/YY format: 02/03/26
+
+## CROSS-POST CONTEXT
+themes: starting-anyway
+
+## EXTRACTION REPORT
+```
+**Content Quality:** Strong
+
+**Core Insight:**
+Starting is the hard part.
+
+**Themes:**
+starting-anyway
+```
+
+## RAW TRANSCRIPT (for sensory detail and authentic phrasing)
+```
+I did not want to start today.
+I started anyway, and the first hill was the worst one.
+```
