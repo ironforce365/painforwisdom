@@ -10,6 +10,11 @@ verdict and the question is usable; only otherwise is ``rewrite_fn`` called (one
 more sequential ``claude -p`` per claim). A claim with no verdict at all keeps
 the old fail-safe: demote via ``rewrite_fn``.
 
+Verdicts are matched by claim id, and the ids come from the coach model. When two are
+equal, ignoring case, the later claims get a new id before the judge sees them
+(``_with_unique_ids``), so no claim is sent on the verdict of another. When the judge
+gives one id several verdicts, the strictest decision holds.
+
 A demoted claim is never sent as the coach wrote it. When its rewrite raises, times
 out or gives no words, its line is left out and the rest stays gated
 (``Decision.question`` is then None). After a rewrite that raised, no other is tried in
@@ -23,6 +28,7 @@ from __future__ import annotations
 
 import logging
 import re
+from dataclasses import replace
 from typing import Callable, Optional
 
 from shared.perf import perf_annotate
@@ -33,7 +39,7 @@ from .judge import _SYSTEM as _JUDGE_SYSTEM
 from .judge import judge_claims, strip_leading_separator
 from .rewriter import demote_to_question
 from .segmenter import parse_draft, strip_claim_tags
-from .types import Action, ClaimType, Decision, GateResult, Source
+from .types import Action, Claim, ClaimType, Decision, GateResult, Source, Verdict
 from .validations import PendingValidations
 
 _LOG = logging.getLogger(__name__)
@@ -79,6 +85,30 @@ def draft_ids_take_judge_questions(claim_ids) -> bool:
     if not all(DRAFT_CLAIM_ID_RE.fullmatch(c) for c in ids):
         return False
     return len({c.casefold() for c in ids}) == len(ids)
+
+
+def _with_unique_ids(claims: list[Claim]) -> list[Claim]:
+    """The claims with no two ids equal ignoring case. The first of equal ids keeps it, each
+    later one gets ``<id>-2``, ``<id>-3``, ...: the first that no claim of the draft has,
+    the ``auto<n>`` ids of the parser included. Without equal ids nothing changes, and so
+    neither does the judge prompt."""
+    taken = {c.id.casefold() for c in claims}
+    seen: set[str] = set()
+    out: list[Claim] = []
+    for c in claims:
+        if c.id.casefold() in seen:
+            n = 2
+            while f"{c.id}-{n}".casefold() in taken:
+                n += 1
+            c = replace(c, id=f"{c.id}-{n}")
+            taken.add(c.id.casefold())
+        seen.add(c.id.casefold())
+        out.append(c)
+    return out
+
+
+# Of several verdicts on one claim the first in this order holds.
+_STRICTEST_FIRST = (Action.DEMOTE, Action.STATE_AS_READ, Action.ASSERT)
 
 
 # Words = whitespace-separated tokens that contain a letter, so "¿Qué sentiste?"
@@ -283,14 +313,18 @@ def _run(
             counts["store_failed"] = 1
             _LOG.error("cannot write a grounding record (%s)", type(e).__name__)
 
-    verdicts = {v.claim_id: v for v in judge_fn(claims, sources)}
     # Claim ids come from the coach model. A judge question is keyed by id: when
     # any id of the draft is unsafe (a character outside [A-Za-z0-9_.-], a
     # non-alphanumeric first or last character, or equal to another ignoring
     # case, which covers a repeated id), no claim of the draft takes a judge
-    # question and every demoted claim gets its own rewrite.
+    # question and every demoted claim gets its own rewrite. Asked of the ids as the
+    # coach wrote them: a new id below does not make the draft safe.
     claim_ids = [c.id for c in claims]
     ids_safe = draft_ids_take_judge_questions(claim_ids)
+    claims = _with_unique_ids(claims)
+    verdicts: dict[str, list[Verdict]] = {}
+    for v in judge_fn(claims, sources):
+        verdicts.setdefault(v.claim_id, []).append(v)
     # Every id the judge saw: the sources and each claim's cite list (the judge
     # prompt shows "cites=M7" even when M7 is not among the sources).
     source_ids = [s.id for s in sources] + [cid for c in claims for cid in c.cites]
@@ -301,8 +335,7 @@ def _run(
     logged: list[str] = []
 
     for c in claims:
-        v = verdicts.get(c.id)
-        if v is None:
+        if c.id not in verdicts:
             # Fail-safe: no verdict -> demote (always via the rewriter).
             counts["demoted"] += 1
             q = rewrite(c)
@@ -310,8 +343,9 @@ def _run(
                 out_lines.append(q)
             decisions.append(Decision(c.id, Action.DEMOTE, q))
             continue
-        d = decide(v, confidence=c.confidence, temperature=temperature, source_kinds=source_kinds,
-                   label=c.type)
+        decided = [(decide(v, confidence=c.confidence, temperature=temperature, source_kinds=source_kinds,
+                           label=c.type), v) for v in verdicts[c.id]]
+        d, v = min(decided, key=lambda pair: _STRICTEST_FIRST.index(pair[0].action))
         if d.action is Action.ASSERT:
             out_lines.append(c.text)
         elif d.action is Action.STATE_AS_READ:

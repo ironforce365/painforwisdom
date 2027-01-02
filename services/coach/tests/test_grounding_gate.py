@@ -326,7 +326,7 @@ def test_gate_line_counts_through_a_worker_thread():
 
 def test_repeated_claim_id_sends_the_whole_draft_to_the_rewriter(tmp_path):
     # Two demoted claims share id c1, the judge wrote a question line for each
-    # (the parser keeps the first, the gate keeps one verdict per id). A repeated
+    # (the parser keeps the first). The second claim gets an id of its own. A repeated
     # id makes the draft's ids unsafe: no claim of the draft takes a judge
     # question, c2 included, and each gets its own rewrite, as before the judge
     # wrote questions.
@@ -362,7 +362,7 @@ def test_repeated_claim_id_sends_the_whole_draft_to_the_rewriter(tmp_path):
     assert rw.calls == ["You ran lap 3 faster.", "You skipped the warm-up.", "You ran six laps."]
     assert [(d.claim_id, d.question) for d in result.decisions] == [
         ("c1", "Rewrite of: You ran lap 3 faster?"),
-        ("c1", "Rewrite of: You skipped the warm-up?"),
+        ("c1-2", "Rewrite of: You skipped the warm-up?"),
         ("c2", "Rewrite of: You ran six laps?"),
     ]
 
@@ -652,12 +652,12 @@ def _questions_for(ids):
                          for n, cid in enumerate(ids, start=1)]
 
 
-@pytest.mark.parametrize("third_id", ["c3:", "c3>", "C1", "c1"])
-def test_one_unsafe_id_among_safe_ones_no_judge_question_for_any_claim(third_id):
+@pytest.mark.parametrize("third_id, judged_as", [("c3:", "c3:"), ("c3>", "c3>"), ("C1", "C1-2"), ("c1", "c1-2")])
+def test_one_unsafe_id_among_safe_ones_no_judge_question_for_any_claim(third_id, judged_as):
     rw = _Rewriter()
     result = run_gate(_three_claims(third_id), _MEM, temperature=5,
-                      judge_fn=_questions_for(["c1", "c2", third_id]), rewrite_fn=rw)
-    assert rw.calls == ["c1", "c2", third_id]
+                      judge_fn=_questions_for(["c1", "c2", judged_as]), rewrite_fn=rw)
+    assert rw.calls == ["c1", "c2", judged_as]
     assert "hard for you" not in result.message
 
 

@@ -32,7 +32,7 @@ from claude_agent_sdk import (
 )
 from fastapi import BackgroundTasks, FastAPI, HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 from agent.auth import BearerAuthMiddleware, check_startup
 from agent.failures import conn_trouble_reply, is_api_error_reply
@@ -71,9 +71,10 @@ _turn_memory_text: contextvars.ContextVar[str] = contextvars.ContextVar(
 
 
 class _UserMessage(NamedTuple):
-    """One message of the user as it is kept for the turns after it."""
+    """One message of the user as it is kept for the turns after it. Times are aware, UTC."""
     text: str
-    received: datetime  # aware, UTC
+    received: datetime
+    sent: datetime | None = None  # None: not known, and ``received`` can be hours later
 
 
 def _now() -> datetime:
@@ -101,7 +102,7 @@ try:
 
     def _slugs_to_sources(
         slugs: list[str], user_text: str = "", earlier: Sequence[_UserMessage] = (),
-        received: datetime | None = None,
+        asked: _UserMessage | None = None,
     ) -> list["_GroundingSource"]:
         # Doctrine/memory world (Stream 3): one doctrine source per principle
         # (D + digits, tier 2), with the id the coach read in its <doctrine> block, and
@@ -120,8 +121,10 @@ try:
         # M12, ..., same role as M0: facts about the user only. The coach never sees
         # these ids. It cites M0 for anything the user said in the conversation, and
         # the judge counts every message of the user for a fact, cited or not.
-        # ``received`` is when ``user_text`` came in: the judge reads the age of every
-        # earlier message from there.
+        # ``asked`` holds the times of ``user_text``. A source says apart when its message
+        # was sent and when it was received: only a send time says anything of a day. Every
+        # age counts to now, as the reply goes to the judge, not to when ``user_text`` was
+        # sent: after a downtime of the bot that can be hours ago.
         doctrine = _turn_doctrine.get()
         mt = _turn_memory_text.get()
         ut = user_text if gate_enabled() and user_text.strip() else ""
@@ -135,12 +138,14 @@ try:
                 out.append(_GroundingSource(id="M1", tier=1, kind=KIND_MEMORY, text=mt))
             out += [
                 _GroundingSource(id=f"M{n}", tier=1, kind=KIND_EARLIER_MESSAGE,
-                                 text=m.text, sent_at=m.received)
+                                 text=m.text, sent_at=m.sent, received_at=m.received)
                 for n, m in enumerate(before, 11)
             ]
             if ut:
+                times = {} if asked is None else {
+                    "sent_at": asked.sent, "received_at": asked.received, "answered_at": _now()}
                 out.append(_GroundingSource(id="M0", tier=1, kind=KIND_USER_MESSAGE,
-                                            text=ut, sent_at=received))
+                                            text=ut, **times))
             return out
         # Legacy (flag-off / nothing above captured): single S1 from vault
         # chunk text, or text-less per-slug sources for fakes / no retrieval.
@@ -162,7 +167,7 @@ except Exception:  # noqa: BLE001 - never let eval-package issues break the serv
 
     def _slugs_to_sources(
         slugs: list[str], user_text: str = "", earlier: Sequence[_UserMessage] = (),
-        received: datetime | None = None,
+        asked: _UserMessage | None = None,
     ) -> list:
         return []
 
@@ -208,8 +213,8 @@ app = FastAPI(title="painforwisdom-coach", lifespan=_lifespan)
 app.add_middleware(BearerAuthMiddleware)
 _sessions = SessionMap()
 
-# The user's own messages since their last reset, oldest first, each with the time it was
-# received, as grounding sources for facts about them (owner decisions 2027-01-01). In
+# The user's own messages since their last reset, oldest first, each with its times, as
+# grounding sources for facts about them (owner decisions 2027-01-01). In
 # this process's memory only, like `_sessions`, and only with the gate on. The CLI's
 # session file is no substitute: it holds the composed prompts and the coach's words.
 # `_take_message` is the only one that adds. Bounded per user: each message is cut to what
@@ -217,42 +222,79 @@ _sessions = SessionMap()
 # omission note stays true.
 _user_messages: dict[str, collections.deque[_UserMessage]] = {}
 _RESENT_WITHIN = timedelta(hours=6)
+# What a send time may be. Ahead of this clock by up to _CLOCK_LEAD is the clock of
+# Telegram: it counts as now. Telegram keeps an undelivered message for 24 hours; the same
+# again is for one that then waits in the bot behind a backlog. Anything else is no send
+# time, and the message is treated as one without.
+_CLOCK_LEAD = timedelta(minutes=2)
+_SENT_AT_MAX_AGE = timedelta(hours=48)
 
 
-def _take_message(user_id: str, text: str, received: datetime) -> tuple[_UserMessage, ...]:
+def _message(t: "Turn", received: datetime) -> _UserMessage:
+    """The message of a turn with its times. A send time that cannot be is left out: it never
+    fails the turn, and no day is ever read from it."""
+    sent = t.sent_at
+    if sent is not None and not received - _SENT_AT_MAX_AGE <= sent <= received + _CLOCK_LEAD:
+        log.warning("turn of user %s: send time ignored, %.0fs before it was received",
+                    t.user_id, (received - sent).total_seconds())
+        sent = None
+    return _UserMessage(t.text, received, sent and min(sent, received))
+
+
+def _in_order(messages: Sequence[_UserMessage]) -> list[_UserMessage]:
+    """Oldest first. By send time where it is known. An arrival says nothing next to a send
+    time: with the bot busy or down, a message comes in long after the next one was sent. So
+    a message without a send time stands by arrival: before all that came in after it."""
+    def key(m: _UserMessage) -> tuple[datetime, datetime]:
+        if m.sent:
+            return m.sent, m.received
+        return min([m.received, *(n.sent for n in messages if n.sent and n.received > m.received)]), m.received
+
+    return sorted(messages, key=key)
+
+
+def _apart(a: _UserMessage, b: _UserMessage) -> timedelta:
+    """The time between two messages, both by send time or both by arrival."""
+    return abs(a.sent - b.sent if a.sent and b.sent else a.received - b.received)
+
+
+def _take_message(user_id: str, message: _UserMessage) -> tuple[_UserMessage, ...]:
     """Keep the message of a turn and return the user's other messages, oldest first.
 
     Called under the user's turn lock as the turn starts, so that the message stays
     whatever becomes of the turn: a correction sent in one that fails counts later. A
     reset takes the same lock, so it drops the message. A turn that gives up its wait for
     the lock calls it too, and then it may be kept before an older one whose turn still
-    waits. So the order is that of ``received``, and what is returned can hold a message
-    newer than this one: the judge reads from its age that it is.
+    waits. So the order is that of `_in_order`, and what is returned can hold a message newer
+    than this one: the judge is told.
 
     The same text again within _RESENT_WITHIN is the same message, sent again because the turn
-    failed: it says nothing the first one did not. It is kept once, as the newer of the two."""
-    if not gate_enabled() or not text.strip():
+    failed: it says nothing the first one did not. It is kept once, as the newer of the two,
+    with its send time or without. Sent further apart, two copies are two messages, also when
+    a backlog delivers them together."""
+    if not gate_enabled() or not message.text.strip():
         return ()
-    text = cut_earlier_message(text)
-    kept = _user_messages.get(user_id, ())
-    same = [m for m in kept if m.text == text and abs(received - m.received) <= _RESENT_WITHIN]
-    others = [m for m in kept if m not in same]
-    message = _UserMessage(text, max([received, *(m.received for m in same)]))
+    message = message._replace(text=cut_earlier_message(message.text))
+    ordered = _in_order([*_user_messages.get(user_id, ()), message])
+    same = [m for m in ordered if m.text == message.text and _apart(m, message) <= _RESENT_WITHIN]
     _user_messages[user_id] = collections.deque(
-        sorted([*others, message], key=lambda m: m.received), maxlen=EARLIER_MESSAGES_MAX + 1)
-    return tuple(others)
+        (m for m in ordered if m not in same or m is same[-1]), maxlen=EARLIER_MESSAGES_MAX + 1)
+    return tuple(m for m in ordered if m not in same)
 
 
 def _store_session(user_id: str, sid: str) -> None:
     """``sid`` is the session the user's next turn resumes. A turn keeps the id it
-    resumed, so another id is another session and only the newest message stays: the one
-    it was made with, or one sent after that. Without an id before, all messages are of
-    turns that failed since the last reset and stay. An outreach changes the id of the
-    same conversation: its fork holds the user's earlier messages too."""
+    resumed, so another id is another session and only the message that came in last stays:
+    the one it was made with, or one that came in after that. By arrival, not by send time:
+    after a backlog the message it was made with can be older than one before it. Without an
+    id before, all messages are of turns that failed since the last reset and stay. An
+    outreach changes the id of the same conversation: its fork holds the user's earlier
+    messages too."""
     before = _sessions.get(user_id)
     kept = _user_messages.get(user_id)
     if kept and before is not None and before != sid and not _outreach_fork.get():
-        _user_messages[user_id] = collections.deque([kept[-1]], maxlen=kept.maxlen)
+        _user_messages[user_id] = collections.deque(
+            [max(kept, key=lambda m: m.received)], maxlen=kept.maxlen)
     _sessions.set(user_id, sid)
 
 
@@ -987,6 +1029,24 @@ class Turn(BaseModel):
     # coaching reply but writes NO vault inbox entry, so synthetic conversations
     # never feed the content pipeline / knowledge base.
     channel: str = "live"
+    # When the user sent the message, ISO 8601 with its time zone (the bot passes Telegram's
+    # date). Optional: without it the service knows only when the message came in, which
+    # says nothing of its day. `_message` decides whether it can be true.
+    sent_at: datetime | None = None
+
+    @field_validator("sent_at", mode="before")
+    @classmethod
+    def _usable_time_or_none(cls, value: object) -> datetime | None:
+        """Never an error: a turn is not lost for a bad time. No zone is no time."""
+        try:
+            at = datetime.fromisoformat(value) if isinstance(value, str) else value
+            if isinstance(at, datetime) and at.tzinfo is not None:
+                return at.astimezone(timezone.utc)
+        except (ValueError, OverflowError):
+            pass
+        if value is not None:
+            log.warning("turn: send time ignored, it is not an ISO 8601 time with a zone")
+        return None
 
 
 class Reply(BaseModel):
@@ -1526,7 +1586,7 @@ async def turn(t: Turn, background: BackgroundTasks) -> Reply:
     hit = check_message(t.text)
     if hit is not None:
         return Reply(reply=hit.canned_reply, crisis=True)
-    received = _now()
+    message = _message(t, _now())
 
     # One turn of a user at a time (`_user_turns`). The wait for the lock has
     # its own bound; the turn's budget starts once it holds the lock.
@@ -1537,11 +1597,11 @@ async def turn(t: Turn, background: BackgroundTasks) -> Reply:
     except TimeoutError:
         log.error("turn of user %s waited %.0fs for the previous turn; giving up",
                   t.user_id, _lock_wait_s())
-        _take_message(t.user_id, t.text, received)
+        _take_message(t.user_id, message)
         return Reply(reply=conn_trouble_reply(t.language_code), crisis=False)
     deadline = asyncio.get_running_loop().time() + _stream_budget_s()
     try:
-        reply, memory_task = await _turn_locked(t, deadline, received)
+        reply, memory_task = await _turn_locked(t, deadline, message)
     finally:
         # Released once the session and the inbox entry are done (or the turn
         # failed); the memory write runs on without the lock.
@@ -1553,13 +1613,13 @@ async def turn(t: Turn, background: BackgroundTasks) -> Reply:
 
 
 async def _turn_locked(
-    t: Turn, deadline: float, received: datetime
+    t: Turn, deadline: float, message: _UserMessage
 ) -> Tuple[Reply, asyncio.Task | None]:
     """/turn once it holds its user's lock. Returns the reply and the detached
     memory write, if one was started."""
     is_test = t.channel == "test"
     thread_id = _grounding_thread(t.user_id)
-    earlier = _take_message(t.user_id, t.text, received)
+    earlier = _take_message(t.user_id, message)
     # Stream 2: match the incoming text against this thread's open validations
     # (questions the coach previously asked / reads it stated). Confirmations and
     # corrections are logged to the corpus and close their items. No-op when the
@@ -1635,7 +1695,7 @@ async def _turn_locked(
             with perf_step("gate_judge"):
                 reply_text = await _gate_and_guard(
                     reply_text,
-                    sources=_slugs_to_sources(sources, t.text, earlier, received),
+                    sources=_slugs_to_sources(sources, t.text, earlier, message),
                     user_id=t.user_id,
                     thread_id=thread_id,
                     language_code=t.language_code,
@@ -1714,7 +1774,7 @@ async def turn_stream(t: Turn) -> StreamingResponse:
             ch.emit(json.dumps({"done": True, "crisis": True}) + "\n")
             return
 
-        received = _now()
+        message = _message(t, _now())
         # First line of every non-crisis turn, handed to the server before any
         # retrieval work starts, and before waiting for the user's previous turn.
         ch.emit(stage.start(STAGE_RETRIEVING))
@@ -1732,7 +1792,7 @@ async def turn_stream(t: Turn) -> StreamingResponse:
         finally:
             stage.waiting = False
         if hold is None or hold is _GONE:
-            _take_message(t.user_id, t.text, received)
+            _take_message(t.user_id, message)
         if hold is None:  # the wait for the lock ran out
             _fail(ch, "budget_exceeded")
             return
@@ -1741,17 +1801,17 @@ async def turn_stream(t: Turn) -> StreamingResponse:
             return
         deadline = asyncio.get_running_loop().time() + _stream_budget_s()
         try:
-            await _locked(ch, deadline, received)
+            await _locked(ch, deadline, message)
         finally:
             # Released once the session and the inbox entry are done (or the
             # turn failed); the memory write runs on without the lock.
             hold.release()
 
-    async def _locked(ch: _LineChannel, deadline: float, received: datetime) -> None:
+    async def _locked(ch: _LineChannel, deadline: float, message: _UserMessage) -> None:
         """The turn once it holds its user's lock."""
         is_test = t.channel == "test"
         thread_id = _grounding_thread(t.user_id)
-        earlier = _take_message(t.user_id, t.text, received)
+        earlier = _take_message(t.user_id, message)
         # Stream 2: incoming text vs this thread's open validations (see /turn).
         # R5: bookkeeping → run concurrently with generation, join before the gate.
         detect_task = None
@@ -1891,7 +1951,7 @@ async def turn_stream(t: Turn) -> StreamingResponse:
                 with perf_step("gate_judge"):
                     final_text = await _gate_and_guard(
                         final_text,
-                        sources=_slugs_to_sources(merged, t.text, earlier, received),
+                        sources=_slugs_to_sources(merged, t.text, earlier, message),
                         user_id=t.user_id,
                         thread_id=thread_id,
                         language_code=t.language_code,

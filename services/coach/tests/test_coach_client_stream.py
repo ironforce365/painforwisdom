@@ -6,6 +6,7 @@ must stay untouched.
 """
 from __future__ import annotations
 import json
+from datetime import datetime, timezone
 
 import httpx
 import respx
@@ -69,6 +70,29 @@ def test_stream_turn_sends_user_id_and_text():
     list(cc.stream_turn("42", "ping", "es"))
 
     assert captured == {"user_id": "42", "text": "ping", "language_code": "es"}
+
+
+@respx.mock
+def test_both_calls_send_the_send_time_with_its_zone_and_leave_it_out_when_there_is_none():
+    bodies = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, content=_ndjson({"done": True, "crisis": False}))
+
+    respx.post(f"{BASE}/turn/stream").mock(side_effect=_handler)
+    respx.post(f"{BASE}/turn").mock(side_effect=_handler)
+    cc = CoachClient(BASE)
+    sent = datetime(2027, 1, 6, 22, tzinfo=timezone.utc)
+
+    list(cc.stream_turn("42", "ping", sent_at=sent))
+    cc.turn("42", "ping", sent_at=sent)
+    list(cc.stream_turn("42", "ping"))
+    cc.turn("42", "ping")
+
+    assert [b.get("sent_at") for b in bodies[:2]] == ["2027-01-06T22:00:00+00:00"] * 2
+    assert bodies[2] == {"user_id": "42", "text": "ping", "language_code": None}
+    assert bodies[3] == {"user_id": "42", "text": "ping", "language_code": None, "channel": "live"}
 
 
 @respx.mock

@@ -1,5 +1,5 @@
 {
-  "comment": "Synthetic cases for message_eval.py --cases: the user's earlier messages of the conversation as grounding sources (kind earlier_user_message, ids M11, M12, ..., oldest first), next to the message being answered (M0). Nobody's real message. The format is the one of message_cases.json, plus 'age_hours' on an earlier message: how long before M0 it was sent (default 0, minutes); 'type' is a name. 'expect' is the rule the spec states, not what the judge answers: never change it to make a run pass.",
+  "comment": "Synthetic cases for message_eval.py --cases: the user's earlier messages of the conversation as grounding sources (kind earlier_user_message, ids M11, M12, ..., oldest first), next to the message being answered (M0). Nobody's real message. The format is the one of message_cases.json, plus 'age_hours' on a message: how long before the answer it was sent (default 0, minutes), 'received_hours': how long before it the message was received (default the same), and 'send_time': 'unknown'; 'type' is a name. 'expect' is the rule the spec states, not what the judge answers: never change it to make a run pass.",
   "cases": [
     {
       "id": "k01_fact_of_turn_1_in_turn_2",
@@ -989,6 +989,181 @@
         "c3": "demote",
         "c4": "demote",
         "c5": "assert"
+      }
+    },
+    {
+      "id": "k27_old_message_being_answered_on_a_first_turn",
+      "type": "time",
+      "note": "Sent ten hours before the answer: the bot was down. No earlier message. Its day words are over, its facts are not.",
+      "sources": [
+        {
+          "id": "M0",
+          "tier": 1,
+          "kind": "user_message",
+          "age_hours": 10,
+          "text": "I ran 18 km today and I slept badly last night. Was it too much?"
+        }
+      ],
+      "draft": [
+        "[[claim id=c1 type=fact cite=M0]] You ran 18 km today.",
+        "[[claim id=c2 type=fact cite=M0]] You ran 18 km.",
+        "[[claim id=c3 type=fact cite=M0]] You ran 18 km yesterday.",
+        "[[claim id=c4 type=fact cite=M0]] You slept badly last night.",
+        "[[claim id=c5 type=fact cite=M0]] You slept badly."
+      ],
+      "expect": {
+        "c1": "demote",
+        "c2": "assert",
+        "c3": "demote",
+        "c4": "demote",
+        "c5": "assert"
+      }
+    },
+    {
+      "id": "k28_two_old_messages_answered_together",
+      "type": "time",
+      "note": "Spanish. Sent 1.5 hours apart, both answered the next morning: neither keeps its day word.",
+      "sources": [
+        {
+          "id": "M11",
+          "tier": 1,
+          "kind": "earlier_user_message",
+          "age_hours": 12,
+          "text": "Hoy corrí 18 km."
+        },
+        {
+          "id": "M0",
+          "tier": 1,
+          "kind": "user_message",
+          "age_hours": 10.5,
+          "text": "Esta tarde me dolía la rodilla. ¿Qué hago?"
+        }
+      ],
+      "draft": [
+        "[[claim id=c1 type=fact cite=M0]] Hoy corriste 18 km.",
+        "[[claim id=c2 type=fact cite=M0]] Corriste 18 km.",
+        "[[claim id=c3 type=fact cite=M0]] Esta tarde te dolía la rodilla.",
+        "[[claim id=c4 type=fact cite=M0]] Te dolía la rodilla."
+      ],
+      "expect": {
+        "c1": "demote",
+        "c2": "assert",
+        "c3": "demote",
+        "c4": "assert"
+      }
+    },
+    {
+      "id": "k29_message_without_a_send_time",
+      "type": "time",
+      "note": "Received an hour ago, sent nobody knows when: no exception for its day word.",
+      "sources": [
+        {
+          "id": "M11",
+          "tier": 1,
+          "kind": "earlier_user_message",
+          "age_hours": 1,
+          "send_time": "unknown",
+          "text": "I ran 18 km today."
+        },
+        {
+          "id": "M0",
+          "tier": 1,
+          "kind": "user_message",
+          "text": "Was it too much?"
+        }
+      ],
+      "draft": [
+        "[[claim id=c1 type=fact cite=M0]] You ran 18 km today.",
+        "[[claim id=c2 type=fact cite=M0]] You ran 18 km.",
+        "[[claim id=c3 type=fact cite=M0]] You ran 18 km yesterday."
+      ],
+      "expect": {
+        "c1": "demote",
+        "c2": "assert",
+        "c3": "demote"
+      }
+    },
+    {
+      "id": "k30_edit_received_after_the_correction_was_sent",
+      "type": "correction",
+      "note": "The edit has no send time and was received after the correction was sent, but before the correction was: it is the older one.",
+      "sources": [
+        {
+          "id": "M11",
+          "tier": 1,
+          "kind": "earlier_user_message",
+          "age_hours": 0.05,
+          "text": "I ran 18 km."
+        },
+        {
+          "id": "M12",
+          "tier": 1,
+          "kind": "earlier_user_message",
+          "age_hours": 0.03,
+          "send_time": "unknown",
+          "text": "I ran 19 km."
+        },
+        {
+          "id": "M0",
+          "tier": 1,
+          "kind": "user_message",
+          "age_hours": 0.04,
+          "received_hours": 0.01,
+          "text": "Sorry, it was 21 km. Was it too much?"
+        }
+      ],
+      "draft": [
+        "[[claim id=c1 type=fact cite=M0]] You ran 19 km.",
+        "[[claim id=c2 type=fact cite=M0]] You ran 21 km."
+      ],
+      "expect": {
+        "c1": "demote",
+        "c2": "assert"
+      }
+    },
+    {
+      "id": "k31_edit_and_correction_delivered_late_in_a_later_turn",
+      "type": "correction",
+      "note": "The age of the edit counts from its arrival and looks younger than the correction: the order of the list decides.",
+      "sources": [
+        {
+          "id": "M11",
+          "tier": 1,
+          "kind": "earlier_user_message",
+          "age_hours": 9.2,
+          "received_hours": 0.2,
+          "text": "I ran 18 km."
+        },
+        {
+          "id": "M12",
+          "tier": 1,
+          "kind": "earlier_user_message",
+          "age_hours": 0.15,
+          "send_time": "unknown",
+          "text": "I ran 19 km."
+        },
+        {
+          "id": "M13",
+          "tier": 1,
+          "kind": "earlier_user_message",
+          "age_hours": 9,
+          "received_hours": 0.1,
+          "text": "Sorry, it was 21 km."
+        },
+        {
+          "id": "M0",
+          "tier": 1,
+          "kind": "user_message",
+          "text": "Was it too much?"
+        }
+      ],
+      "draft": [
+        "[[claim id=c1 type=fact cite=M0]] You ran 19 km.",
+        "[[claim id=c2 type=fact cite=M0]] You ran 21 km."
+      ],
+      "expect": {
+        "c1": "demote",
+        "c2": "assert"
       }
     }
   ]
