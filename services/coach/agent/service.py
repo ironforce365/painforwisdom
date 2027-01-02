@@ -15,7 +15,7 @@ import logging
 import os
 import re
 import socket
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import AsyncIterator, NamedTuple, Sequence, Tuple
 
@@ -90,7 +90,7 @@ try:
         gate_enabled,
         maybe_gate,
     )
-    from eval.grounding.judge import EARLIER_MESSAGES_MAX, SAME_DAY, cut_earlier_message
+    from eval.grounding.judge import EARLIER_MESSAGES_MAX, cut_earlier_message
     from eval.grounding.types import (
         KIND_DOCTRINE,
         KIND_EARLIER_MESSAGE,
@@ -216,6 +216,7 @@ _sessions = SessionMap()
 # the judge can get of it, and one more than the judge can get is kept, so that its
 # omission note stays true.
 _user_messages: dict[str, collections.deque[_UserMessage]] = {}
+_RESENT_WITHIN = timedelta(hours=6)
 
 
 def _take_message(user_id: str, text: str, received: datetime) -> tuple[_UserMessage, ...]:
@@ -228,13 +229,13 @@ def _take_message(user_id: str, text: str, received: datetime) -> tuple[_UserMes
     waits. So the order is that of ``received``, and what is returned can hold a message
     newer than this one: the judge reads from its age that it is.
 
-    The same text again within SAME_DAY is the same message, sent again because the turn
+    The same text again within _RESENT_WITHIN is the same message, sent again because the turn
     failed: it says nothing the first one did not. It is kept once, as the newer of the two."""
     if not gate_enabled() or not text.strip():
         return ()
     text = cut_earlier_message(text)
     kept = _user_messages.get(user_id, ())
-    same = [m for m in kept if m.text == text and abs(received - m.received) <= SAME_DAY]
+    same = [m for m in kept if m.text == text and abs(received - m.received) <= _RESENT_WITHIN]
     others = [m for m in kept if m not in same]
     message = _UserMessage(text, max([received, *(m.received for m in same)]))
     _user_messages[user_id] = collections.deque(

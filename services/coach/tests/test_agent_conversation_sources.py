@@ -278,7 +278,7 @@ def test_the_same_words_on_another_day_are_another_message(coach, monkeypatch):
         monkeypatch.setattr(svc, "_now", lambda day=day: start + timedelta(days=day))
         ask(coach, "/turn", "I ran 18 km today.", fact("You ran 18 km."))
     assert kept() == ["I ran 18 km today."] * 2
-    assert coach.judge.ages == ["sent about 3 days ago"]
+    assert coach.judge.ages == ['sent about 3 days ago; its "today" is "3 days ago" now']
 
 
 @pytest.mark.parametrize("endpoint", ENDPOINTS)
@@ -364,7 +364,7 @@ def test_a_correction_that_gives_up_its_wait_is_newer_than_the_message_still_wai
 
     asyncio.run(run())
     assert len(coach.queries) == 1
-    assert coach.judge.ages == ["sent AFTER the user_message, same day"]
+    assert coach.judge.ages == ["sent AFTER the user_message; its time words may be repeated as written"]
     assert kept() == ["I ran 18 km.", "Sorry, it was 21 km."]
     ask(coach, endpoint, "Too much?", fact("You ran 21 km."))
     assert [text for _, text in coach.user_sources()] == ["I ran 18 km.", "Sorry, it was 21 km.", "Too much?"]
@@ -423,7 +423,9 @@ def test_the_judge_reads_the_age_of_each_earlier_message(coach, monkeypatch, end
     for hours, text in ((0, "I ran 18 km today."), (48, "Easy day."), (71, "Short one."), (72, "What next?")):
         monkeypatch.setattr(svc, "_now", lambda h=hours: start + timedelta(hours=h))
         ask(coach, endpoint, text, fact("You ran 18 km."))
-    assert coach.judge.ages == ["sent about 3 days ago", "sent 24 h ago, day before", "sent 1 h ago, same day"]
+    assert coach.judge.ages == [
+        'sent about 3 days ago; its "today" is "3 days ago" now', 'sent 24 h ago; its "today" is "yesterday" now',
+        "sent 1 h ago; its time words may be repeated as written"]
     assert coach.judge.now == ["Thursday 2027-01-07 18:00"]
 
 

@@ -428,7 +428,9 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
 
   Fixed drafts (`message_eval`): follow-up cases k01 to k14 without one false accept on any version; false demotions 60
   of 129 before, 1 of 129 in PR #301, 4 of 172 now (all in k02, see below). The six cases on time words (k15 to k20): PR #301
-  accepted 21 of 60 claims wrongly and demoted 12 wrongly, for example the "today" of three days ago; now 0 and 0 of 80.
+  accepted 21 of 60 claims wrongly and demoted 12 wrongly, for example the "today" of three days ago; after PR #303 0 and 0
+  of 80. Two of those expectations were wrong themselves (k16, k17: a day taken from the age alone). With the rule that only
+  a certain day is said: @@TIME@@
   First-turn cases, 132 claims: 1, 0 and 1 false accept, no false demotion. That one is the same claim before and now, in 1 of 3
   repeats (case 06: the user writes that the coach confirmed they are ready for the marathon); it is not new and not solved.
 
@@ -453,8 +455,19 @@ Snapshot 2026-12-03. When you verify one, move it into a `jarvis learn` entry an
   - Known miss: "You train four days a week" after "I can train four days a week" is often read as a plan. Case k02, 16
     repeats: 8 of 48 claims wrongly demoted in PR #301, 13 of 48 in the final code. It becomes a question, never a wrong
     assertion.
-  - Known limits. Between 6 and 18 hours, and between 30 and 48, neither "today" nor "yesterday" is granted, and the coach
-    is not told the ages, so it may write such a claim and get a question. A memory (`M1`) has no date. A message that
+  - Known limits that a separate order of the client is to close:
+    - Two claims with the same id share one verdict in `gate.py`, and the last one wins. So when the coach repeats an id, a
+      claim the judge rejected can go out as a fact. Closed by: a verdict per claim and not per id, for example ids given
+      by the parser, with a case in which the coach repeats an id.
+    - Text before a tag in the middle of a sentence is sent without being judged (`segmenter.py`): the claim begins at its
+      tag. Closed by: judging the whole sentence as the claim, or leaving it out, checked on recorded drafts.
+    - The judge time on a follow-up to a run brief: 1 of 60 calls cut at 60 s, median 29.6 s, 8 of 60 over 45 s (figures of
+      PR #303, above). Closed by: a lower effort, a split call or another limit, with the verdicts measured again and a
+      sample that shows the rate of cut calls.
+  - Known limits. A day word about a message of more than two hours ago becomes a question, also when it is right, and the
+    coach is not told the ages, so it may write such a claim. Up to two hours a repeated "today" can be wrong around
+    midnight (accepted by the client). A weekday the user named is repeated at any age, so "on Saturday" can mean the one
+    before last. @@SLOW@@ A memory (`M1`) has no date. A message that
     arrives while a `/reset` still waits for an earlier turn, and then gives up its own wait, is dropped by that reset. The
     same text again after more than six hours counts as a second message. A message the crisis filter answers is not kept.
     When the session id changes, only the newest message stays. A claim tag alone on its line that touches a text on one

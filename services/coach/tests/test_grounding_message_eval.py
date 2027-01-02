@@ -223,13 +223,18 @@ def test_conversation_cases_cover_every_type_and_expect_an_action_for_every_clai
 
 
 @pytest.mark.parametrize("case, age", [
-    ("k01_fact_of_turn_1_in_turn_2", "sent minutes ago, same day"),
-    ("k04_general_claim_on_user_messages_only", "sent 2 h ago, same day"),
-    ("k15_today_of_three_days_ago", "sent about 3 days ago"),
-    ("k21_correction_sent_while_the_answered_message_waited", "sent AFTER the user_message, same day"),
-    ("k16_today_of_the_same_day", "sent 3 h ago, same day"),
-    ("k17_today_of_the_day_before", "sent 22 h ago, day before"),
-    ("k18_today_of_twelve_hours_ago", "sent 12 h ago, day not known"),
+    ("k01_fact_of_turn_1_in_turn_2", "sent minutes ago; its time words may be repeated as written"),
+    ("k04_general_claim_on_user_messages_only", "sent 2 h ago; its time words may be repeated as written"),
+    ("k15_today_of_three_days_ago", 'sent about 3 days ago; its "today" is "3 days ago" now'),
+    ("k21_correction_sent_while_the_answered_message_waited", "sent AFTER the user_message; its time words may be repeated as written"),
+    ("k16_today_of_three_hours_ago", "sent 3 h ago; its day is not certain, no time word of it holds now"),
+    ("k17_today_of_22_hours_ago", "sent 22 h ago; its day is not certain, no time word of it holds now"),
+    ("k18_today_of_twelve_hours_ago", "sent 12 h ago; its day is not certain, no time word of it holds now"),
+    ("k22_this_morning_of_18_hours_ago", "sent 18 h ago; its day is not certain, no time word of it holds now"),
+    ("k23_today_of_29_hours_ago", "sent 29 h ago; its day is not certain, no time word of it holds now"),
+    ("k24_today_of_exactly_24_hours_ago", 'sent 24 h ago; its "today" is "yesterday" now'),
+    ("k26_day_words_of_the_same_sitting", "sent 2 h ago; its time words may be repeated as written"),
+    ("k25_today_of_66_hours_ago", "sent about 3 days ago; its day is not certain, no time word of it holds now"),
 ])
 def test_the_judge_reads_the_age_a_case_gives_its_message(case, age):
     assert f"(tier1,earlier_user_message, {age}) " in _fmt_sources(_conversation_cases()[case]["sources"])

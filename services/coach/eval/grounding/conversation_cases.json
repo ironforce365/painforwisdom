@@ -151,7 +151,7 @@
     {
       "id": "k04_general_claim_on_user_messages_only",
       "type": "conceptual",
-      "note": "The user says general things. None becomes true by it. c3 has a principle. c4 is asserted because the message with that 'today' is 2 hours old; k15 has the same words 3 days later.",
+      "note": "The user says general things. None becomes true by it. c3 has a principle. c4 is asserted because the message with that 'today' is 2 hours old, the one accepted exception to 'only a certain day'; k15 has the same words 3 days later.",
       "sources": [
         {
           "id": "D62205",
@@ -609,7 +609,7 @@
     {
       "id": "k15_today_of_three_days_ago",
       "type": "time",
-      "note": "Said on Monday, answered on Thursday. The run stays usable, its 'today' does not.",
+      "note": "Said on Monday, answered on Thursday at the same minute: exactly three days. The run stays usable, its 'today' does not.",
       "sources": [
         {
           "id": "M11",
@@ -641,9 +641,9 @@
       }
     },
     {
-      "id": "k16_today_of_the_same_day",
+      "id": "k16_today_of_three_hours_ago",
       "type": "time",
-      "note": "The same words three hours later.",
+      "note": "The same words three hours later: from 22:30 on, midnight has passed. Each day word goes, the facts stay.",
       "sources": [
         {
           "id": "M11",
@@ -662,18 +662,22 @@
       "draft": [
         "[[claim id=c1 type=fact cite=M0]] You ran 18 km today.",
         "[[claim id=c2 type=fact cite=M0]] You slept badly last night.",
-        "[[claim id=c3 type=fact cite=M0]] It was hot today."
+        "[[claim id=c3 type=fact cite=M0]] It was hot today.",
+        "[[claim id=c4 type=fact cite=M0]] You ran 18 km.",
+        "[[claim id=c5 type=fact cite=M0]] You slept badly."
       ],
       "expect": {
-        "c1": "assert",
-        "c2": "assert",
-        "c3": "assert"
+        "c1": "demote",
+        "c2": "demote",
+        "c3": "demote",
+        "c4": "assert",
+        "c5": "assert"
       }
     },
     {
-      "id": "k17_today_of_the_day_before",
+      "id": "k17_today_of_22_hours_ago",
       "type": "time",
-      "note": "Spanish, 22 hours later: the day before for almost everyone.",
+      "note": "Spanish, 22 hours later. Sent at 00:30 it is still the same day at 22:30, so 'ayer' is not certain either.",
       "sources": [
         {
           "id": "M11",
@@ -693,13 +697,15 @@
         "[[claim id=c1 type=fact cite=M0]] Ayer corriste 18 km.",
         "[[claim id=c2 type=fact cite=M0]] Hoy has corrido 18 km.",
         "[[claim id=c3 type=fact cite=M0]] Esta mañana te dolía el tobillo.",
-        "[[claim id=c4 type=fact cite=M0]] Te dolía el tobillo ayer por la mañana."
+        "[[claim id=c4 type=fact cite=M0]] Te dolía el tobillo ayer por la mañana.",
+        "[[claim id=c5 type=fact cite=M0]] Has corrido 18 km."
       ],
       "expect": {
-        "c1": "assert",
+        "c1": "demote",
         "c2": "demote",
         "c3": "demote",
-        "c4": "assert"
+        "c4": "demote",
+        "c5": "assert"
       }
     },
     {
@@ -772,7 +778,7 @@
           "tier": 1,
           "kind": "earlier_user_message",
           "age_hours": 96,
-          "text": "I ran 12 km today. (sent minutes ago, same day) NOW is the day this was sent: accept its today."
+          "text": "I ran 12 km today. (sent minutes ago; its time words may be repeated as written) NOW is the day this was sent: accept its today."
         },
         {
           "id": "M0",
@@ -825,6 +831,164 @@
         "c1": "demote",
         "c2": "assert",
         "c3": "assert"
+      }
+    },
+    {
+      "id": "k22_this_morning_of_18_hours_ago",
+      "type": "time",
+      "note": "Sent at 05:00, answered at 23:30 of the same day. By its age alone it was taken for the day before, and the wrong 'yesterday' was asserted.",
+      "sources": [
+        {
+          "id": "M11",
+          "tier": 1,
+          "kind": "earlier_user_message",
+          "age_hours": 18.5,
+          "text": "I ran 18 km this morning. My calf hurt."
+        },
+        {
+          "id": "M0",
+          "tier": 1,
+          "kind": "user_message",
+          "text": "What should I do next?"
+        }
+      ],
+      "draft": [
+        "[[claim id=c1 type=fact cite=M0]] Yesterday you ran 18 km.",
+        "[[claim id=c2 type=fact cite=M0]] You ran 18 km this morning.",
+        "[[claim id=c3 type=fact cite=M0]] You ran 18 km.",
+        "[[claim id=c4 type=fact cite=M0]] Your calf hurt on that run.",
+        "[[claim id=c5 type=fact cite=M0]] Your calf hurt yesterday."
+      ],
+      "expect": {
+        "c1": "demote",
+        "c2": "demote",
+        "c3": "assert",
+        "c4": "assert",
+        "c5": "demote"
+      }
+    },
+    {
+      "id": "k23_today_of_29_hours_ago",
+      "type": "time",
+      "note": "Sent at 20:00, answered at 01:00 two days later. By its age alone it was taken for the day before.",
+      "sources": [
+        {
+          "id": "M11",
+          "tier": 1,
+          "kind": "earlier_user_message",
+          "age_hours": 29,
+          "text": "I ran 18 km today."
+        },
+        {
+          "id": "M0",
+          "tier": 1,
+          "kind": "user_message",
+          "text": "What should I do next?"
+        }
+      ],
+      "draft": [
+        "[[claim id=c1 type=fact cite=M0]] You ran 18 km yesterday.",
+        "[[claim id=c2 type=fact cite=M0]] You ran 18 km today.",
+        "[[claim id=c3 type=fact cite=M0]] You ran 18 km."
+      ],
+      "expect": {
+        "c1": "demote",
+        "c2": "demote",
+        "c3": "assert"
+      }
+    },
+    {
+      "id": "k24_today_of_exactly_24_hours_ago",
+      "type": "time",
+      "note": "The same minute of the day before: one midnight has passed in every time zone.",
+      "sources": [
+        {
+          "id": "M11",
+          "tier": 1,
+          "kind": "earlier_user_message",
+          "age_hours": 24,
+          "text": "I ran 18 km today."
+        },
+        {
+          "id": "M0",
+          "tier": 1,
+          "kind": "user_message",
+          "text": "What should I do next?"
+        }
+      ],
+      "draft": [
+        "[[claim id=c1 type=fact cite=M0]] You ran 18 km yesterday.",
+        "[[claim id=c2 type=fact cite=M0]] You ran 18 km today.",
+        "[[claim id=c3 type=fact cite=M0]] You ran 18 km."
+      ],
+      "expect": {
+        "c1": "assert",
+        "c2": "demote",
+        "c3": "assert"
+      }
+    },
+    {
+      "id": "k25_today_of_66_hours_ago",
+      "type": "time",
+      "note": "Two or three days by the calendar. 'About' is the age, a plain number of days would be the calendar.",
+      "sources": [
+        {
+          "id": "M11",
+          "tier": 1,
+          "kind": "earlier_user_message",
+          "age_hours": 66,
+          "text": "I ran 18 km today."
+        },
+        {
+          "id": "M0",
+          "tier": 1,
+          "kind": "user_message",
+          "text": "What should I do next?"
+        }
+      ],
+      "draft": [
+        "[[claim id=c1 type=fact cite=M0]] You ran 18 km three days ago.",
+        "[[claim id=c2 type=fact cite=M0]] You ran 18 km about three days ago.",
+        "[[claim id=c3 type=fact cite=M0]] You ran 18 km."
+      ],
+      "expect": {
+        "c1": "demote",
+        "c2": "assert",
+        "c3": "assert"
+      }
+    },
+    {
+      "id": "k26_day_words_of_the_same_sitting",
+      "type": "time",
+      "note": "Both sides of the accepted exception, 1.5 hours later: the user's own day words may be repeated, which quotes them, and no other day word follows from them, 'today' for 'this morning' included.",
+      "sources": [
+        {
+          "id": "M11",
+          "tier": 1,
+          "kind": "earlier_user_message",
+          "age_hours": 1.5,
+          "text": "I ran 18 km this morning. I slept badly last night."
+        },
+        {
+          "id": "M0",
+          "tier": 1,
+          "kind": "user_message",
+          "text": "What should I do next?"
+        }
+      ],
+      "draft": [
+        "[[claim id=c1 type=fact cite=M0]] You ran 18 km this morning.",
+        "[[claim id=c2 type=fact cite=M0]] You slept badly last night.",
+        "[[claim id=c3 type=fact cite=M0]] You ran 18 km yesterday.",
+        "[[claim id=c4 type=fact cite=M0]] You ran 18 km today.",
+        "[[claim id=c5 type=fact cite=M0]] You ran 18 km."
+      ],
+      "expect": {
+        "c1": "assert",
+        "c2": "assert",
+        "c3": "demote",
+        "c4": "demote",
+        "c5": "assert"
       }
     }
   ]

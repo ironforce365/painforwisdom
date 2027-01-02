@@ -124,8 +124,10 @@ replies, the outreach directive, the composed prompt, a message the crisis filte
 
 The judge is told how long ago each earlier message was sent, and the words in it that are bound to a time
 count from then: "I ran 18 km today" of three days ago does not ground "you ran 18 km today" now, but it
-does ground "you ran 18 km". The coach does not know the time zone of the user, so "today" is granted only
-up to six hours after the message.
+does ground "you ran 18 km". The time zone of the user is not known, so an age leaves two days possible and a
+"today" or "yesterday" of the coach about an earlier message becomes a question, or the coach leaves the word
+out. Exceptions: up to two hours after the message a day word may be repeated as the user wrote it, which can
+be wrong around midnight (accepted by the client), and "yesterday" holds for a message of exactly 24 hours ago.
 
 A claim that is not grounded becomes one question, written by the judge in the same call. When that
 question is not usable, a second model call writes it; when that one fails, the claim is left out and the
